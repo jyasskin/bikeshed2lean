@@ -1,0 +1,490 @@
+{
+  "schema_version": 1,
+  "spec": "html-reflection001",
+  "base_urls": [
+    "https://example.test/html-reflection001/"
+  ],
+  "module": "SynthHtml.Generated",
+  "namespace": "SynthHtml",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "alpha-rune": {
+      "spec": "html-reflection001",
+      "id": "alpha-rune",
+      "old_ids": [],
+      "link_texts": [
+        "alpha rune"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.isAlphaRune",
+      "local_name": "isAlphaRune",
+      "module": "SynthHtml.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthHtml.Generated",
+        "data-lean-name": "SynthHtml.isAlphaRune",
+        "data-lean-type": "Char"
+      }
+    },
+    "direct-rune": {
+      "spec": "html-reflection001",
+      "id": "direct-rune",
+      "old_ids": [],
+      "link_texts": [
+        "direct rune"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.isDirectRune",
+      "local_name": "isDirectRune",
+      "module": "SynthHtml.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthHtml.Generated",
+        "data-lean-name": "SynthHtml.isDirectRune",
+        "data-lean-type": "Char"
+      }
+    },
+    "para-num": {
+      "spec": "html-reflection001",
+      "id": "para-num",
+      "old_ids": [],
+      "link_texts": [
+        "para number"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.paraNum",
+      "local_name": "paraNum",
+      "module": "SynthHtml.Generated",
+      "kind": "const",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-module": "SynthHtml.Generated",
+        "data-lean-name": "SynthHtml.paraNum",
+        "data-lean-type": "Nat"
+      }
+    },
+    "sec-num": {
+      "spec": "html-reflection001",
+      "id": "sec-num",
+      "old_ids": [],
+      "link_texts": [
+        "section number"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.sectionNumber",
+      "local_name": "sectionNumber",
+      "module": "SynthHtml.Generated",
+      "kind": "const",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-module": "SynthHtml.Generated",
+        "data-lean-name": "SynthHtml.sectionNumber",
+        "data-lean-type": "Nat"
+      }
+    },
+    "op-check-alpha": {
+      "spec": "html-reflection001",
+      "id": "op-check-alpha",
+      "old_ids": [],
+      "link_texts": [
+        "check alpha"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.checkAlpha",
+      "local_name": "checkAlpha",
+      "module": "SynthHtml.Generated",
+      "kind": "algorithm",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char",
+          "raw_binder": "(c : Char)"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthHtml.Generated",
+        "data-lean-name": "SynthHtml.checkAlpha",
+        "data-lean-params": "(c : Char)",
+        "data-lean-ret": "Bool"
+      }
+    },
+    "anon-check": {
+      "spec": "html-reflection001",
+      "id": "anon-check",
+      "old_ids": [],
+      "link_texts": [
+        "anon check"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.checkDirect",
+      "local_name": "checkDirect",
+      "module": "SynthHtml.Generated",
+      "kind": "algorithm",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char",
+          "raw_binder": "(c : Char)"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthHtml.Generated",
+        "data-lean-name": "SynthHtml.checkDirect",
+        "data-lean-params": "(c : Char)",
+        "data-lean-ret": "Bool"
+      }
+    },
+    "op-countdown": {
+      "spec": "html-reflection001",
+      "id": "op-countdown",
+      "old_ids": [],
+      "link_texts": [
+        "countdown"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.countdown",
+      "local_name": "countdown",
+      "module": "SynthHtml.Generated",
+      "kind": "algorithm",
+      "type": "Nat \u2192 Nat",
+      "params": [
+        {
+          "name": "n",
+          "type": "Nat",
+          "raw_binder": "(n : Nat)"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthHtml.Generated",
+        "data-lean-name": "SynthHtml.countdown",
+        "data-lean-params": "(n : Nat)",
+        "data-lean-ret": "Nat"
+      }
+    },
+    "tk-one": {
+      "spec": "html-reflection001",
+      "id": "tk-one",
+      "old_ids": [],
+      "link_texts": [
+        "one"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.TblKind.one",
+      "local_name": "TblKind.one",
+      "module": "SynthHtml.Generated",
+      "kind": "enum",
+      "type": "TblKind",
+      "params": [],
+      "return_type": "TblKind",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "TblKind",
+      "ctor": "one",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "TblKind",
+        "data-lean-module": "SynthHtml.Generated",
+        "data-lean-name": "SynthHtml.TblKind.one"
+      }
+    },
+    "lean-enum-tblkind": {
+      "spec": "html-reflection001",
+      "id": "lean-enum-tblkind",
+      "old_ids": [],
+      "link_texts": [
+        "TblKind"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.TblKind",
+      "local_name": "TblKind",
+      "module": "SynthHtml.Generated",
+      "kind": "enum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "tk-one",
+          "text": "one",
+          "ctor": "one"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {}
+    },
+    "dk-two": {
+      "spec": "html-reflection001",
+      "id": "dk-two",
+      "old_ids": [],
+      "link_texts": [
+        "two"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.DlKind.two",
+      "local_name": "DlKind.two",
+      "module": "SynthHtml.Generated",
+      "kind": "enum",
+      "type": "DlKind",
+      "params": [],
+      "return_type": "DlKind",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "DlKind",
+      "ctor": "two",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "DlKind",
+        "data-lean-module": "SynthHtml.Generated",
+        "data-lean-name": "SynthHtml.DlKind.two"
+      }
+    },
+    "lean-enum-dlkind": {
+      "spec": "html-reflection001",
+      "id": "lean-enum-dlkind",
+      "old_ids": [],
+      "link_texts": [
+        "DlKind"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.DlKind",
+      "local_name": "DlKind",
+      "module": "SynthHtml.Generated",
+      "kind": "enum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "dk-two",
+          "text": "two",
+          "ctor": "two"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {}
+    },
+    "uk-three": {
+      "spec": "html-reflection001",
+      "id": "uk-three",
+      "old_ids": [],
+      "link_texts": [
+        "three"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.UlKind.three",
+      "local_name": "UlKind.three",
+      "module": "SynthHtml.Generated",
+      "kind": "enum",
+      "type": "UlKind",
+      "params": [],
+      "return_type": "UlKind",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "UlKind",
+      "ctor": "three",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "UlKind",
+        "data-lean-module": "SynthHtml.Generated",
+        "data-lean-name": "SynthHtml.UlKind.three"
+      }
+    },
+    "lean-enum-ulkind": {
+      "spec": "html-reflection001",
+      "id": "lean-enum-ulkind",
+      "old_ids": [],
+      "link_texts": [
+        "UlKind"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthHtml.UlKind",
+      "local_name": "UlKind",
+      "module": "SynthHtml.Generated",
+      "kind": "enum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "uk-three",
+          "text": "three",
+          "ctor": "three"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {}
+    }
+  }
+}

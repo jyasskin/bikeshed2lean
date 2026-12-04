@@ -1,0 +1,506 @@
+{
+  "schema_version": 1,
+  "spec": "grammars001",
+  "base_urls": [
+    "https://example.test/grammars001/"
+  ],
+  "module": "SynthGram.Generated",
+  "namespace": "SynthGram",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "letter": {
+      "spec": "grammars001",
+      "id": "letter",
+      "old_ids": [],
+      "link_texts": [
+        "letter"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.isLetter",
+      "local_name": "isLetter",
+      "module": "SynthGram.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.isLetter",
+        "data-lean-type": "Char"
+      },
+      "unit_meta": {
+        "range": [
+          97,
+          122
+        ]
+      }
+    },
+    "numeral": {
+      "spec": "grammars001",
+      "id": "numeral",
+      "old_ids": [],
+      "link_texts": [
+        "numeral"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.isNumeral",
+      "local_name": "isNumeral",
+      "module": "SynthGram.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.isNumeral",
+        "data-lean-type": "Char"
+      },
+      "unit_meta": {
+        "range": [
+          48,
+          57
+        ]
+      }
+    },
+    "magic-prefix": {
+      "spec": "grammars001",
+      "id": "magic-prefix",
+      "old_ids": [],
+      "link_texts": [
+        "magic prefix"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.magicPrefix",
+      "local_name": "magicPrefix",
+      "module": "SynthGram.Generated",
+      "kind": "const",
+      "type": "String",
+      "params": [],
+      "return_type": "String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.magicPrefix",
+        "data-lean-type": "String"
+      }
+    },
+    "escaped-pair": {
+      "spec": "grammars001",
+      "id": "escaped-pair",
+      "old_ids": [],
+      "link_texts": [
+        "escaped pair"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.escapeAtom",
+      "local_name": "escapeAtom",
+      "module": "SynthGram.Generated",
+      "kind": "unit",
+      "type": "String \u2192 Bool",
+      "params": [
+        {
+          "name": "s",
+          "type": "String"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": "SynthGram.escapeAtomList",
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "unit",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.escapeAtom"
+      },
+      "unit_meta": {
+        "form": "escaped",
+        "esc_cp": 37,
+        "esc_pred": "SynthGram.isNumeral",
+        "esc_pred_local": "isNumeral"
+      }
+    },
+    "token-atom": {
+      "spec": "grammars001",
+      "id": "token-atom",
+      "old_ids": [],
+      "link_texts": [
+        "token atom"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.tokenAtom",
+      "local_name": "tokenAtom",
+      "module": "SynthGram.Generated",
+      "kind": "unit",
+      "type": "(Char \u2192 Bool) \u2192 List Char \u2192 Bool",
+      "params": [
+        {
+          "name": "excluded",
+          "type": "Char \u2192 Bool"
+        },
+        {
+          "name": "cs",
+          "type": "List Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "unit",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.tokenAtom"
+      },
+      "unit_meta": {
+        "form": "sequence",
+        "single_pred": "SynthGram.isLetter",
+        "esc_cp": 37,
+        "esc_pred": "SynthGram.isNumeral"
+      }
+    },
+    "word": {
+      "spec": "grammars001",
+      "id": "word",
+      "old_ids": [],
+      "link_texts": [
+        "word"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.isWord",
+      "local_name": "isWord",
+      "module": "SynthGram.Generated",
+      "kind": "grammar",
+      "type": "String \u2192 Prop",
+      "params": [
+        {
+          "name": "s",
+          "type": "String"
+        }
+      ],
+      "return_type": "Prop",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "grammar",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.isWord"
+      }
+    },
+    "number": {
+      "spec": "grammars001",
+      "id": "number",
+      "old_ids": [],
+      "link_texts": [
+        "number"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.isNumber",
+      "local_name": "isNumber",
+      "module": "SynthGram.Generated",
+      "kind": "grammar",
+      "type": "String \u2192 Prop",
+      "params": [
+        {
+          "name": "s",
+          "type": "String"
+        }
+      ],
+      "return_type": "Prop",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "grammar",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.isNumber"
+      }
+    },
+    "pair": {
+      "spec": "grammars001",
+      "id": "pair",
+      "old_ids": [],
+      "link_texts": [
+        "simple pair"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.isPair",
+      "local_name": "isPair",
+      "module": "SynthGram.Generated",
+      "kind": "grammar",
+      "type": "String \u2192 Prop",
+      "params": [
+        {
+          "name": "s",
+          "type": "String"
+        }
+      ],
+      "return_type": "Prop",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "grammar",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.isPair"
+      }
+    },
+    "dotted": {
+      "spec": "grammars001",
+      "id": "dotted",
+      "old_ids": [],
+      "link_texts": [
+        "dotted words"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.isDottedWords",
+      "local_name": "isDottedWords",
+      "module": "SynthGram.Generated",
+      "kind": "grammar",
+      "type": "String \u2192 Prop",
+      "params": [
+        {
+          "name": "s",
+          "type": "String"
+        }
+      ],
+      "return_type": "Prop",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "grammar",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.isDottedWords"
+      }
+    },
+    "non-magic": {
+      "spec": "grammars001",
+      "id": "non-magic",
+      "old_ids": [],
+      "link_texts": [
+        "non-magic word"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.isNonMagicWord",
+      "local_name": "isNonMagicWord",
+      "module": "SynthGram.Generated",
+      "kind": "grammar",
+      "type": "String \u2192 Prop",
+      "params": [
+        {
+          "name": "s",
+          "type": "String"
+        }
+      ],
+      "return_type": "Prop",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "grammar",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.isNonMagicWord"
+      }
+    },
+    "small-int": {
+      "spec": "grammars001",
+      "id": "small-int",
+      "old_ids": [],
+      "link_texts": [
+        "small range"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.isSmallRange",
+      "local_name": "isSmallRange",
+      "module": "SynthGram.Generated",
+      "kind": "grammar",
+      "type": "String \u2192 Prop",
+      "params": [
+        {
+          "name": "s",
+          "type": "String"
+        }
+      ],
+      "return_type": "Prop",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "grammar",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.isSmallRange"
+      }
+    },
+    "tagged": {
+      "spec": "grammars001",
+      "id": "tagged",
+      "old_ids": [],
+      "link_texts": [
+        "tagged"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthGram.isTagged",
+      "local_name": "isTagged",
+      "module": "SynthGram.Generated",
+      "kind": "grammar",
+      "type": "String \u2192 String \u2192 Prop",
+      "params": [
+        {
+          "name": "mode",
+          "type": "String"
+        },
+        {
+          "name": "s",
+          "type": "String"
+        }
+      ],
+      "return_type": "Prop",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [
+        {
+          "name": "mode",
+          "type": "String"
+        }
+      ],
+      "data_lean_attrs": {
+        "data-lean-context-params": "mode : String",
+        "data-lean-kind": "grammar",
+        "data-lean-module": "SynthGram.Generated",
+        "data-lean-name": "SynthGram.isTagged"
+      }
+    }
+  }
+}

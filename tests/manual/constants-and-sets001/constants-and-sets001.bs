@@ -1,0 +1,30 @@
+<pre class='metadata'>
+Title: Constants and Sets Test
+Shortname: constants-and-sets001
+Level: none
+Status: LS
+ED: https://example.test/constants-and-sets001/
+Editor: Test Author
+Abstract: Focused golden test for constants, concrete and polymorphic sets, set families, and aliases.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthSets
+</pre>
+
+<h2 id="constants" lean-kind="const">Constants</h2>
+<p>A <dfn export id="c-dash" lean-type="Char">dash</dfn> is U+002D (-).</p>
+<p>A <dfn export id="c-zero" lean-type="UInt8">zero byte</dfn> is 0x00.</p>
+<p>A <dfn export id="c-limit" lean-type="Nat">max limit</dfn> is 16.</p>
+<p>A <dfn export id="c-tag" lean-type="String">default tag</dfn> is "<code>ok</code>".</p>
+
+<h2 id="sets" lean-kind="set">Sets and Set Families</h2>
+<p>A <dfn export id="digit-rune" lean-type="Char">digit rune</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+<p>A <dfn export id="small-rune" lean-type="Char">small rune</dfn> is U+0021 (!) or a [=digit rune=].</p>
+<p>A <dfn export id="nonzero-digit" lean-type="Char">nonzero digit rune</dfn> is a [=digit rune=], excluding U+0030 (0).</p>
+<p>A <dfn export id="low-byte" lean-type="UInt8">low byte</dfn> is a byte in the range 0x00 to 0x1F, inclusive, or 0x7F.</p>
+<p>A <dfn export id="high-rune" lean-params="{C : Type} [CharLike C] (c : C)">high rune</dfn> is U+0009, U+000A, or U+10000.</p>
+
+<p>A <dfn export id="token-band" lean-kind="set-family" lean-name="TokenBand">token band</dfn> is a set of code points.</p>
+<p>A <dfn export id="base-band" lean-kind="set" lean-ctor="base" lean-type="Char">base band</dfn> is a [=token band=] consisting of a [=digit rune=] or U+002D (-).</p>
+<p>A <dfn export id="ext-band" lean-kind="set" lean-ctor="extended" lean-type="Char">extended band</dfn> is a [=token band=] consisting of a [=base band=] or U+002B (+).</p>
+
+<p>To <dfn export id="check-digit" lean-kind="alias">check digit</dfn> of a code point <var>c</var>, check if it is a [=digit rune=].</p>

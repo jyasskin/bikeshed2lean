@@ -1,0 +1,483 @@
+{
+  "schema_version": 1,
+  "spec": "state-machine001",
+  "base_urls": [
+    "https://example.test/state-machine001/"
+  ],
+  "module": "SynthSM.Generated",
+  "namespace": "SynthSM",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "err-bad-char": {
+      "spec": "state-machine001",
+      "id": "err-bad-char",
+      "old_ids": [],
+      "link_texts": [
+        "bad-char"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSM.ScanErr.badChar",
+      "local_name": "ScanErr.badChar",
+      "module": "SynthSM.Generated",
+      "kind": "enum",
+      "type": "ScanErr",
+      "params": [],
+      "return_type": "ScanErr",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "ScanErr",
+      "ctor": "badChar",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "ScanErr",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.ScanErr.badChar"
+      }
+    },
+    "lean-enum-scanerr": {
+      "spec": "state-machine001",
+      "id": "lean-enum-scanerr",
+      "old_ids": [],
+      "link_texts": [
+        "ScanErr"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSM.ScanErr",
+      "local_name": "ScanErr",
+      "module": "SynthSM.Generated",
+      "kind": "enum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "err-bad-char",
+          "text": "bad-char",
+          "ctor": "badChar"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {}
+    },
+    "scan-out": {
+      "spec": "state-machine001",
+      "id": "scan-out",
+      "old_ids": [],
+      "link_texts": [
+        "scan out"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSM.ScanOut",
+      "local_name": "ScanOut",
+      "module": "SynthSM.Generated",
+      "kind": "struct",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": [
+        {
+          "spec_id": "scan-word",
+          "name": "word",
+          "lean_name": "ScanOut.word",
+          "type": "String",
+          "default": "\"\""
+        },
+        {
+          "spec_id": "scan-count",
+          "name": "count",
+          "lean_name": "ScanOut.count",
+          "type": "Nat",
+          "default": "0"
+        }
+      ],
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "struct",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.ScanOut"
+      }
+    },
+    "scan-word": {
+      "spec": "state-machine001",
+      "id": "scan-word",
+      "old_ids": [],
+      "link_texts": [
+        "word"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "scan out"
+      ],
+      "lean_name": "SynthSM.ScanOut.word",
+      "local_name": "ScanOut.word",
+      "module": "SynthSM.Generated",
+      "kind": "struct",
+      "type": "String",
+      "params": [],
+      "return_type": "String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "ScanOut",
+      "ctor": null,
+      "field_name": "word",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "word",
+        "data-lean-member-of": "ScanOut",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.ScanOut.word"
+      }
+    },
+    "scan-count": {
+      "spec": "state-machine001",
+      "id": "scan-count",
+      "old_ids": [],
+      "link_texts": [
+        "count"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "scan out"
+      ],
+      "lean_name": "SynthSM.ScanOut.count",
+      "local_name": "ScanOut.count",
+      "module": "SynthSM.Generated",
+      "kind": "struct",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "ScanOut",
+      "ctor": null,
+      "field_name": "count",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "count",
+        "data-lean-member-of": "ScanOut",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.ScanOut.count"
+      }
+    },
+    "alpha-cp": {
+      "spec": "state-machine001",
+      "id": "alpha-cp",
+      "old_ids": [],
+      "link_texts": [
+        "alpha cp"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSM.isAlphaCp",
+      "local_name": "isAlphaCp",
+      "module": "SynthSM.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.isAlphaCp",
+        "data-lean-type": "Char"
+      },
+      "unit_meta": {
+        "range": [
+          97,
+          122
+        ]
+      }
+    },
+    "cur-c": {
+      "spec": "state-machine001",
+      "id": "cur-c",
+      "old_ids": [],
+      "link_texts": [
+        "c"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "c",
+      "local_name": "c",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "c",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-name": "c"
+      }
+    },
+    "st-head": {
+      "spec": "state-machine001",
+      "id": "st-head",
+      "old_ids": [],
+      "link_texts": [
+        "head state"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSM.ScanState.head",
+      "local_name": "ScanState.head",
+      "module": "SynthSM.Generated",
+      "kind": "enum",
+      "type": "ScanState",
+      "params": [],
+      "return_type": "ScanState",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "ScanState",
+      "ctor": "head",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "head",
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "ScanState",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.ScanState.head"
+      }
+    },
+    "st-head-alt": {
+      "spec": "state-machine001",
+      "id": "st-head-alt",
+      "old_ids": [],
+      "link_texts": [
+        "head alt state"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSM.ScanState.headAlt",
+      "local_name": "ScanState.headAlt",
+      "module": "SynthSM.Generated",
+      "kind": "enum",
+      "type": "ScanState",
+      "params": [],
+      "return_type": "ScanState",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "ScanState",
+      "ctor": "headAlt",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "headAlt",
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "ScanState",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.ScanState.headAlt"
+      }
+    },
+    "st-tail": {
+      "spec": "state-machine001",
+      "id": "st-tail",
+      "old_ids": [],
+      "link_texts": [
+        "tail state"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSM.ScanState.tail",
+      "local_name": "ScanState.tail",
+      "module": "SynthSM.Generated",
+      "kind": "enum",
+      "type": "ScanState",
+      "params": [],
+      "return_type": "ScanState",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "ScanState",
+      "ctor": "tail",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "tail",
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "ScanState",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.ScanState.tail"
+      }
+    },
+    "sm-enum-scanstate": {
+      "spec": "state-machine001",
+      "id": "sm-enum-scanstate",
+      "old_ids": [],
+      "link_texts": [
+        "ScanState"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSM.ScanState",
+      "local_name": "ScanState",
+      "module": "SynthSM.Generated",
+      "kind": "enum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "st-head",
+          "text": "head state",
+          "ctor": "head"
+        },
+        {
+          "spec_id": "st-head-alt",
+          "text": "head alt state",
+          "ctor": "headAlt"
+        },
+        {
+          "spec_id": "st-tail",
+          "text": "tail state",
+          "ctor": "tail"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {}
+    },
+    "scanner-sm": {
+      "spec": "state-machine001",
+      "id": "scanner-sm",
+      "old_ids": [],
+      "link_texts": [
+        "scanner"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSM.runScanner",
+      "local_name": "runScanner",
+      "module": "SynthSM.Generated",
+      "kind": "state-machine",
+      "type": "",
+      "params": [
+        {
+          "name": "input",
+          "type": "String"
+        },
+        {
+          "name": "out",
+          "type": "Option ScanOut",
+          "default": "none",
+          "optional": true
+        },
+        {
+          "name": "stateOverride",
+          "type": "Option ScanState",
+          "default": "none",
+          "optional": true
+        }
+      ],
+      "return_type": "Unit",
+      "effect": "pure",
+      "error_type": "ScanErr",
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "state-machine",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.runScanner"
+      },
+      "unit_meta": {
+        "primary_env_field": "out"
+      }
+    }
+  }
+}

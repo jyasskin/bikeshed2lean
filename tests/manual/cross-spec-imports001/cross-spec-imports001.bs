@@ -1,0 +1,34 @@
+<pre class='metadata'>
+Title: Cross-Spec Imports Test
+Shortname: cross-spec-imports001
+Level: none
+Status: LS
+ED: https://example.test/cross-spec-imports001/
+Editor: Test Author
+Abstract: Focused golden test for cross-spec manifest imports combining compiled upstream manifests and hand-authored external manifests.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthCross
+Lean-Import: UpstreamCore
+Lean-Import: ExtCodec
+</pre>
+
+<pre class="anchors">
+urlPrefix: https://example.test/upstream-core/; spec: upstream-core; type: dfn;
+    text: hex cp; url: #up-hex-cp
+    text: up record; url: #up-record
+    text: label; for: up record; url: #up-record-label
+    text: limit; for: up record; url: #up-record-limit
+urlPrefix: https://example.test/ext-codec/; spec: ext-codec; type: dfn;
+    text: clip text; url: #ext-clip
+</pre>
+
+<h2 id="cross" lean>Cross-Spec Definitions</h2>
+
+<p>A <dfn export id="hex-or-dash" lean-kind="set" lean-type="Char">hex or dash</dfn> is a [=hex cp=] or U+002D (-).</p>
+
+<div algorithm lean-name="clipRecord" lean-params="(rec : UpstreamCore.UpRecord)" lean-ret="String">
+<p>To <dfn export id="clip-record">clip record</dfn> given an [=up record=] <var>rec</var>:</p>
+<ol>
+  <li>Return the result of [=clip text=] with <var>rec</var>'s [=up record/label=] and <var>rec</var>'s [=up record/limit=].</li>
+</ol>
+</div>

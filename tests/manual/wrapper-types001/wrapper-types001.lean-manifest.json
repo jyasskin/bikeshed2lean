@@ -1,0 +1,394 @@
+{
+  "schema_version": 1,
+  "spec": "wrapper-types001",
+  "base_urls": [
+    "https://example.test/wrapper-types001/"
+  ],
+  "module": "SynthWrap.Generated",
+  "namespace": "SynthWrap",
+  "imports": [
+    "Bikeshed2Lean",
+    "SynthWrap.Manual"
+  ],
+  "symbols": {
+    "err-empty": {
+      "spec": "wrapper-types001",
+      "id": "err-empty",
+      "old_ids": [],
+      "link_texts": [
+        "empty-tag"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthWrap.WrapErr.emptyTag",
+      "local_name": "WrapErr.emptyTag",
+      "module": "SynthWrap.Generated",
+      "kind": "enum",
+      "type": "WrapErr",
+      "params": [],
+      "return_type": "WrapErr",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "WrapErr",
+      "ctor": "emptyTag",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "WrapErr",
+        "data-lean-module": "SynthWrap.Generated",
+        "data-lean-name": "SynthWrap.WrapErr.emptyTag"
+      }
+    },
+    "lean-enum-wraperr": {
+      "spec": "wrapper-types001",
+      "id": "lean-enum-wraperr",
+      "old_ids": [],
+      "link_texts": [
+        "WrapErr"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthWrap.WrapErr",
+      "local_name": "WrapErr",
+      "module": "SynthWrap.Generated",
+      "kind": "enum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "err-empty",
+          "text": "empty-tag",
+          "ctor": "emptyTag"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {}
+    },
+    "small-tag": {
+      "spec": "wrapper-types001",
+      "id": "small-tag",
+      "old_ids": [],
+      "link_texts": [
+        "small tag"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthWrap.isSmallTag",
+      "local_name": "isSmallTag",
+      "module": null,
+      "kind": "predicate",
+      "type": "",
+      "params": [
+        {
+          "name": "S",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "C",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "",
+          "type": "StringLike S C",
+          "instance": true,
+          "raw_binder": "[StringLike S C]"
+        },
+        {
+          "name": "",
+          "type": "CharLike C",
+          "instance": true,
+          "raw_binder": "[CharLike C]"
+        },
+        {
+          "name": "s",
+          "type": "S",
+          "raw_binder": "(s : S)"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthWrap.isSmallTag",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "predicate",
+        "data-lean-name": "SynthWrap.isSmallTag",
+        "data-lean-params": "{S C : Type} [StringLike S C] [CharLike C] (s : S)",
+        "data-lean-refined-type": "SmallTag",
+        "data-lean-value-type": "SynthWrap.SmallTag"
+      },
+      "value_type": "SynthWrap.SmallTag",
+      "refined_type": "SmallTag",
+      "refined_base": "String"
+    },
+    "non-empty-tag": {
+      "spec": "wrapper-types001",
+      "id": "non-empty-tag",
+      "old_ids": [],
+      "link_texts": [
+        "non-empty tag"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthWrap.NonEmptyTag",
+      "local_name": "NonEmptyTag",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthWrap.NonEmptyTag",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "SynthWrap.NonEmptyTag"
+      },
+      "refined_base": "SynthWrap.SmallTag"
+    },
+    "norm-tag": {
+      "spec": "wrapper-types001",
+      "id": "norm-tag",
+      "old_ids": [],
+      "link_texts": [
+        "normalize tag"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthWrap.normalizeTag",
+      "local_name": "normalizeTag",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "s",
+          "type": "String",
+          "raw_binder": "(s : String)"
+        },
+        {
+          "name": "beStrict",
+          "type": "Bool",
+          "raw_binder": "(beStrict : Bool)"
+        }
+      ],
+      "return_type": "if beStrict then NonEmptyTag else SmallTag",
+      "effect": "option",
+      "error_type": null,
+      "manual": "SynthWrap.normalizeTag",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "option",
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthWrap.normalizeTag",
+        "data-lean-params": "(s : String) (beStrict : Bool)",
+        "data-lean-ret": "if beStrict then NonEmptyTag else SmallTag"
+      }
+    },
+    "tag-len": {
+      "spec": "wrapper-types001",
+      "id": "tag-len",
+      "old_ids": [],
+      "link_texts": [
+        "tag len"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthWrap.tagLen",
+      "local_name": "tagLen",
+      "module": "SynthWrap.Generated",
+      "kind": "algorithm",
+      "type": "SmallTag \u2192 Nat",
+      "params": [
+        {
+          "name": "t",
+          "type": "SmallTag",
+          "raw_binder": "(t : SmallTag)"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthWrap.Generated",
+        "data-lean-name": "SynthWrap.tagLen",
+        "data-lean-params": "(t : SmallTag)",
+        "data-lean-ret": "Nat"
+      }
+    },
+    "measure-wrapper": {
+      "spec": "wrapper-types001",
+      "id": "measure-wrapper",
+      "old_ids": [],
+      "link_texts": [
+        "measure wrapper"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthWrap.measureWrapper",
+      "local_name": "measureWrapper",
+      "module": "SynthWrap.Generated",
+      "kind": "algorithm",
+      "type": "NonEmptyTag \u2192 Nat",
+      "params": [
+        {
+          "name": "w",
+          "type": "NonEmptyTag",
+          "raw_binder": "(w : NonEmptyTag)"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthWrap.Generated",
+        "data-lean-name": "SynthWrap.measureWrapper",
+        "data-lean-params": "(w : NonEmptyTag)",
+        "data-lean-ret": "Nat"
+      }
+    },
+    "choose-tag": {
+      "spec": "wrapper-types001",
+      "id": "choose-tag",
+      "old_ids": [],
+      "link_texts": [
+        "choose tag"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthWrap.chooseTag",
+      "local_name": "chooseTag",
+      "module": "SynthWrap.Generated",
+      "kind": "algorithm",
+      "type": "Bool \u2192 NonEmptyTag",
+      "params": [
+        {
+          "name": "flag",
+          "type": "Bool",
+          "raw_binder": "(flag : Bool)"
+        }
+      ],
+      "return_type": "NonEmptyTag",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthWrap.Generated",
+        "data-lean-name": "SynthWrap.chooseTag",
+        "data-lean-params": "(flag : Bool)",
+        "data-lean-ret": "NonEmptyTag"
+      }
+    },
+    "strict-norm": {
+      "spec": "wrapper-types001",
+      "id": "strict-norm",
+      "old_ids": [],
+      "link_texts": [
+        "strict norm"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthWrap.strictNorm",
+      "local_name": "strictNorm",
+      "module": "SynthWrap.Generated",
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "s",
+          "type": "String",
+          "raw_binder": "(s : String)"
+        }
+      ],
+      "return_type": "NonEmptyTag",
+      "effect": "parse",
+      "error_type": "WrapErr",
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "parse",
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthWrap.Generated",
+        "data-lean-name": "SynthWrap.strictNorm",
+        "data-lean-params": "(s : String)",
+        "data-lean-ret": "NonEmptyTag"
+      }
+    }
+  }
+}

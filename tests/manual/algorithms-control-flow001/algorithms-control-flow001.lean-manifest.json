@@ -1,0 +1,318 @@
+{
+  "schema_version": 1,
+  "spec": "algorithms-control-flow001",
+  "base_urls": [
+    "https://example.test/algorithms-control-flow001/"
+  ],
+  "module": "SynthFlow.Generated",
+  "namespace": "SynthFlow",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "digit-cp": {
+      "spec": "algorithms-control-flow001",
+      "id": "digit-cp",
+      "old_ids": [],
+      "link_texts": [
+        "digit cp"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthFlow.isDigitCp",
+      "local_name": "isDigitCp",
+      "module": "SynthFlow.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthFlow.Generated",
+        "data-lean-name": "SynthFlow.isDigitCp",
+        "data-lean-type": "Char"
+      },
+      "unit_meta": {
+        "range": [
+          48,
+          57
+        ]
+      }
+    },
+    "upper-cp": {
+      "spec": "algorithms-control-flow001",
+      "id": "upper-cp",
+      "old_ids": [],
+      "link_texts": [
+        "upper cp"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthFlow.isUpperCp",
+      "local_name": "isUpperCp",
+      "module": "SynthFlow.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthFlow.Generated",
+        "data-lean-name": "SynthFlow.isUpperCp",
+        "data-lean-type": "Char"
+      },
+      "unit_meta": {
+        "range": [
+          65,
+          90
+        ]
+      }
+    },
+    "lower-cp": {
+      "spec": "algorithms-control-flow001",
+      "id": "lower-cp",
+      "old_ids": [],
+      "link_texts": [
+        "lower cp"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthFlow.isLowerCp",
+      "local_name": "isLowerCp",
+      "module": "SynthFlow.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthFlow.Generated",
+        "data-lean-name": "SynthFlow.isLowerCp",
+        "data-lean-type": "Char"
+      },
+      "unit_meta": {
+        "range": [
+          97,
+          122
+        ]
+      }
+    },
+    "upper-to-lower": {
+      "spec": "algorithms-control-flow001",
+      "id": "upper-to-lower",
+      "old_ids": [],
+      "link_texts": [
+        "fold lower"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthFlow.foldLower",
+      "local_name": "foldLower",
+      "module": "SynthFlow.Generated",
+      "kind": "algorithm",
+      "type": "String \u2192 String",
+      "params": [
+        {
+          "name": "input",
+          "type": "String",
+          "raw_binder": "(input : String)"
+        }
+      ],
+      "return_type": "String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": "SynthFlow.foldLowerChar",
+      "list_helper": "SynthFlow.foldLowerList",
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-elem-fn": "foldLowerChar",
+        "data-lean-kind": "algorithm",
+        "data-lean-list-helper": "foldLowerList",
+        "data-lean-module": "SynthFlow.Generated",
+        "data-lean-name": "SynthFlow.foldLower",
+        "data-lean-params": "(input : String)",
+        "data-lean-ret": "String"
+      }
+    },
+    "pick-bound": {
+      "spec": "algorithms-control-flow001",
+      "id": "pick-bound",
+      "old_ids": [],
+      "link_texts": [
+        "pick bound"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthFlow.pickBound",
+      "local_name": "pickBound",
+      "module": "SynthFlow.Generated",
+      "kind": "algorithm",
+      "type": "Nat \u2192 Nat \u2192 Nat",
+      "params": [
+        {
+          "name": "from_",
+          "type": "Nat"
+        },
+        {
+          "name": "end_",
+          "type": "Nat"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthFlow.Generated",
+        "data-lean-name": "SynthFlow.pickBound",
+        "data-lean-params": "(from : Nat) (end : Nat)",
+        "data-lean-ret": "Nat"
+      }
+    },
+    "count-digits": {
+      "spec": "algorithms-control-flow001",
+      "id": "count-digits",
+      "old_ids": [],
+      "link_texts": [
+        "count digits"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthFlow.countDigits",
+      "local_name": "countDigits",
+      "module": "SynthFlow.Generated",
+      "kind": "algorithm",
+      "type": "String \u2192 Nat",
+      "params": [
+        {
+          "name": "input",
+          "type": "String",
+          "raw_binder": "(input : String)"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthFlow.Generated",
+        "data-lean-name": "SynthFlow.countDigits",
+        "data-lean-params": "(input : String)",
+        "data-lean-ret": "Nat"
+      }
+    },
+    "countdown": {
+      "spec": "algorithms-control-flow001",
+      "id": "countdown",
+      "old_ids": [],
+      "link_texts": [
+        "count down"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthFlow.countdown",
+      "local_name": "countdown",
+      "module": "SynthFlow.Generated",
+      "kind": "algorithm",
+      "type": "Nat \u2192 Nat",
+      "params": [
+        {
+          "name": "n",
+          "type": "Nat",
+          "raw_binder": "(n : Nat)"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthFlow.Generated",
+        "data-lean-name": "SynthFlow.countdown",
+        "data-lean-params": "(n : Nat)",
+        "data-lean-ret": "Nat"
+      }
+    }
+  }
+}

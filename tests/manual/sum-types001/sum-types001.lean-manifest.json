@@ -1,0 +1,216 @@
+{
+  "schema_version": 1,
+  "spec": "sum-types001",
+  "base_urls": [
+    "https://example.test/sum-types001/"
+  ],
+  "module": "SynthSum.Generated",
+  "namespace": "SynthSum",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "t-str": {
+      "spec": "sum-types001",
+      "id": "t-str",
+      "old_ids": [],
+      "link_texts": [
+        "string"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "String",
+      "local_name": "String",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "String",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "String"
+      }
+    },
+    "doc-route": {
+      "spec": "sum-types001",
+      "id": "doc-route",
+      "old_ids": [],
+      "link_texts": [
+        "doc route"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSum.DocRoute",
+      "local_name": "DocRoute",
+      "module": "SynthSum.Generated",
+      "kind": "sum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "raw-doc-route",
+          "text": "raw doc route",
+          "ctor": "raw",
+          "payload_type": "String"
+        },
+        {
+          "spec_id": "",
+          "text": "list",
+          "ctor": "list",
+          "payload_type": "List String",
+          "is_list": true
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "sum",
+        "data-lean-module": "SynthSum.Generated",
+        "data-lean-name": "SynthSum.DocRoute"
+      }
+    },
+    "raw-doc-route": {
+      "spec": "sum-types001",
+      "id": "raw-doc-route",
+      "old_ids": [],
+      "link_texts": [
+        "raw doc route"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "doc route"
+      ],
+      "lean_name": "SynthSum.DocRoute.raw",
+      "local_name": "DocRoute.raw",
+      "module": "SynthSum.Generated",
+      "kind": "sum",
+      "type": "DocRoute",
+      "params": [],
+      "return_type": "DocRoute",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "DocRoute",
+      "ctor": "raw",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "raw",
+        "data-lean-kind": "sum",
+        "data-lean-member-of": "DocRoute",
+        "data-lean-module": "SynthSum.Generated",
+        "data-lean-name": "SynthSum.DocRoute.raw"
+      },
+      "unit_meta": {
+        "payload_type": "String",
+        "is_list": false
+      }
+    },
+    "make-raw-route": {
+      "spec": "sum-types001",
+      "id": "make-raw-route",
+      "old_ids": [],
+      "link_texts": [
+        "make raw route"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSum.makeRawRoute",
+      "local_name": "makeRawRoute",
+      "module": "SynthSum.Generated",
+      "kind": "algorithm",
+      "type": "String \u2192 DocRoute",
+      "params": [
+        {
+          "name": "s",
+          "type": "String",
+          "raw_binder": "(s : String)"
+        }
+      ],
+      "return_type": "DocRoute",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthSum.Generated",
+        "data-lean-name": "SynthSum.makeRawRoute",
+        "data-lean-params": "(s : String)",
+        "data-lean-ret": "DocRoute"
+      }
+    },
+    "route-count": {
+      "spec": "sum-types001",
+      "id": "route-count",
+      "old_ids": [],
+      "link_texts": [
+        "route count"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSum.routeCount",
+      "local_name": "routeCount",
+      "module": "SynthSum.Generated",
+      "kind": "algorithm",
+      "type": "DocRoute \u2192 Nat",
+      "params": [
+        {
+          "name": "route",
+          "type": "DocRoute",
+          "raw_binder": "(route : DocRoute)"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthSum.Generated",
+        "data-lean-name": "SynthSum.routeCount",
+        "data-lean-params": "(route : DocRoute)",
+        "data-lean-ret": "Nat"
+      }
+    }
+  }
+}

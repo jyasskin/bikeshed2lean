@@ -1,0 +1,3054 @@
+"""Comprehensive synthetic tests for `bikeshed2lean`.
+
+Uses only fictional domain specs (widgets, gadgets, tokens, runes, blocks) —
+zero real-world specification terms — and verifies generated Lean 4 code with
+`lake --dir lean env lean` so every emitted definition, proof, and state
+machine is mechanically typechecked.
+"""
+
+from __future__ import annotations
+
+from html.parser import HTMLParser
+import importlib.machinery
+import importlib.util
+import io
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from typing import Any
+import unittest
+from unittest import mock
+
+B2L_DIR = Path(__file__).resolve().parent.parent
+BS_DIR = B2L_DIR.parent / "bikeshed"
+LEAN_DIR = B2L_DIR / "lean"
+CLI_SCRIPT = B2L_DIR / "bikeshed2lean.py"
+LAKE_BIN = Path(shutil.which("lake") or (Path.home() / ".elan" / "bin" / "lake"))
+
+
+def _env_has_patched_bikeshed() -> bool:
+    spec = importlib.util.find_spec("bikeshed")
+    return bool(
+        spec is not None
+        and spec.submodule_search_locations
+        and any((Path(loc) / "lean.py").is_file() for loc in spec.submodule_search_locations)
+    )
+
+
+_NEEDS_BIKESHED_DIR_ARG = not _env_has_patched_bikeshed()
+if _NEEDS_BIKESHED_DIR_ARG and str(BS_DIR) not in sys.path:
+    sys.path.insert(0, str(BS_DIR))
+if importlib.util.find_spec("b2l") is None and str(B2L_DIR) not in sys.path:
+    sys.path.insert(0, str(B2L_DIR))
+
+from bikeshed.h import parser as bs_parser  # noqa: E402
+from bikeshed import lean as bs_lean  # noqa: E402
+
+from b2l import cli as b2l_cli  # noqa: E402
+from b2l.compiler import SpecCompiler, write_or_check  # noqa: E402
+from b2l.dom import CompileError, find_all  # noqa: E402
+
+
+SYNTH_HEADER_BASE = """\
+<pre class='metadata'>
+Title: {title}
+Shortname: {shortname}
+Level: none
+Status: LS
+ED: https://example.test/{shortname}/
+Editor: Test Author
+Abstract: Synthetic test spec.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+{extra_meta}
+</pre>
+"""
+
+
+def make_spec(
+    body: str,
+    *,
+    shortname: str = "widget",
+    title: str = "Widget Spec",
+    extra_meta: str = "",
+) -> str:
+    return SYNTH_HEADER_BASE.format(
+        title=title,
+        shortname=shortname,
+        extra_meta=extra_meta.strip(),
+    ) + "\n" + body
+
+
+def compile_spec_text(
+    text: str,
+    *,
+    import_manifests: list[Path] | None = None,
+    source_name: str = "synthetic.bs",
+    output_path: Path | None = None,
+    include_manual_module: bool | None = None,
+) -> tuple[str, dict[str, Any], str]:
+    comp = SpecCompiler(
+        content=text,
+        source_name=source_name,
+        import_manifests=import_manifests,
+        output_path=output_path,
+        include_manual_module=include_manual_module,
+    )
+    try:
+        lean_code, manifest = comp.compile()
+        html = comp.loaded.spec.serialize() or ""
+    finally:
+        comp.close()
+    return lean_code, manifest, html
+
+
+def typecheck_lean(lean_code: str, *, extra_files: dict[str, str] | None = None) -> None:
+    """Typecheck Lean code against the `Bikeshed2Lean` Lake environment."""
+    with tempfile.TemporaryDirectory(prefix="b2l_lean_test_") as tmp:
+        tmp_path = Path(tmp)
+        for name, content in (extra_files or {}).items():
+            p = tmp_path / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+        target = tmp_path / "TestGenerated.lean"
+        target.write_text(lean_code, encoding="utf-8")
+        res = subprocess.run(
+            [str(LAKE_BIN), "--dir", str(LEAN_DIR), "env", "lean", "-DwarningAsError=true", str(target)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if res.returncode != 0:
+            raise AssertionError(
+                f"Lean typecheck failed (exit {res.returncode}):\n"
+                f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}\n"
+                f"--- GENERATED LEAN ---\n{lean_code}"
+            )
+
+
+class TestSetsTablesStructs(unittest.TestCase):
+    """Test sets, set families, constants, enums, lookup tables, structs, units, aliases."""
+
+    def test_sets_constants_tables_structs_typecheck(self) -> None:
+        bs = make_spec(
+            """
+<section lean>
+<h2>Core Tokens</h2>
+
+<p>A <dfn lean-kind="const" lean-type="Char">dash</dfn> is U+002D (-).</p>
+<p>A <dfn lean-kind="const" lean-type="UInt8">zero byte</dfn> is 0x00.</p>
+<p>A <dfn lean-kind="const" lean-type="Nat">max depth</dfn> is 42.</p>
+
+<p>A <dfn lean-kind="set" lean-type="Char">digit rune</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+
+<p>A <dfn lean-kind="set" lean-type="Char">small rune</dfn> is U+0021 (!), U+0024 ($), or a [=digit rune=].</p>
+
+<p>A <dfn lean-kind="set" lean-type="Char">nonzero digit rune</dfn> is a [=digit rune=], excluding U+0030 (0).</p>
+
+<p>A <dfn lean-kind="set" lean-type="UInt8">low byte</dfn> is a byte in the range 0x00 to 0x1F, inclusive, or 0x7F.</p>
+
+<p>A <dfn lean-kind="set-family" lean-name="TokenBand">token band</dfn> is a set of code points.</p>
+<p>A <dfn lean-kind="set" lean-ctor="base" lean-type="Char">base band</dfn> is a [=token band=] consisting of a [=digit rune=] or U+002D (-).</p>
+<p>A <dfn lean-kind="set" lean-ctor="extended" lean-type="Char">extended band</dfn> is a [=token band=] consisting of a [=base band=] or U+002B (+).</p>
+
+<p>A <dfn lean-kind="unit" lean-name="escapeAtom">escaped pair</dfn> is U+0025 (%) followed by two [=digit rune=]s.</p>
+
+<p>A <dfn lean-kind="unit" lean-name="tokenAtom">token atom</dfn> is a [=small rune=] or an [=escaped pair=].</p>
+
+<p>A <dfn lean-kind="struct" lean-name="Gadget">gadget</dfn> is a struct. It has the following items:</p>
+<p>A [=gadget=]'s <dfn for="gadget">label</dfn> is a string, initially the empty string.</p>
+<p>A [=gadget=]'s <dfn for="gadget">count</dfn> is a number, initially 0.</p>
+<p>A [=gadget=]'s <dfn for="gadget">tag</dfn> is null or a string, initially null.</p>
+<p>A [=gadget=]'s <dfn for="gadget" lean-type="List Char">items</dfn> is a list of code points, initially empty.</p>
+<p>A [=gadget=]'s <dfn for="gadget" lean-ignore>scratch</dfn> is ignored.</p>
+
+<p>To <dfn lean-kind="alias">check digit</dfn> of a code point <var>c</var>, check if it is a [=digit rune=].</p>
+
+<table lean-kind="enum" lean-name="Color" lean-spec-name-fn="colorName">
+  <thead><tr><th>Color</th><th>Name</th></tr></thead>
+  <tbody>
+    <tr><td><dfn>red</dfn></td><td>"<code>red</code>"</td></tr>
+    <tr><td><dfn>blue sky</dfn></td><td>"<code>blue-sky</code>"</td></tr>
+  </tbody>
+</table>
+
+<table lean-kind="lookup-table" lean-name="colorCode">
+  <thead><tr><th>Name</th><th>Code</th></tr></thead>
+  <tbody>
+    <tr><td>"<code>red</code>"</td><td>10</td></tr>
+    <tr><td>"<code>green</code>"</td><td>20</td></tr>
+    <tr><td>"<code>none</code>"</td><td>null</td></tr>
+  </tbody>
+</table>
+
+</section>
+            """,
+            extra_meta="""
+Lean-Namespace: Synthetic
+""",
+        )
+        lean_code, manifest, html = compile_spec_text(bs)
+
+        self.assertIn("def dash : Char :=", lean_code)
+        self.assertIn("def zeroByte : UInt8 :=", lean_code)
+        self.assertIn("def maxDepth : Nat :=", lean_code)
+        self.assertIn("def isDigitRune", lean_code)
+        self.assertIn("def isSmallRune", lean_code)
+        self.assertIn("def isNonzeroDigitRune", lean_code)
+        self.assertIn("c != '0'", lean_code)
+        self.assertIn("def isLowByte", lean_code)
+        self.assertIn("inductive TokenBand", lean_code)
+        self.assertIn("def TokenBand.contains", lean_code)
+        self.assertIn("structure Gadget where", lean_code)
+        self.assertNotIn("scratch", lean_code)
+        self.assertIn("inductive Color", lean_code)
+        self.assertIn("def Color.colorName", lean_code)
+        self.assertIn("def colorCode", lean_code)
+        self.assertIn("def checkDigit", lean_code)
+
+        # Verify manifest parity with HTML data-lean-* attributes
+        self.assertEqual(manifest["spec"], "widget")
+        self.assertEqual(manifest["module"], "Synthetic.Generated")
+        self.assertEqual(manifest["namespace"], "Synthetic")
+        self.assertIn("token-band", manifest["symbols"])
+        self.assertEqual([c["ctor"] for c in manifest["symbols"]["token-band"]["ctors"]], ["base", "extended"])
+        self.assertIn("gadget", manifest["symbols"])
+        self.assertEqual(
+            [f["name"] for f in manifest["symbols"]["gadget"]["fields"]],
+            ["label", "count", "tag", "items"],
+        )
+        self.assertIn("color-red", manifest["symbols"]) if "color-red" in manifest["symbols"] else self.assertIn("red", manifest["symbols"])
+        # Non-<dfn> enum container symbols emit empty `data_lean_attrs` matching stripped HTML.
+        self.assertEqual(manifest["symbols"]["lean-enum-color"]["data_lean_attrs"], {})
+        self.assertNotIn("data-lean-spec-name-fn", html)
+        self.assertNotIn("data-lean-ignore", html)
+        self.assertNotIn("data-lean-alias-of", html)
+
+        # Verify every generated definition typechecks cleanly in Lean 4.36 with -DwarningAsError=true!
+        typecheck_lean(lean_code)
+
+
+class TestGrammars(unittest.TestCase):
+    """Test declarative grammar compilation including weighted measures, context params, switches, negative prefixes."""
+
+    def test_grammar_rules_typecheck(self) -> None:
+        bs = make_spec(
+            """
+<section lean>
+<h2>Token Grammar</h2>
+
+<p>A <dfn lean-kind="set" lean-type="Char">letter</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
+<p>A <dfn lean-kind="set" lean-type="Char">numeral</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+<p>A <dfn lean-kind="const" lean-type="String">magic prefix</dfn> is "<code>zap</code>".</p>
+
+<p>The mode limit for a mode string is listed in the following table; for any other string it is 0.</p>
+<table lean-kind="lookup-table" lean-name="modeLimit">
+  <thead><tr><th>Mode</th><th>Limit</th></tr></thead>
+  <tbody>
+    <tr><td>"<code>fast</code>"</td><td>1</td></tr>
+    <tr><td>"<code>slow</code>"</td><td>2</td></tr>
+  </tbody>
+</table>
+
+<p>A <dfn lean-kind="grammar" lean-name="isWord">word</dfn> is one or more [=letter=]s.</p>
+
+<p>A <dfn lean-kind="grammar" lean-name="isNumber">number</dfn> is a [=numeral=] followed by zero or more [=numeral=]s.</p>
+
+<p>A <dfn lean-kind="grammar" lean-name="isSimplePair">simple pair</dfn> is a [=word=], followed by U+003A (:), optionally followed by a [=number=].</p>
+
+<p>A <dfn lean-kind="grammar" lean-name="isDottedWords">dotted words</dfn> is one or more [=word=]s separated from each other by U+002E (.).</p>
+
+<p>A <dfn lean-kind="grammar" lean-name="isNonMagicWord">non-magic word</dfn> is a [=word=] that does not start with [=magic prefix=].</p>
+
+<p>A <dfn lean-kind="grammar" lean-name="isTagged" lean-context-params="mode : String">tagged</dfn> is either:</p>
+<dl class="switch">
+  <dt>If <var>mode</var> is "<code>fast</code>"</dt>
+  <dd>a [=word=]</dd>
+  <dt>Otherwise</dt>
+  <dd>a [=simple pair=]</dd>
+</dl>
+
+<p>A <dfn lean-kind="grammar" lean-name="isSmallRange">small range</dfn> is a decimal integer between 0 and 255, inclusive.</p>
+
+</section>
+            """,
+            extra_meta="""
+Lean-Namespace: Synthetic
+""",
+        )
+        lean_code, manifest, _ = compile_spec_text(bs)
+        self.assertIn("def isWord", lean_code)
+        self.assertIn("def isSimplePair", lean_code)
+        self.assertIn("def isDottedWords", lean_code)
+        self.assertIn("def isNonMagicWord", lean_code)
+        self.assertIn("def isTagged (mode : String)", lean_code)
+        self.assertIn("def isSmallRange", lean_code)
+        typecheck_lean(lean_code)
+
+
+class TestImperativeAlgorithms(unittest.TestCase):
+    """Test imperative algorithms: pure, option, except, mut-pos, mut-queue, while/for, lean-ignore, Lean keywords."""
+
+    def test_pure_mutpos_mutqueue_keywords_and_ignore_typecheck(self) -> None:
+        bs = make_spec(
+            """
+<section lean>
+<h2>Algorithms</h2>
+
+<p>A <dfn lean-kind="set" lean-type="Char">blank</dfn> is U+0020 SPACE or U+0009 TAB.</p>
+<p>A <dfn lean-kind="set" lean-type="Char">digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="from : Nat, end : Nat" lean-ret="Nat">sum bounds</dfn> given <var>from</var> and <var>end</var>:</p>
+<ol>
+  <li lean-ignore>Assert: <var>from</var> is valid in prose.</li>
+  <li>Let <var>total</var> be <var>from</var>.</li>
+  <li>Increment <var>total</var> by <var>end</var>.</li>
+  <li>Return <var>total</var>.</li>
+</ol>
+</div>
+
+<p>A <dfn lean-kind="set" lean-type="Char">upper letter</dfn> is a code point in the range U+0041 (A) to U+005A (Z), inclusive.</p>
+<p>A <dfn lean-kind="set" lean-type="Char">lower letter</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
+<p>To <dfn lean-kind="algorithm" lean-elem-fn="toLowerRune">lowercase string</dfn> a string, replace all [=upper letter=]s in the string with their corresponding code point in [=lower letter=].</p>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="mut-pos" lean-params="input : List Char, position : Nat" lean-ret="List Char">collect blanks</dfn> given a string <var>input</var> and a position variable <var>position</var>:</p>
+<ol>
+  <li>Let <var>result</var> be the empty list.</li>
+  <li>While <var>position</var> does not point past the end of <var>input</var> and the code point at <var>position</var> within <var>input</var> is a [=blank=]:
+    <p class="note">Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.</p>
+    <ol>
+      <li>Append the code point at <var>position</var> within <var>input</var> to <var>result</var>.</li>
+      <li>Advance <var>position</var> to the next code point.</li>
+    </ol>
+  </li>
+  <li>Return <var>result</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="mut-pos" lean-params="input : List Char, position : Nat" lean-ret="Unit">skip blanks</dfn> given a string <var>input</var> and a position variable <var>position</var>:</p>
+<ol>
+  <li>[=Collect blanks=] from <var>input</var> given <var>position</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="queue : List Char" lean-ret="Option Char">pop non blank</dfn> given a queue <var>queue</var>:</p>
+<ol>
+  <li>If <var>queue</var> is empty, then return null.</li>
+  <li>Let <var>item</var> be the result of dequeuing from <var>queue</var>.</li>
+  <li>If <var>item</var> is a [=blank=], then return null.</li>
+  <li>Return <var>item</var>.</li>
+</ol>
+</div>
+
+<p>To <dfn lean-kind="algorithm" lean-effect="mut-queue" lean-manual="Bikeshed2Lean.QueueConsumer.run" lean-params="{α β E : Type} (c : Bikeshed2Lean.QueueConsumer α β E) (q : List α)" lean-ret="List β × Option E × List α">drive consumer</dfn> on a queue, run the consumer.</p>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="(queue : List Char) (consumer : Bikeshed2Lean.QueueConsumer Char Char Unit)" lean-ret="List Char">drain queue</dfn> given <var>queue</var> and <var>consumer</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty list.</li>
+  <li>While <var>queue</var> is not empty:
+    <p class="note">Termination: Each iteration strictly decreases the length of <var>queue</var> plus 1 if <var>stepErr</var> is non-null.</p>
+    <ol>
+      <li>Let <var>stepErr</var> be the result of [=drive consumer=] on <var>queue</var> with <var>consumer</var> into <var>output</var>.</li>
+      <li>If <var>stepErr</var> is null, then break.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="items : List Nat" lean-ret="Nat">count positives</dfn> given a list <var>items</var>:</p>
+<ol>
+  <li>Let <var>acc</var> be 0.</li>
+  <li>For each <var>n</var> of <var>items</var>:
+    <ol>
+      <li>If <var>n</var> is greater than 0, then increment <var>acc</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>acc</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="n : Int" lean-ret="Nat">countdown</dfn> given <var>n</var>:</p>
+<ol>
+  <li>Let <var>steps</var> be 0.</li>
+  <li>While true:
+    <p class="note">Termination: each iteration strictly decreases <var>n</var>.</p>
+    <ol>
+      <li>If <var>n</var> is less than or equal to 0, then return <var>steps</var>.</li>
+      <li>Increment <var>steps</var> by 1.</li>
+      <li>Decrement <var>n</var> by 1.</li>
+    </ol>
+  </li>
+</ol>
+</div>
+
+<div algorithm="inline getter" lean lean-kind="algorithm" lean-name="getStepsPlus" lean-effect="pure" lean-params="(n : Nat)" lean-ret="Nat">
+<p>The inline getter steps are to return <var>n</var> plus 1.</p>
+</div>
+
+<div algorithm="inline decl" lean lean-kind="algorithm" lean-name="isAllBlanks" lean-params="(s : String)" lean-ret="Bool">
+<p>An inline predicate whose code points are all [=blank=].</p>
+</div>
+
+<div algorithm="anon block" lean lean-kind="algorithm" lean-name="replaceThird" lean-effect="pure" lean-params="(s : String)" lean-ret="String">
+<p>To transform <var>s</var>:</p>
+<ol>
+  <li>Replace the third code point in <var>s</var> with U+003A (:).</li>
+  <li>Return <var>s</var>.</li>
+</ol>
+</div>
+
+<hr>
+
+<p>To <dfn id="base-add" lean-kind="algorithm" lean-effect="pure" lean-params="(x : Nat)" lean-ret="Nat">bump one</dfn> given <var>x</var>, return <var>x</var> + 1.</p>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="(x : Nat)" lean-ret="Nat" lean-injectable="#base-add:bumpFn:Nat → Nat:applyBumpWith">apply bump</dfn> given <var>x</var>:</p>
+<ol>
+  <li>Return the result of [=bump one=] with <var>x</var>.</li>
+</ol>
+</div>
+
+<p>A <dfn lean-kind="algorithm" lean-manual="List.contains" lean-params="{α : Type} [BEq α] (xs : List α) (x : α)" lean-ret="Bool">contains</dfn> check.</p>
+<p>A <dfn lean-kind="algorithm" lean-manual="List.length" lean-params="{α : Type} (xs : List α)" lean-ret="Nat">size</dfn> helper.</p>
+<p>A <dfn lean-kind="algorithm" lean-manual="fun a b => List.range' a (b - a)" lean-params="(a : Nat) (b : Nat)" lean-ret="List Nat">the range</dfn> helper.</p>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="(a : List Char) (b : List Char)" lean-ret="Bool">starts same</dfn> given <var>a</var> and <var>b</var>:</p>
+<ol>
+  <li>If <var>a</var>'s [=size=] is zero, then return true.</li>
+  <li>If <var>b</var> [=contains=] U+0020 SPACE, then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="(a : List Char) (b : List Char)" lean-ret="Bool">check binary pred</dfn> given <var>a</var> and <var>b</var>:</p>
+<ol>
+  <li>If <var>b</var> is a [=starts same=] of <var>a</var>, then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<p>To get <dfn lean-kind="algorithm" lean-name="listIndices" lean-params="{α : Type} (list : List α)" lean-ret="List Nat">the indices</dfn> of a list, return [=the range=] from 0 to the list's [=size=], exclusive.</p>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="(list : List String) (separator : Option String := none)" lean-ret="String">join strings</dfn> given <var>list</var> and <var>separator</var>:</p>
+<ol>
+  <li>Return the string whose contents are <var>list</var>'s items, in order, separated from each other by <var>separator</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="mut-pos" lean-params="(_cond : Char → Bool) (input : String) (position : Nat)" lean-ret="String">collect matching</dfn> given <var>cond</var>, <var>input</var>, and <var>position</var>:</p>
+<ol>
+  <li>Let <var>result</var> be the empty string.</li>
+  <li>While <var>position</var> does not point past the end of <var>input</var> and the code point at <var>position</var> within <var>input</var> is a [=blank=]:
+    <p class="note">Termination: Each iteration strictly decreases remaining code points in <var>input</var>.</p>
+    <ol>
+      <li>Append that code point to <var>result</var>.</li>
+      <li>Advance <var>position</var> to the next code point.</li>
+    </ol>
+  </li>
+  <li>Return <var>result</var>.</li>
+</ol>
+</div>
+
+<p>To <dfn lean-kind="algorithm" lean-name="skipBlanksDecl" lean-effect="mut-pos" lean-params="(input : String) (position : Nat)" lean-ret="Unit">skip blanks decl</dfn> within a string <var>input</var> given a position variable <var>position</var>, [=collect matching=] that are [=blank=] from <var>input</var> given <var>position</var>. The collected items are discarded.</p>
+
+<p>To <dfn lean-kind="algorithm" lean-name="bagCreate" lean-params="{α : Type} [BEq α] (input : List α)" lean-ret="List α">bag create</dfn> from <var>input</var>:</p>
+<ol>
+  <li>Let <var>result</var> be an empty list.</li>
+  <li>For each <var>item</var> of <var>input</var>, [=bag append=] <var>item</var> to <var>result</var>.</li>
+  <li>Return <var>result</var>.</li>
+</ol>
+
+<p>To <dfn lean-kind="algorithm" lean-name="bagAppend" lean-params="{α : Type} [BEq α] (bag : List α) (item : α)" lean-ret="List α">bag append</dfn> to a bag:</p>
+<ol>
+  <li>If <var>bag</var> [=contains=] <var>item</var>, then return <var>bag</var>.</li>
+  <li>Append <var>item</var> to <var>bag</var>.</li>
+  <li>Return <var>bag</var>.</li>
+</ol>
+
+<p>To <dfn lean-kind="algorithm" lean-name="bagExtend" lean-params="{α : Type} [BEq α] (A : List α) (B : List α)" lean-ret="List α">bag extend</dfn> a list that is not a set <var>A</var> with a list <var>B</var>, for each <var>item</var> of <var>B</var>, [=bag append=] <var>item</var> to <var>A</var>.</p>
+
+<p>To <dfn lean-kind="algorithm" lean-name="bagReverse" lean-params="{α : Type} (list : List α)" lean-ret="List α">bag reverse</dfn> a list <var>list</var> is to create a new list <var>reversed</var>, and, for each <var>item</var> of <var>list</var>, prepend <var>item</var> to <var>reversed</var>.</p>
+
+<p>To <dfn lean-kind="algorithm" lean-name="bagRemove" lean-params="{α : Type} (list : List α) (condition : α → Bool)" lean-ret="List α">bag remove</dfn> from <var>list</var>:</p>
+<ol>
+  <li>Remove all items from <var>list</var> that match <var>condition</var>, or do nothing if none do.</li>
+  <li>Return <var>list</var>.</li>
+</ol>
+
+<p>A bag <var>sub</var> is a <dfn lean-kind="predicate" lean-name="bagSubset" lean-params="{α : Type} [BEq α] (sub : List α) (sup : List α)" lean-ret="Bool">bag subset</dfn> of <var>sup</var> if, for each <var>item</var> of <var>sub</var>, <var>sup</var> [=contains=] <var>item</var>.</p>
+
+<p>The <dfn lean-kind="algorithm" lean-name="bagIntersect" lean-params="{α : Type} [BEq α] (A : List α) (B : List α)" lean-ret="List α">bag intersect</dfn> of <var>A</var> and <var>B</var> is the result of creating a new list <var>out</var> and, for each <var>item</var> of <var>A</var>, if <var>B</var> [=contains=] <var>item</var>, [=bag append=] <var>item</var> to <var>out</var>.</p>
+
+<p>The <dfn lean-kind="algorithm" lean-name="bagDiff" lean-params="{α : Type} [BEq α] (A : List α) (B : List α)" lean-ret="List α">bag diff</dfn> of <var>A</var> and <var>B</var> is the result of creating a new list <var>out</var> and, for each <var>item</var> of <var>A</var>, if <var>B</var> [=contains|does not contain=] <var>item</var>, [=bag append=] <var>item</var> to <var>out</var>.</p>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-name="pairLookup" lean-params="{κ ν : Type} [BEq κ] (entries : List (κ × ν)) (key : κ)" lean-ret="Option ν">pair lookup</dfn> in <var>entries</var> for <var>key</var>:</p>
+<ol>
+  <li>If <var>entries</var> does not [=contains=] <var>key</var>, then return null.</li>
+  <li>Return the value of the entry in <var>entries</var> whose key equals <var>key</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-name="hasDupCheck" lean-params="{α : Type} [BEq α] (list : List α)" lean-ret="Bool">has dup check</dfn> on <var>list</var>:</p>
+<ol>
+  <li>Let <var>seen</var> be an empty list.</li>
+  <li>For each <var>item</var> of <var>list</var>:
+    <ol>
+      <li>If <var>seen</var> [=contains=] <var>item</var>, then return true.</li>
+      <li>Append <var>item</var> to <var>seen</var>.</li>
+    </ol>
+  </li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-name="unitSlice" lean-params="(start : Nat) (length : Nat) (s : String)" lean-ret="String">unit slice</dfn> from <var>start</var> with length <var>length</var> within <var>s</var>:</p>
+<ol>
+  <li>Let <var>result</var> be the empty string.</li>
+  <li>For each <var>i</var> in [=the range=] from <var>start</var> to <var>start</var> + <var>length</var>, exclusive:
+    <ol>
+      <li>Append the <var>i</var>th code unit of <var>s</var> to <var>result</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>result</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-name="joinOptSep" lean-params="(list : List String) (separator : Option String := none)" lean-ret="String">join opt sep</dfn> given <var>list</var> and <var>separator</var>:</p>
+<ol>
+  <li>If <var>separator</var> is not given, then set <var>separator</var> to the empty string.</li>
+  <li>Return the string whose contents are <var>list</var>'s items, in order, separated from each other by <var>separator</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-name="subArithCheck" lean-params="(s : List Nat) (i : Int)" lean-ret="Int">sub arith check</dfn> given <var>s</var> and <var>i</var>:</p>
+<ol>
+  <li>Let <var>idx</var> be <var>s</var>'s [=size=] &minus; <var>i</var>.</li>
+  <li>If <var>idx</var> is less than 0, then return 0.</li>
+  <li>Return <var>idx</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="mut-pos" lean-params="(condition : Char → Bool) (input : String) (position : Nat)" lean-ret="String">collect pred</dfn> meeting <var>condition</var> from <var>input</var> given <var>position</var>:</p>
+<ol>
+  <li>Let <var>result</var> be the empty string.</li>
+  <li>While <var>position</var> does not point past the end of <var>input</var> and the code point at <var>position</var> within <var>input</var> meets the condition <var>condition</var>:
+    <p class="note">Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.</p>
+    <ol>
+      <li>Append that code point to <var>result</var>.</li>
+      <li>Advance <var>position</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>result</var>.</li>
+</ol>
+</div>
+
+<p>To <dfn lean-kind="algorithm" lean-name="skipBlankPred" lean-effect="mut-pos" lean-params="(input : String) (position : Nat)" lean-ret="Unit">skip blank pred</dfn> within <var>input</var> given <var>position</var>, [=collect pred=] that are [=blank=] from <var>input</var> given <var>position</var>.</p>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-name="splitStrictSynth" lean-params="(input : String) (delimiter : Char)" lean-ret="List String">split strict synth</dfn> <var>input</var> on <var>delimiter</var>:</p>
+<ol>
+  <li>Let <var>position</var> be a position variable for <var>input</var>.</li>
+  <li>Let <var>tokens</var> be a list of strings, initially empty.</li>
+  <li>Let <var>token</var> be the result of [=collect pred=] that are not equal to <var>delimiter</var> from <var>input</var>, given <var>position</var>.</li>
+  <li>Append <var>token</var> to <var>tokens</var>.</li>
+  <li>While <var>position</var> is not past the end of <var>input</var>:
+    <p class="note">Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.</p>
+    <ol>
+      <li>Advance <var>position</var> by 1.</li>
+      <li>Let <var>token</var> be the result of [=collect pred=] that are not equal to <var>delimiter</var> from <var>input</var>, given <var>position</var>.</li>
+      <li>Append <var>token</var> to <var>tokens</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>tokens</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-name="splitBlanksSynth" lean-params="(input : String)" lean-ret="List String">split blanks synth</dfn> <var>input</var>:</p>
+<ol>
+  <li>Let <var>position</var> be a position variable for <var>input</var>.</li>
+  <li>Let <var>tokens</var> be a list of strings, initially empty.</li>
+  <li>[=Skip blank pred=] within <var>input</var> given <var>position</var>.</li>
+  <li>While <var>position</var> is not past the end of <var>input</var>:
+    <p class="note">Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.</p>
+    <ol>
+      <li>Let <var>token</var> be the result of [=collect pred=] that are not [=blank=] from <var>input</var>, given <var>position</var>.</li>
+      <li>Append <var>token</var> to <var>tokens</var>.</li>
+      <li>[=Skip blank pred=] within <var>input</var> given <var>position</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>tokens</var>.</li>
+</ol>
+</div>
+
+<p>To <dfn lean-kind="algorithm" lean-name="sliceSub" lean-params="(_start : Nat) (_length : Nat) (s : String)" lean-ret="String">slice sub</dfn> from <var>start</var> with length <var>length</var> within <var>s</var>, return <var>s</var>.</p>
+
+<p>The <dfn lean-kind="algorithm" lean-name="sliceByPos" lean-params="(start : Nat) (end_ : Nat) (s : String)" lean-ret="String">slice by pos</dfn> from <var>start</var> to <var>end</var> within <var>s</var> is the [=slice sub=] from <var>start</var> with length <var>end</var> &minus; <var>start</var> within <var>s</var>.</p>
+
+</section>
+            """,
+            extra_meta="""
+Lean-Namespace: Synthetic
+""",
+        )
+        lean_code, manifest, _ = compile_spec_text(bs)
+        # Lean keyword variables `from` and `end` must be sanitized
+        self.assertIn("from_", lean_code)
+        self.assertIn("end_", lean_code)
+        self.assertIn("popNonBlank", lean_code)
+        self.assertIn("def applyBumpWith", lean_code)
+        self.assertIn("Bikeshed2Lean.replaceAt", lean_code)
+        self.assertIn("String.intercalate", lean_code)
+        self.assertIn("def bagExtend", lean_code)
+        self.assertIn("def bagReverse", lean_code)
+        self.assertIn("def bagRemove", lean_code)
+        self.assertIn("def bagSubset", lean_code)
+        self.assertIn("def bagIntersect", lean_code)
+        self.assertIn("def bagDiff", lean_code)
+        self.assertIn("!(B.contains item)", lean_code)
+        self.assertIn("def pairLookup", lean_code)
+        self.assertIn("Bikeshed2Lean.fromUTF16CodeUnits", lean_code)
+        self.assertIn("def splitStrictSynth", lean_code)
+        self.assertIn("def splitBlanksSynth", lean_code)
+        # Forward reference: bagAppend must be emitted BEFORE bagCreate!
+        self.assertLess(lean_code.index("def bagAppend"), lean_code.index("def bagCreate"))
+        self.assertIn("def sliceByPos", lean_code)
+        self.assertIn("def skipBlanksDecl", lean_code)
+        # Verify runtime semantics by definitional equality (`rfl`):
+        # 1) linked negation `does not contain` in `bagDiff`
+        # 2) unpaired 0xD800..0xDFFF UTF-16 code units decode to U+FFFD
+        semantic_checks = (
+            "\n"
+            'example : Synthetic.bagDiff ["a", "b", "c"] ["b"] = ["a", "c"] := rfl\n'
+            'example : Bikeshed2Lean.fromUTF16CodeUnits [0xD83D] = String.ofList [Char.ofNat 0xFFFD] := rfl\n'
+            'example : Bikeshed2Lean.fromUTF16CodeUnits [0xD83D, 0xDC7D] = String.ofList [Char.ofNat 0x1F47D] := rfl\n'
+        )
+        typecheck_lean(lean_code + semantic_checks)
+
+
+class TestStateMachine(unittest.TestCase):
+    """Test polymorphic `StepM` / `StateStepProgress` / `runStateMachine` compilation."""
+
+    def test_state_machine_typechecks(self) -> None:
+        bs = make_spec(
+            """
+<section lean>
+<h2>Toy Machine</h2>
+
+<table lean-kind="enum" lean-name="ToyErr">
+  <thead><tr><th>Error</th></tr></thead>
+  <tbody>
+    <tr><td><dfn>bad token</dfn></td></tr>
+  </tbody>
+</table>
+
+<p>A <dfn lean-kind="struct" lean-name="ToyOut">toy out</dfn> is a struct.</p>
+<p>A [=toy out=]'s <dfn for="toy out">count</dfn> is a number, initially 0.</p>
+
+<table lean-kind="enum" lean-name="ToyState">
+  <thead><tr><th>State</th></tr></thead>
+  <tbody>
+    <tr><td><dfn>start state</dfn></td></tr>
+    <tr><td><dfn>alt start state</dfn></td></tr>
+    <tr><td><dfn>body state</dfn></td></tr>
+  </tbody>
+</table>
+
+<p>A <dfn id="alpha-rune" lean-kind="set" lean-type="Char">alpha</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
+
+<div algorithm lean-kind="state-machine" lean-state-type="ToyState" lean-params="input : List Char" lean-ret="Option ToyOut" lean-injectable="#alpha-rune:alphaPred:Char → Bool:runToyWith">
+<p>To <dfn lean-name="runToy">run the toy machine</dfn> given <var>input</var>:</p>
+<ol>
+  <li>Let <var>out</var> be a new [=toy out=].</li>
+  <li>Let <var>state</var> be [=start state=].</li>
+  <li>Keep running the following state machine by switching on <var>state</var>:
+    <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: start state = 1, alt start state = 1, body state = 0.</p>
+    <dl class="switch">
+      <dt>[=start state=]</dt>
+      <dt>[=alt start state=]</dt>
+      <dd>
+        <ol>
+          <li>If <var>c</var> is an [=alpha=], then set <var>state</var> to [=body state=] and decrease <var>pointer</var> by 1.</li>
+          <li>Otherwise, [=bad token=] validation error, return failure.</li>
+        </ol>
+      </dd>
+      <dt>[=body state=]</dt>
+      <dd>
+        <ol>
+          <li>If <var>c</var> is the EOF code point, then return <var>out</var>.</li>
+          <li>If <var>c</var> is an [=alpha=], then increment <var>out</var>'s [=toy out/count=] by 1.</li>
+          <li>Otherwise, [=bad token=] validation error, return failure.</li>
+        </ol>
+      </dd>
+    </dl>
+  </li>
+  <li>Return <var>out</var>.</li>
+</ol>
+</div>
+
+</section>
+            """,
+            extra_meta="""
+Lean-Namespace: Synthetic
+""",
+        )
+        lean_code, manifest, _ = compile_spec_text(bs)
+        self.assertIn("inductive ToyState", lean_code)
+        self.assertIn("def ToyState.rank", lean_code)
+        self.assertIn("Bikeshed2Lean.StepM", lean_code)
+        self.assertIn("Bikeshed2Lean.runStateMachine", lean_code)
+        self.assertIn("def runToyWith (alphaPred : Char → Bool)", lean_code)
+        self.assertIn("def runToy (input : List Char)", lean_code)
+        typecheck_lean(lean_code)
+
+
+class TestCrossSpecAndCLI(unittest.TestCase):
+    """Test two-spec manifest export/import, HTML data-lean-* parity, --check, and fail-closed errors."""
+
+    def test_cross_spec_manifest_import_and_html_parity(self) -> None:
+        base_bs = make_spec(
+            """
+<section lean>
+<h2>Base Primitives</h2>
+<p>A <dfn lean-kind="set" lean-type="Char">rune digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive, or in the range U+0061 (a) to U+0066 (f), inclusive.</p>
+<p>A <dfn lean-kind="struct" lean-name="PairBox">pair box</dfn> is a struct.</p>
+<p>A [=pair box=]'s <dfn for="pair box">left</dfn> is a number, initially 0.</p>
+<p>A [=pair box=]'s <dfn for="pair box">right</dfn> is a number, initially 0.</p>
+<p>To <dfn lean-kind="algorithm" lean-manual="SyntheticBase.Manual.doubleVal" lean-params="x : Nat" lean-ret="Nat">double value</dfn> given <var>x</var>, multiply by two.</p>
+</section>
+            """,
+            shortname="base-spec",
+            title="Base Spec",
+            extra_meta="""
+Lean-Namespace: SyntheticBase
+""",
+        )
+
+        downstream_bs = make_spec(
+            """
+<pre class="anchors">
+urlPrefix: https://example.test/base-spec/; spec: base-spec; type: dfn;
+    text: rune digit; url: #rune-digit
+    text: pair box; url: #pair-box
+    text: left; for: pair box; url: #pair-box-left
+    text: right; for: pair box; url: #pair-box-right
+    text: double value; url: #double-value
+</pre>
+<section lean>
+<h2>Downstream Consumers</h2>
+<p>A <dfn lean-kind="set" lean-type="Char">rune or dot</dfn> is a [=rune digit=] or U+002E (.).</p>
+
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="b : SyntheticBase.PairBox" lean-ret="Nat">sum doubled</dfn> given a [=pair box=] <var>b</var>:</p>
+<ol>
+  <li>Let <var>x</var> be the result of [=double value=] with <var>b</var>'s [=pair box/left=].</li>
+  <li>Increment <var>x</var> by <var>b</var>'s [=pair box/right=].</li>
+  <li>Return <var>x</var>.</li>
+</ol>
+</div>
+</section>
+            """,
+            shortname="down-spec",
+            title="Downstream Spec",
+            extra_meta="""
+Lean-Namespace: SyntheticDown
+""",
+        )
+
+        with tempfile.TemporaryDirectory(prefix="b2l_xspec_") as tmp:
+            tmp_path = Path(tmp)
+            base_bs_path = tmp_path / "base.bs"
+            base_lean_path = tmp_path / "Base.lean"
+            base_manifest_path = tmp_path / "base.manifest.json"
+            base_bs_path.write_text(base_bs, encoding="utf-8")
+
+            extra_bs_args = ["--bikeshed-dir", str(BS_DIR)] if _NEEDS_BIKESHED_DIR_ARG else []
+
+            # Run CLI on base spec
+            res1 = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_SCRIPT),
+                    "--input",
+                    str(base_bs_path),
+                    "--output",
+                    str(base_lean_path),
+                    "--manifest-out",
+                    str(base_manifest_path),
+                    *extra_bs_args,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res1.returncode, 0, f"Base CLI failed:\n{res1.stdout}\n{res1.stderr}")
+            self.assertTrue(base_lean_path.is_file())
+            self.assertTrue(base_manifest_path.is_file())
+
+            # Verify --check passes when unchanged
+            res_check_ok = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_SCRIPT),
+                    "--input",
+                    str(base_bs_path),
+                    "--output",
+                    str(base_lean_path),
+                    "--manifest-out",
+                    str(base_manifest_path),
+                    "--check",
+                    *extra_bs_args,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_check_ok.returncode, 0, res_check_ok.stderr)
+
+            # Verify --check fails when output drifts
+            base_lean_path.write_text(base_lean_path.read_text(encoding="utf-8") + "\n-- drift\n", encoding="utf-8")
+            res_check_drift = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_SCRIPT),
+                    "--input",
+                    str(base_bs_path),
+                    "--output",
+                    str(base_lean_path),
+                    "--manifest-out",
+                    str(base_manifest_path),
+                    "--check",
+                    *extra_bs_args,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_check_drift.returncode, 1)
+
+            # Verify HTML data-lean-* attributes match manifest 1-to-1 and contain ZERO internal/non-dfn leaks
+            base_lean_code, base_manifest, base_html = compile_spec_text(base_bs)
+
+            html_lean_by_id: dict[str, dict[str, str]] = {}
+            html_leaks: list[str] = []
+
+            class _HtmlAttrScanner(HTMLParser):
+                def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                    ad = {k: ("" if v is None else v) for k, v in attrs}
+                    lean_keys = [k for k in ad if k == "data-lean" or k.startswith("data-lean-") or k.startswith("bs-lean")]
+                    if not lean_keys:
+                        return
+                    is_anon_div = tag == "div" and "data-algorithm" in ad and "data-lean-name" in ad
+                    if tag != "dfn" and not is_anon_div:
+                        html_leaks.append(f"non-dfn <{tag} id={ad.get('id')!r}>: {lean_keys}")
+                    for k in lean_keys:
+                        if k not in bs_lean.PUBLIC_DATA_LEAN_ATTRS:
+                            html_leaks.append(f"non-public attr {k!r} on <{tag} id={ad.get('id')!r}>")
+                    if ad.get("id"):
+                        html_lean_by_id[ad["id"]] = {k: ad[k] for k in sorted(lean_keys)}
+
+            _HtmlAttrScanner().feed(base_html)
+            self.assertEqual(html_leaks, [], f"Leaked HTML data-lean attrs:\n" + "\n".join(html_leaks))
+            for frag_id, sym_entry in base_manifest["symbols"].items():
+                self.assertIn(f'id="{frag_id}"', base_html)
+                attrs = sym_entry.get("data_lean_attrs", {})
+                self.assertEqual(html_lean_by_id.get(frag_id, {}), attrs)
+
+            # Now compile downstream spec importing base.manifest.json
+            down_bs_path = tmp_path / "down.bs"
+            down_lean_path = tmp_path / "Down.lean"
+            down_manifest_path = tmp_path / "down.manifest.json"
+            down_bs_path.write_text(downstream_bs, encoding="utf-8")
+
+            res2 = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_SCRIPT),
+                    "--input",
+                    str(down_bs_path),
+                    "--output",
+                    str(down_lean_path),
+                    "--manifest-out",
+                    str(down_manifest_path),
+                    "--import-manifest",
+                    str(base_manifest_path),
+                    *extra_bs_args,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res2.returncode, 0, f"Downstream CLI failed:\n{res2.stdout}\n{res2.stderr}")
+            down_lean = down_lean_path.read_text(encoding="utf-8")
+            self.assertIn("SyntheticBase.isRuneDigit", down_lean)
+            self.assertIn("SyntheticBase.Manual.doubleVal", down_lean)
+
+            # Typecheck combined Base + Manual stub + Downstream in one Lean file
+            combined = (
+                "import Bikeshed2Lean\n\n"
+                "namespace SyntheticBase.Manual\n"
+                "def doubleVal (x : Nat) : Nat := x * 2\n"
+                "end SyntheticBase.Manual\n\n"
+                + base_lean_code.replace("import Bikeshed2Lean\n", "")
+                + "\n"
+                + down_lean.replace("import Bikeshed2Lean\n", "")
+            )
+            typecheck_lean(combined)
+
+    def test_fail_closed_unrecognized_prose_reports_line_number(self) -> None:
+        bs = make_spec(
+            """
+<section lean>
+<h2>Broken Algorithm</h2>
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="x : Nat" lean-ret="Nat">do mystery</dfn> given <var>x</var>:</p>
+<ol>
+  <li>Perform an incomprehensible magical ritual upon <var>x</var>.</li>
+  <li>Return <var>x</var>.</li>
+</ol>
+</div>
+</section>
+            """,
+            extra_meta="Lean-Namespace: Broken",
+        )
+        with self.assertRaises(CompileError) as ctx:
+            compile_spec_text(bs, source_name="broken.bs")
+        msg = str(ctx.exception)
+        self.assertIn("broken.bs", msg)
+        self.assertRegex(msg, r"broken\.bs:\d+:")
+
+    def test_fail_closed_unresolved_link_and_missing_termination(self) -> None:
+        bs_link = make_spec(
+            """
+<section lean>
+<h2>Unresolved Link</h2>
+<p>A <dfn lean-kind="set" lean-type="Char">bad set</dfn> is an <a href="https://unknown.example/#mystery-class">mystery class</a>.</p>
+</section>
+            """,
+            extra_meta="Lean-Namespace: BrokenLink",
+        )
+        with self.assertRaises(CompileError) as ctx1:
+            compile_spec_text(bs_link, source_name="badlink.bs")
+        self.assertIn("badlink.bs", str(ctx1.exception))
+        self.assertIn("Unresolved specification link", str(ctx1.exception))
+
+        bs_loop = make_spec(
+            """
+<section lean>
+<h2>Missing Termination</h2>
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="(n : Nat)" lean-ret="Nat">spin</dfn> given <var>n</var>:</p>
+<ol>
+  <li>While <var>n</var> is greater than 0:
+    <ol>
+      <li>Decrement <var>n</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>n</var>.</li>
+</ol>
+</div>
+</section>
+            """,
+            extra_meta="Lean-Namespace: BrokenLoop",
+        )
+        with self.assertRaises(CompileError) as ctx2:
+            compile_spec_text(bs_loop, source_name="badloop.bs")
+        self.assertIn("badloop.bs", str(ctx2.exception))
+        self.assertIn("missing a termination measure", str(ctx2.exception))
+        self.assertNotIn("lean-termination", str(ctx2.exception))
+
+        bs_removed_attr = make_spec(
+            """
+<section lean>
+<h2>Removed Termination Attribute</h2>
+<div algorithm>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="(n : Nat)" lean-ret="Nat">spin2</dfn> given <var>n</var>:</p>
+<ol>
+  <li lean-termination="var(n)">While <var>n</var> is greater than 0:
+    <ol>
+      <li>Decrement <var>n</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>n</var>.</li>
+</ol>
+</div>
+</section>
+            """,
+            extra_meta="Lean-Namespace: RemovedTermAttr",
+        )
+        with self.assertRaises(CompileError) as ctx3:
+            compile_spec_text(bs_removed_attr, source_name="removedterm.bs")
+        self.assertIn("Unknown Lean attribute 'lean-termination'", str(ctx3.exception))
+
+    def test_opt_out_section_and_lean_ignore_skip_unrecognized_prose(self) -> None:
+        bs = make_spec(
+            """
+<section>
+<h2>Unopted Section</h2>
+<p>Completely arbitrary prose that is NOT opted into Lean.</p>
+</section>
+
+<section lean>
+<h2>Opted Section</h2>
+<p>A <dfn lean-kind="const" lean-type="Nat">answer</dfn> is 7.</p>
+<p lean-ignore>Completely arbitrary ignored note inside opted-in section.</p>
+</section>
+            """,
+            extra_meta="Lean-Namespace: OptOut",
+        )
+        lean_code, _, _ = compile_spec_text(bs)
+        self.assertIn("def answer : Nat :=", lean_code)
+        self.assertIn("7", lean_code)
+        typecheck_lean(lean_code)
+
+
+class TestPhase2Capabilities(unittest.TestCase):
+    """Test spec-agnostic extensions: prose sum types, skip-loops, ParseM while/bound,
+    StepM env-params/forEachStepM/Option-String append, alias write-back, multi-dfn <p>, and WebIDL slots."""
+
+    def test_sum_type_alias_and_setters(self) -> None:
+        bs = make_spec(
+            """
+<section lean>
+<h2>Sum Types, Aliases, and Setters</h2>
+
+<p>A <dfn export lean-kind="sum" lean-name="Tag">tag</dfn> is either a <dfn export for="tag">leaf tag</dfn> (a string) or a list of zero or more strings.</p>
+
+<p>A <dfn export lean-kind="struct" lean-name="Box">box</dfn> has an associated:</p>
+<p>A [=box=]'s <dfn export for="box">label</dfn> is a string, initially the empty string.</p>
+<p>A [=box=]'s <dfn export for="box">tag</dfn> is a [=/tag=], initially « ».</p>
+<p>A [=box=]'s <dfn export for="box">note</dfn> is null or a string, initially null.</p>
+
+<p>A [=box=] <dfn export lean-kind="predicate" lean-name="Box.isOn">is on</dfn> if its [=box/label=] is "<code>on</code>". A [=box=] <dfn export lean-kind="alias" lean-name="Box.isOff">is off</dfn> if its [=box/label=] is not "<code>on</code>".</p>
+
+<p>A [=box=] has a <dfn export for="box" lean-kind="predicate" lean-name="Box.hasLeaf">leaf value</dfn> if its [=box/tag=] is a [=leaf tag=].</p>
+
+<p>A <dfn export lean-kind="predicate" lean-name="isPairToken">pair token</dfn> is two code points, of which the first is U+0061 (a) and the second is either U+003A (:) or U+007C (|).</p>
+
+<p>A <dfn export lean-kind="predicate" lean-name="isColonPair">colon pair</dfn> is a [=pair token=] of which the second code point is U+003A (:).</p>
+
+<div algorithm lean-name="parseLeaf" lean-effect="parse" lean-ret="Tag">
+<p>To <dfn export>parse leaf</dfn> given a string <var>input</var>:</p>
+<ol>
+  <li>If <var>input</var> is the empty string, then [=bad-input=] validation error, return failure.</li>
+  <li>Return <var>input</var> as a [=leaf tag=].</li>
+</ol>
+</div>
+
+<div algorithm lean-name="Box.trimTag" lean-effect="mut-self" lean-params="(b : Box)">
+<p>To <dfn export>trim tag</dfn> given a [=box=] <var>b</var>:</p>
+<ol>
+  <li>Assert: <var>b</var> does not have a [=box/leaf value=].</li>
+  <li>Let <var>t</var> be <var>b</var>'s [=box/tag=].</li>
+  <li>Remove <var>t</var>'s last item, if any.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="setLabel" lean-effect="mut-self" lean-params="(b : Box) (val : String)">
+<p>To <dfn export>set label</dfn> given a <var>b</var> and <var>val</var>, set <var>b</var>'s [=box/label=] to <var>val</var>.</p>
+</div>
+
+<div algorithm lean-name="checkOff" lean-params="(b : Box)" lean-ret="Bool">
+<p>To <dfn export>check off</dfn> given a [=box=] <var>b</var>:</p>
+<ol>
+  <li>If <var>b</var> [=is off=], then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="decodeBang" lean-params="(input : List UInt8)" lean-ret="List UInt8">
+<p>To <dfn export>decode bang</dfn> given a byte sequence <var>input</var>:</p>
+<ol>
+  <li>Let <var>output</var> be an empty list.</li>
+  <li>For each byte <var>byte</var> in <var>input</var>:
+    <p class="note">Termination: each iteration strictly decreases the number of remaining bytes in <var>input</var>.</p>
+    <ol>
+      <li>If <var>byte</var> is not 0x21 (!), then append <var>byte</var> to <var>output</var>.</li>
+      <li>Otherwise, if <var>byte</var> is 0x21 (!) and the next two bytes after <var>byte</var> in <var>input</var> are not in the ranges 0x30 (0) to 0x39 (9), and 0x61 (a) to 0x66 (f), all inclusive, append <var>byte</var> to <var>output</var>.</li>
+      <li>Otherwise:
+        <ol>
+          <li>Let <var>bytePoint</var> be the two bytes after <var>byte</var> in <var>input</var>, interpreted as a hexadecimal number.</li>
+          <li>Append a byte whose value is <var>bytePoint</var> to <var>output</var>.</li>
+          <li>Skip the next two bytes in <var>input</var>.</li>
+        </ol>
+      </li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
+</div>
+
+<table lean-kind="enum" lean-name="ToyErr">
+  <tr><td><dfn id="err-bad">bad-input</dfn></td></tr>
+</table>
+
+<p>A <dfn export lean-kind="set" lean-type="Char">hex char</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive, or in the range U+0061 (a) to U+0066 (f), inclusive.</p>
+<p>The <dfn export lean-kind="const" lean-manual="c">c</dfn> is the current code point, and <dfn export lean-kind="const" lean-manual="Bikeshed2Lean.remaining">remaining</dfn> is the remaining code points.</p>
+
+<div algorithm="run-toy-sm" lean lean-kind="state-machine" lean-name="runToySM" lean-state-type="ToySMState">
+<p>The <dfn export id="toy-sm">toy state machine</dfn> takes a string <var>input</var>, an optional [=box=] <var>b</var>, and an optional state override <var>state override</var>:</p>
+<ol>
+  <li>If <var>b</var> is not given:
+    <ol>
+      <li>Set <var>b</var> to a new [=box=].</li>
+    </ol>
+  </li>
+  <li>Let <var>state</var> be <var>state override</var> if given, or [=scan state=] otherwise.</li>
+  <li>Let <var>buffer</var> be the empty string.</li>
+  <li>
+    <p>Keep running the following state machine by switching on <var>state</var>:</p>
+    <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: scan state = 2, scan alt state = 2, done state = 1.</p>
+    <dl class="switch">
+      <dt><dfn id="st-scan">scan state</dfn></dt>
+      <dt><dfn id="st-scan-alt">scan alt state</dfn></dt>
+      <dd>
+        <ol>
+          <li>If [=c=] is the EOF code point, then set <var>state</var> to [=done state=] and decrease <var>pointer</var> by 1.</li>
+          <li>Otherwise, if [=c=] is U+0025 (%) and [=remaining=] does not start with two [=hex char=]s, [=bad-input=] validation error.</li>
+          <li>Otherwise, append [=c=] to <var>buffer</var>.</li>
+        </ol>
+      </dd>
+      <dt><dfn id="st-done">done state</dfn></dt>
+      <dd>
+        <ol>
+          <li>Set <var>b</var>'s [=box/note=] to the empty string.</li>
+          <li>For each <var>ch</var> of <var>buffer</var>:
+            <ol>
+              <li>Append <var>ch</var> to <var>b</var>'s [=box/note=].</li>
+            </ol>
+          </li>
+          <li>Return.</li>
+        </ol>
+      </dd>
+    </dl>
+  </li>
+  <li>Return <var>b</var>.</li>
+</ol>
+</div>
+</section>
+            """,
+            extra_meta="""
+Lean-Namespace: Synthetic
+""",
+        )
+        lean_code, manifest, html = compile_spec_text(bs)
+        # Verify HTML/manifest data-lean-* parity for prose sum type and state-machine `<dt><dfn>` derivation
+        self.assertIn('data-lean-kind="sum"', html)
+        self.assertIn('data-lean-ctor="leaf"', html)
+        self.assertIn('data-lean-name="Synthetic.Tag.leaf"', html)
+        self.assertIn('data-lean-name="Synthetic.ToySMState.scan"', html)
+        self.assertEqual(manifest["symbols"]["st-scan"]["lean_name"], "Synthetic.ToySMState.scan")
+        self.assertEqual(manifest["symbols"]["st-scan"]["data_lean_attrs"]["data-lean-member-of"], "ToySMState")
+        self.assertIn("!(Bikeshed2Lean.startsWithTwo isHexChar _rem)", lean_code)
+        self.assertIn("if Box.isOff b then", lean_code)
+        self.assertNotIn("!(Box.isOff", lean_code)
+        self.assertIn("theorem Box.trimTag_preserves_hasLeaf", lean_code)
+
+        semantic_checks = """
+namespace Synthetic
+example : Box.isOn { label := "on" } = true := rfl
+example : Box.isOff { label := "on" } = false := rfl
+example : checkOff { label := "off" } = true := rfl
+example : checkOff { label := "on" } = false := rfl
+example : Box.hasLeaf { tag := .leaf "x" } = true := rfl
+example : Box.hasLeaf { tag := .list ["x"] } = false := rfl
+example : (parseLeaf "hi").value = some (.leaf "hi") := rfl
+example : (Box.trimTag { tag := .list ["a", "b"] } rfl).tag = .list ["a"] := rfl
+example : (setLabel {} "abc").label = "abc" := rfl
+example : isPairToken "a:" = true := rfl
+example : isPairToken "a|" = true := rfl
+example : isColonPair "a|" = false := rfl
+example : isColonPair "a:" = true := rfl
+example : decodeBang [0x41, 0x21, 0x34, 0x32, 0x21, 0x7A] = [0x41, 0x42, 0x21, 0x7A] := rfl
+#guard (runToySM "ab%1f").errors == []
+#guard (runToySM "ab%zz").errors == [.badInput]
+#guard (runToySM "hi").env.b.note == some "hi"
+end Synthetic
+"""
+        typecheck_lean(lean_code + "\n" + semantic_checks)
+
+
+class TestPolymorphicTextAndValueType(unittest.TestCase):
+    """End-to-end synthetic test for `CharLike`/`StringLike` polymorphism, custom UTF-16 sequences with unpaired halves, and `lean-value-type` cross-spec manifests."""
+
+    def test_polymorphic_charlike_stringlike_and_value_type_manifest(self) -> None:
+        base_spec = make_spec(
+            """
+<h2 id='prims' lean>Primitives</h2>
+<p>A <dfn export id='t-unit' lean-kind='type' lean-manual='ToyBase.Unit16'>code unit</dfn> is a 16-bit unsigned integer.</p>
+<p>A <dfn export id='t-point' lean-kind='type' lean-manual='ToyBase.ToyPoint'>code point</dfn> is a 21-bit code point.</p>
+<p>A <dfn export id='t-seq' lean-kind='type' lean-manual='ToyBase.ToySeq'>string</dfn> is a sequence of <a>code units</a>.</p>
+<p>A <a>string</a>'s <dfn export for='string' id='t-seq-len' lean-kind='algorithm' lean-manual='ToyBase.seqLen'>length</dfn> is its number of code units.</p>
+<p>A <a>string</a>'s <dfn export for='string' id='t-seq-plen' lean-kind='algorithm' lean-manual='ToyBase.seqPointLen'>code point length</dfn> is its number of code points.</p>
+<p>A <dfn export id='t-list' lean-kind='type' lean-manual='List'>list</dfn> has <dfn export for='list' id='t-list-append' lean-kind='algorithm' lean-manual='ToyBase.listPush'>append</dfn> and <dfn export for='list' id='t-list-empty' lean-kind='algorithm' lean-manual='List.isEmpty'>is empty</dfn>.</p>
+<p>The <dfn export id='t-ex-range' lean-kind='algorithm' lean-manual='ToyBase.rangeEx'>exclusive range</dfn> from <var>n</var> to <var>m</var> is a range.</p>
+<p>A <dfn export id='t-pos' lean-kind='type' lean-manual='Nat'>position variable</dfn> tracks an index.</p>
+<p>A <dfn export id='t-bytes' lean-kind='type' lean-manual='List UInt8'>byte sequence</dfn> is bytes.</p>
+
+<h2 id='atoms' lean lean-kind='set' lean-params='{C : Type} [CharLike C] (c : C)'>Atoms</h2>
+<p>A <dfn export id='t-hi-half' lean-name='isHiHalf'>hi half</dfn> is a <a>code point</a> in the range U+D800 to U+DBFF, inclusive.</p>
+<p>A <dfn export id='t-lo-half' lean-name='isLoHalf'>lo half</dfn> is a <a>code point</a> in the range U+DC00 to U+DFFF, inclusive.</p>
+<p>A <dfn export id='t-half' lean-name='isHalf'>half unit</dfn> is a <a>hi half</a> or a <a>lo half</a>.</p>
+<p>A <dfn export id='t-safe-atom' lean-name='isSafeAtom' lean-value-type='Char'>safe atom</dfn> is a <a>code point</a> that is not a <a>half unit</a>.</p>
+<p>A <dfn export id='t-hi-letter' lean-name='isHiLetter'>hi letter</dfn> is a <a>code point</a> in the range U+0041 to U+005A, inclusive.</p>
+<p>A <dfn export id='t-lo-letter' lean-name='isLoLetter'>lo letter</dfn> is a <a>code point</a> in the range U+0061 to U+007A, inclusive.</p>
+<p>A <dfn export id='t-blank' lean-name='isBlank'>blank atom</dfn> is U+0009, U+000A, U+000C, U+000D, or U+0020.</p>
+
+<h2 id='seqs' lean>Sequences</h2>
+<p>A <dfn export id='t-basic-seq' lean-kind='predicate' lean-name='isBasicSeq' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='Bool'>basic seq</dfn> is a <a>string</a> whose <a>code points</a> are all in the range U+0000 to U+007F, inclusive.</p>
+<p>A <dfn export id='t-safe-seq' lean-kind='predicate' lean-name='isSafeSeq' lean-params='(s : ToySeq)' lean-ret='Bool' lean-value-type='String'>safe seq</dfn> is a <a>string</a> whose <a>code points</a> are all <a>safe atoms</a>.</p>
+<p>To <dfn export id='t-sanitize' lean-kind='algorithm' lean-name='sanitizeSeq' lean-params='(s : ToySeq)' lean-ret='String'>sanitize</dfn> a <a>string</a> into a <a>safe seq</a>, replace any <a>half units</a> with U+FFFD.</p>
+
+<p>A <a>string</a> <var>potentialPrefix</var> is a <dfn export id='t-unit-prefix' lean-kind='algorithm' lean-name='isUnitPrefix' lean-params='(potentialPrefix : ToySeq) (input : ToySeq)' lean-ret='Bool'>unit prefix</dfn> of a <a>string</a> <var>input</var> if the following steps return true:</p>
+<ol>
+  <li><p>Let <var>i</var> be 0.</p></li>
+  <li>
+    <p>While true:</p>
+    <p class='note'>Termination: each continuing iteration strictly decreases <var>potentialPrefix</var>'s <a for='string'>length</a> &minus; <var>i</var>.</p>
+    <ol>
+      <li><p>If <var>i</var> is greater than or equal to <var>potentialPrefix</var>'s <a for='string'>length</a>, then return true.</p></li>
+      <li><p>If <var>i</var> is greater than or equal to <var>input</var>'s <a for='string'>length</a>, then return false.</p></li>
+      <li><p>Let <var>a</var> be the <var>i</var>th <a>code unit</a> of <var>potentialPrefix</var>.</p></li>
+      <li><p>Let <var>b</var> be the <var>i</var>th <a>code unit</a> of <var>input</var>.</p></li>
+      <li><p>Return false if <var>a</var> is not <var>b</var>.</p></li>
+      <li><p>Set <var>i</var> to <var>i</var> + 1.</p></li>
+    </ol>
+  </li>
+</ol>
+<p>"<var>input</var> <dfn export id='t-starts-with' lean-kind='alias' lean-name='seqStartsWith'>starts with</dfn> <var>potentialPrefix</var>" can be used as a synonym for "<var>potentialPrefix</var> is a [=unit prefix=] of <var>input</var>".</p>
+
+<p>The <dfn export id='t-unit-slice' lean-kind='algorithm' lean-name='unitSlice' lean-params='(start : Nat) (length : Nat) (string : ToySeq)' lean-ret='ToySeq'>unit slice</dfn> from <var>start</var> with length <var>length</var> within a <a>string</a> <var>string</var>:</p>
+<ol>
+  <li><p>Let <var>result</var> be the empty string.</p></li>
+  <li><p>For each <var>i</var> of the <a>exclusive range</a> from <var>start</var> to <var>start</var> + <var>length</var>, exclusive: append the <var>i</var>th <a>code unit</a> of <var>string</var> to <var>result</var>.</p></li>
+  <li><p>Return <var>result</var>.</p></li>
+</ol>
+
+<p>The <dfn export id='t-point-slice' lean-kind='algorithm' lean-name='pointSlice' lean-params='{S C : Type} [StringLike S C] [CharLike C] (string : S) (start : Nat) (length : Nat)' lean-ret='S'>point slice</dfn> within a <a>string</a> <var>string</var> from <var>start</var> with length <var>length</var>:</p>
+<ol>
+  <li><p>Let <var>result</var> be the empty string.</p></li>
+  <li><p>For each <var>i</var> of the <a>exclusive range</a> from <var>start</var> to <var>start</var> + <var>length</var>, exclusive: append the <var>i</var>th <a>code point</a> of <var>string</var> to <var>result</var>.</p></li>
+  <li><p>Return <var>result</var>.</p></li>
+</ol>
+
+<p>To <dfn export id='t-fold-lower' lean-kind='algorithm' lean-name='foldLower' lean-elem-fn='foldLowerAtom' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='S'>fold lower</dfn> a <a>string</a>, replace all <a>hi letters</a> in the <a>string</a> with their corresponding <a>code point</a> in <a>lo letter</a>.</p>
+<p>A <a>string</a> <var>A</var> is a <dfn export id='t-fold-eq' lean-kind='predicate' lean-name='isFoldEq' lean-params='{S C : Type} [StringLike S C] [CharLike C] (A : S) (B : S)' lean-ret='Bool'>fold match</dfn> for a <a>string</a> <var>B</var>, if the <a>fold lower</a> of <var>A</var> is the <a>fold lower</a> of <var>B</var>.</p>
+<p>To <dfn export id='t-strip-nl' lean-kind='algorithm' lean-name='stripBreaks' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='S'>strip breaks</dfn> from a <a>string</a>, remove any U+000A and U+000D <a>code points</a> from the <a>string</a>.</p>
+<p>To <dfn export id='t-norm-nl' lean-kind='algorithm' lean-name='normBreaks' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='S'>norm breaks</dfn> in a <a>string</a>, replace every U+000D U+000A <a>code point</a> pair with a single U+000A <a>code point</a>, and then replace every remaining U+000D <a>code point</a> with a U+000A <a>code point</a>.</p>
+<p>To <dfn export id='t-trim-ws' lean-kind='algorithm' lean-name='trimBlanks' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='S'>trim blanks</dfn> from a <a>string</a>, remove all <a>blank atoms</a> that are at the start or the end of the <a>string</a>.</p>
+<p>To <dfn export id='t-collapse-ws' lean-kind='algorithm' lean-name='collapseBlanks' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='S'>collapse blanks</dfn> in a <a>string</a>, replace any sequence of one or more consecutive <a>code points</a> that are <a>blank atoms</a> in the <a>string</a> with a single U+0020 <a>code point</a>, and then remove any leading and trailing <a>blank atoms</a> from that string.</p>
+<p>To <dfn export id='t-encode-iso' lean-kind='algorithm' lean-name='encodeIso' lean-params='{S C : Type} [StringLike S C] [CharLike C] (input : S)' lean-ret='List UInt8'>encode iso</dfn> a <a>string</a> <var>input</var>: return a <a>byte sequence</a> whose length is equal to <var>input</var>'s <a for='string'>code point length</a> and whose bytes have the same values as the values of <var>input</var>'s <a>code points</a>, in the same order.</p>
+
+<p>To <dfn export id='t-collect' lt='collect points|collecting points' lean-kind='algorithm' lean-name='collectPoints' lean-effect='mut-pos' lean-params='{S C : Type} [StringLike S C] (condition : C → Bool) (input : S) (position : Nat)' lean-ret='S'>collect points</dfn> meeting <var>condition</var> from <var>input</var> given <var>position</var>:</p>
+<ol>
+  <li><p>Let <var>result</var> be the empty <a>string</a>.</p></li>
+  <li>
+    <p>While <var>position</var> doesn't point past the end of <var>input</var> and the <a>code point</a> at <var>position</var> within <var>input</var> meets the condition <var>condition</var>:</p>
+    <p class='note'>Termination: each iteration strictly decreases the number of remaining <a>code points</a> in <var>input</var>.</p>
+    <ol>
+      <li><p>Append that <a>code point</a> to <var>result</var>.</p></li>
+      <li><p>Advance <var>position</var> by 1.</p></li>
+    </ol>
+  </li>
+  <li><p>Return <var>result</var>.</p></li>
+</ol>
+
+<p>To <dfn export id='t-skip-blanks' lean-kind='algorithm' lean-name='skipBlanks' lean-effect='mut-pos' lean-params='{S C : Type} [StringLike S C] [CharLike C] (input : S) (position : Nat)' lean-ret='Unit'>skip blanks</dfn> within <var>input</var> given <var>position</var>, <a>collect points</a> that are <a>blank atoms</a> from <var>input</var> given <var>position</var>.</p>
+
+<p>To <dfn export id='t-split-delim' lean-kind='algorithm' lean-name='splitDelim' lean-params='{S C : Type} [StringLike S C] [CharLike C] (input : S) (delimiter : C)' lean-ret='List S'>split delim</dfn> <var>input</var> on <var>delimiter</var>:</p>
+<ol>
+  <li><p>Let <var>position</var> be a <a>position variable</a> for <var>input</var>, initially pointing at the start of <var>input</var>.</p></li>
+  <li><p>Let <var>tokens</var> be a <a>list</a>, initially empty.</p></li>
+  <li><p>Let <var>token</var> be the result of <a>collecting points</a> that are not equal to <var>delimiter</var> from <var>input</var>, given <var>position</var>.</p></li>
+  <li><p><a for='list'>Append</a> <var>token</var> to <var>tokens</var>.</p></li>
+  <li>
+    <p>While <var>position</var> is not past the end of <var>input</var>:</p>
+    <p class='note'>Termination: each iteration strictly decreases the number of remaining <a>code points</a> in <var>input</var>.</p>
+    <ol>
+      <li><p>Advance <var>position</var> by 1.</p></li>
+      <li><p>Let <var>token</var> be the result of <a>collecting points</a> that are not equal to <var>delimiter</var> from <var>input</var>, given <var>position</var>.</p></li>
+      <li><p><a for='list'>Append</a> <var>token</var> to <var>tokens</var>.</p></li>
+    </ol>
+  </li>
+  <li><p>Return <var>tokens</var>.</p></li>
+</ol>
+
+<p>To <dfn export id='t-split-ws' lean-kind='algorithm' lean-name='splitBlanks' lean-params='{S C : Type} [StringLike S C] [CharLike C] (input : S)' lean-ret='List S'>split blanks</dfn> <var>input</var>:</p>
+<ol>
+  <li><p>Let <var>position</var> be a <a>position variable</a> for <var>input</var>, initially pointing at the start of <var>input</var>.</p></li>
+  <li><p>Let <var>tokens</var> be a <a>list</a>, initially empty.</p></li>
+  <li><p><a>Skip blanks</a> within <var>input</var> given <var>position</var>.</p></li>
+  <li>
+    <p>While <var>position</var> is not past the end of <var>input</var>:</p>
+    <p class='note'>Termination: each iteration strictly decreases the number of remaining <a>code points</a> in <var>input</var>.</p>
+    <ol>
+      <li><p>Let <var>token</var> be the result of <a>collecting points</a> that are not <a>blank atoms</a> from <var>input</var>, given <var>position</var>.</p></li>
+      <li><p><a for='list'>Append</a> <var>token</var> to <var>tokens</var>.</p></li>
+      <li><p><a>Skip blanks</a> within <var>input</var> given <var>position</var>.</p></li>
+    </ol>
+  </li>
+  <li><p>Return <var>tokens</var>.</p></li>
+</ol>
+
+<p>To <dfn export id='t-split-comma' lean-kind='algorithm' lean-name='splitComma' lean-params='{S C : Type} [StringLike S C] [CharLike C] (input : S)' lean-ret='List S'>split comma</dfn> <var>input</var>:</p>
+<ol>
+  <li><p>Let <var>position</var> be a <a>position variable</a> for <var>input</var>, initially pointing at the start of <var>input</var>.</p></li>
+  <li><p>Let <var>tokens</var> be a <a>list</a>, initially empty.</p></li>
+  <li>
+    <p>While <var>position</var> is not past the end of <var>input</var>:</p>
+    <p class='note'>Termination: each iteration strictly decreases the number of remaining <a>code points</a> in <var>input</var>.</p>
+    <ol>
+      <li><p>Let <var>token</var> be the result of <a>collecting points</a> that are not U+002C from <var>input</var>, given <var>position</var>.</p></li>
+      <li><p><a>Trim blanks</a> from <var>token</var>.</p></li>
+      <li><p><a for='list'>Append</a> <var>token</var> to <var>tokens</var>.</p></li>
+      <li><p>If <var>position</var> is not past the end of <var>input</var>, then advance <var>position</var> by 1.</p></li>
+    </ol>
+  </li>
+  <li><p>Return <var>tokens</var>.</p></li>
+</ol>
+
+<p>To <dfn export id='t-join' lean-kind='algorithm' lean-name='joinSeqs' lean-params='{S C : Type} [StringLike S C] (list : List S) (separator : Option S := none)' lean-ret='S'>join seqs</dfn> <var>list</var> using <var>separator</var>:</p>
+<ol>
+  <li><p>If <var>list</var> <a for='list'>is empty</a>, then return the empty string.</p></li>
+  <li><p>If <var>separator</var> is not given, then set <var>separator</var> to the empty string.</p></li>
+  <li><p>Return a <a>string</a> whose contents are <var>list</var>'s items, in order, separated from each other by <var>separator</var>.</p></li>
+</ol>
+""",
+            shortname="toy-base",
+            extra_meta="Lean-Namespace: ToyBase\n",
+        )
+
+        app_spec = make_spec(
+            """
+<pre class="anchors">
+urlPrefix: https://example.test/toy-base/; spec: toy-base; type: dfn;
+    text: safe seq; url: #t-safe-seq
+    text: safe atom; url: #t-safe-atom
+    text: fold lower; url: #t-fold-lower
+    text: split delim; url: #t-split-delim
+    text: half unit; url: #t-half
+</pre>
+<h2 id='app' lean>App</h2>
+<div algorithm='normalize safe input' lean-name='normalizeSafe' lean-ret='List String'>
+  <p>To <dfn export id='app-norm'>normalize safe</dfn> a <a>safe seq</a> <var>input</var>:</p>
+  <ol>
+    <li><p>Let <var>lowered</var> be the <a>fold lower</a> of <var>input</var>.</p></li>
+    <li><p>Return the result of <a>split delim</a> <var>lowered</var> on U+002E.</p></li>
+  </ol>
+</div>
+<div algorithm='check safe atom' lean-name='checkSafeAtom' lean-ret='Bool'>
+  <p>To <dfn export id='app-chk'>check safe atom</dfn> a <a>safe atom</a> <var>ch</var>:</p>
+  <ol>
+    <li><p>If <var>ch</var> is a <a>half unit</a>, then return false.</p></li>
+    <li><p>Return true.</p></li>
+  </ol>
+</div>
+""",
+            shortname="toy-app",
+            extra_meta="Lean-Namespace: ToyApp\n",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            base_manifest_path = Path(td) / "toy-base.lean-manifest.json"
+            base_comp = SpecCompiler(content=base_spec, source_name="toy-base.bs")
+            base_lean, base_manifest = base_comp.compile()
+            base_manifest_path.write_text(json.dumps(base_manifest, indent=2), encoding="utf-8")
+
+            # Verify `value_type` and HTML `data-lean-value-type` parity in manifest
+            self.assertEqual(base_manifest["symbols"]["t-safe-atom"]["value_type"], "Char")
+            self.assertEqual(base_manifest["symbols"]["t-safe-atom"]["data_lean_attrs"]["data-lean-value-type"], "Char")
+            self.assertEqual(base_manifest["symbols"]["t-safe-seq"]["value_type"], "String")
+            self.assertEqual(base_manifest["symbols"]["t-safe-seq"]["data_lean_attrs"]["data-lean-value-type"], "String")
+            # Verify surrogate-safe numeric comparison in polymorphic `CharLike` set (`isBlank`)
+            self.assertIn("CharLike.toNat c == 0x0009", base_lean)
+            # Verify `<var>seq</var>'s <a>length</a>` resolves the linked length helper in `Termination:` notes
+            self.assertIn("termination_by (ToyBase.seqLen potentialPrefix) - i_l", base_lean)
+
+            app_comp = SpecCompiler(content=app_spec, source_name="toy-app.bs", import_manifests=[base_manifest_path])
+            app_lean, app_manifest = app_comp.compile()
+            # Verify downstream inferred `(input : String)` and `(ch : Char)` purely from `value_type`!
+            self.assertEqual(app_manifest["symbols"]["app-norm"]["params"][0]["type"], "String")
+            self.assertEqual(app_manifest["symbols"]["app-chk"]["params"][0]["type"], "Char")
+
+            manual_prelude = """import Bikeshed2Lean
+open Bikeshed2Lean
+
+namespace ToyBase
+abbrev Unit16 := UInt16
+
+structure ToyPoint where
+  val : Fin 0x110000
+deriving DecidableEq, Inhabited
+
+namespace ToyPoint
+def toNat (c : ToyPoint) : Nat := c.val.val
+def ofNat (n : Nat) : ToyPoint :=
+  if h : n < 0x110000 then ⟨⟨n, h⟩⟩ else default
+def ofChar (c : Char) : ToyPoint := ofNat c.toNat
+def toUTF16 (c : ToyPoint) : List Unit16 :=
+  let n := c.toNat
+  if n < 0x10000 then [UInt16.ofNat n]
+  else
+    let u := n - 0x10000
+    [UInt16.ofNat (0xD800 + (u >>> 10)), UInt16.ofNat (0xDC00 + (u &&& 0x3FF))]
+end ToyPoint
+
+instance : Coe Char ToyPoint := ⟨ToyPoint.ofChar⟩
+instance : CharLike ToyPoint where
+  toNat := ToyPoint.toNat
+  ofNat := ToyPoint.ofNat
+  ofChar := ToyPoint.ofChar
+
+abbrev ToySeq := List Unit16
+
+namespace ToySeq
+def toPoints : ToySeq → List ToyPoint
+  | [] => []
+  | hi :: lo :: rest =>
+      let h := hi.toNat
+      let l := lo.toNat
+      if 0xD800 ≤ h && h ≤ 0xDBFF && 0xDC00 ≤ l && l ≤ 0xDFFF then
+        ToyPoint.ofNat (0x10000 + ((h - 0xD800) <<< 10) + (l - 0xDC00)) :: toPoints rest
+      else
+        ToyPoint.ofNat h :: toPoints (lo :: rest)
+  | [u] => [ToyPoint.ofNat u.toNat]
+
+def ofPoints (cs : List ToyPoint) : ToySeq :=
+  cs.flatMap ToyPoint.toUTF16
+
+def ofString (s : String) : ToySeq :=
+  Bikeshed2Lean.utf16CodeUnits s
+end ToySeq
+
+instance : Coe String ToySeq := ⟨ToySeq.ofString⟩
+instance : StringLike ToySeq ToyPoint where
+  toChars := ToySeq.toPoints
+  ofChars := ToySeq.ofPoints
+  empty := []
+  push s c := s ++ c.toUTF16
+  prepend c s := c.toUTF16 ++ s
+  intercalate := List.intercalate
+
+def seqLen (s : ToySeq) : Nat := s.length
+def seqPointLen {S C : Type} [StringLike S C] (s : S) : Nat := (StringLike.toChars s).length
+def listPush {α : Type} (xs : List α) (x : α) : List α := xs ++ [x]
+def rangeEx (n m : Nat) : List Nat := if n < m then List.range' n (m - n) else []
+end ToyBase
+"""
+
+            checks = """
+namespace VerifyPoly
+open ToyBase ToyApp
+
+-- 1. Polymorphic CharLike predicates work on both Char and ToyPoint (including unpaired halves).
+#guard isHalf (ToyPoint.ofNat 0xD800) == true
+#guard isSafeAtom (ToyPoint.ofNat 0xD800) == false
+#guard isSafeAtom 'A' == true
+#guard isBlank (ToyPoint.ofNat 0x000C) == true
+#guard isBlank ' ' == true
+
+-- 2. Concrete ToySeq predicates, conversion, and split-pair slicing.
+#guard isSafeSeq [0xD83D, 0xDCA9] == true
+#guard isSafeSeq [0xD83D, 0xDCA9, 0xD800] == false
+#guard sanitizeSeq [0xD83D, 0xDCA9, 0xD800] == "💩\\uFFFD"
+#guard unitSlice 0 1 (ToySeq.ofString "👽") == [0xD83D]
+#guard pointSlice (ToySeq.ofString "👽") 0 1 == ToySeq.ofString "👽"
+#guard seqStartsWith (ToySeq.ofString "👽") [0xD83D] == true
+
+-- 3. Polymorphic StringLike ops work on both Lean String and ToySeq (preserving lone halves).
+#guard foldLower "HeLLo" == "hello"
+#guard foldLower ([0x0041, 0xD800, 0x005A] : ToySeq) == ([0x0061, 0xD800, 0x007A] : ToySeq)
+#guard isFoldEq "AbC" "aBc" == true
+#guard isFoldEq ([0x0041, 0xD800] : ToySeq) ([0x0061, 0xD800] : ToySeq) == true
+#guard stripBreaks "a\\r\\nb" == "ab"
+#guard normBreaks "a\\r\\nb\\rc" == "a\\nb\\nc"
+#guard collapseBlanks "  a \\t\\n b  " == "a b"
+#guard splitDelim "a.b.c" '.' == ["a", "b", "c"]
+#guard splitDelim ([0x0041, 0xD800, 0x002E, 0x0042] : ToySeq) ('.' : ToyPoint) == [[0x0041, 0xD800], [0x0042]]
+#guard splitBlanks "  x  y  " == ["x", "y"]
+#guard splitBlanks ([0x0020, 0xD800, 0x0020, 0x0079] : ToySeq) == [[0xD800], [0x0079]]
+#guard splitComma " a , b " == ["a", "b"]
+#guard splitComma ([0x0020, 0xD800, 0x002C, 0x0020, 0x0062] : ToySeq) == [[0xD800], [0x0062]]
+#guard joinSeqs ["a", "b"] (some "-") == "a-b"
+#guard joinSeqs ([[0xD83D], [0xDCA9]] : List ToySeq) (some []) == [0xD83D, 0xDCA9]
+#guard encodeIso "AB" == [0x41, 0x42]
+
+-- 4. Downstream spec using `lean-value-type` inferred String/Char params directly.
+#guard normalizeSafe "A.B" == ["a", "b"]
+#guard checkSafeAtom 'x' == true
+end VerifyPoly
+"""
+            full_lean = (
+                manual_prelude
+                + "\n"
+                + base_lean.replace("import Bikeshed2Lean\n", "")
+                + "\n"
+                + app_lean.replace("import Bikeshed2Lean\n", "")
+                + "\n"
+                + checks
+            )
+            typecheck_lean(full_lean)
+
+
+class TestRefinementTypes(unittest.TestCase):
+    """End-to-end synthetic test for `lean-refined-type`, Kahn toposort, refinement codecs, widening, and proof-carrying `Assert:` preconditions."""
+
+    def test_refinement_structs_toposort_codecs_and_assert_preconditions(self) -> None:
+        spec_src = make_spec(
+            """
+<h2 id='prims' lean>Primitives</h2>
+<p>A <dfn export id='r-byte' lean-kind='type' lean-manual='UInt8'>byte</dfn> is an 8-bit integer.</p>
+<p>A <dfn export id='r-bytes' lean-kind='type' lean-manual='List UInt8'>byte sequence</dfn> is a list of bytes.</p>
+<p>A <dfn export id='r-point' lean-kind='type' lean-manual='Char'>code point</dfn> is a char.</p>
+<p>A <dfn export id='r-str' lean-kind='type' lean-manual='String'>string</dfn> is a string.</p>
+<p>An <dfn export id='r-narrow-byte' lean-kind='set' lean-type='UInt8' lean-name='isNarrowByte'>narrow byte</dfn> is a <a>byte</a> in the range 0x00 to 0x7F, inclusive.</p>
+
+<div algorithm>
+<p>To <dfn export id='r-decode-wide' lt='decode wide|wide decoding' lean-kind='algorithm' lean-name='decodeWide' lean-params='(input : List UInt8)' lean-ret='WideSeq'>decode wide</dfn> a <a>byte sequence</a> <var>input</var>, return a <a>string</a> whose code point length is equal to <var>input</var>'s length and whose <a>code points</a> have the same values as the values of <var>input</var>'s <a>bytes</a>, in the same order.</p>
+</div>
+
+<h2 id='atoms' lean lean-kind='set' lean-params='{C : Type} [CharLike C] (c : C)'>Atoms</h2>
+<p>A <dfn export id='r-narrow-atom' lean-name='isNarrowAtom'>narrow atom</dfn> is a <a>code point</a> in the range U+0000 to U+007F, inclusive.</p>
+
+<h2 id='seqs' lean>Refined Sequences</h2>
+<p>A <dfn export id='r-narrow-seq' lean-kind='predicate' lean-name='isNarrowSeq' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='Bool' lean-value-type='String' lean-refined-type='NarrowSeq'>narrow seq</dfn> is a <a>string</a> whose <a>code points</a> are all <a>narrow atoms</a>.</p>
+<p>A <dfn export id='r-wide-seq' lean-kind='predicate' lean-name='isWideSeq' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='Bool' lean-value-type='ToyRef.WideSeq' lean-refined-type='WideSeq'>wide seq</dfn> is a <a>string</a> whose <a>code points</a> are all in the range U+0000 to U+00FF, inclusive.</p>
+
+<div algorithm>
+<p>To <dfn export id='r-encode-wide' lt='encode wide|wide encoding' lean-kind='algorithm' lean-name='encodeWide' lean-params='(input : WideSeq)' lean-ret='List UInt8'>encode wide</dfn> a <a>wide seq</a> <var>input</var>: return a <a>byte sequence</a> whose length is equal to <var>input</var>'s code point length and whose <a>bytes</a> have the same values as the values of <var>input</var>'s <a>code points</a>, in the same order.</p>
+</div>
+
+<div algorithm>
+<p>To <dfn export id='r-encode-narrow' lean-kind='algorithm' lean-name='encodeNarrow' lean-params='(input : NarrowSeq)' lean-ret='List UInt8'>encode narrow</dfn> a <a>narrow seq</a> <var>input</var>: return the <a>wide encoding</a> of <var>input</var>.</p>
+</div>
+
+<div algorithm>
+<p>To <dfn export id='r-decode-narrow' lean-kind='algorithm' lean-name='decodeNarrow' lean-params='(input : List UInt8) (h : input.all isNarrowByte = true)' lean-ret='NarrowSeq'>decode narrow</dfn> a <a>byte sequence</a> <var>input</var>, run these steps:</p>
+<ol>
+  <li><p>Assert: all bytes in <var>input</var> are <a>narrow bytes</a>.</p></li>
+  <li><p>Return the <a>wide decoding</a> of <var>input</var>.</p></li>
+</ol>
+</div>
+""",
+            shortname="toy-ref",
+            extra_meta="Lean-Namespace: ToyRef\n",
+        )
+        comp = SpecCompiler(content=spec_src, source_name="toy-ref.bs")
+        lean_code, manifest = comp.compile()
+
+        # Verify manifest fields & HTML `data-lean-refined-*` parity
+        narrow_sym = manifest["symbols"]["r-narrow-seq"]
+        self.assertEqual(narrow_sym["refined_type"], "NarrowSeq")
+        self.assertEqual(narrow_sym["refined_base"], "String")
+        self.assertEqual(narrow_sym["value_type"], "String")
+        self.assertEqual(narrow_sym["data_lean_attrs"]["data-lean-refined-type"], "NarrowSeq")
+        self.assertNotIn("data-lean-refined-base", narrow_sym["data_lean_attrs"])
+
+        wide_sym = manifest["symbols"]["r-wide-seq"]
+        self.assertEqual(wide_sym["refined_type"], "WideSeq")
+        self.assertEqual(wide_sym["refined_base"], "String")
+        self.assertEqual(wide_sym["value_type"], "ToyRef.WideSeq")
+
+        # Verify dependent-binder formatting in manifest `type`
+        self.assertEqual(
+            manifest["symbols"]["r-decode-narrow"]["type"],
+            "(input : List UInt8) → (input.all isNarrowByte = true) → NarrowSeq",
+        )
+
+        # Verify Kahn toposort placed `structure WideSeq` BEFORE `def decodeWide`
+        self.assertLess(lean_code.index("structure WideSeq where"), lean_code.index("def decodeWide"))
+
+        checks = """
+namespace VerifyRef
+open ToyRef
+
+-- Default `by decide` construction, Coe, toList, DecidableEq/BEq, Repr, ext, of?
+def hiNarrow : NarrowSeq := { val := "hi" }
+example : (hiNarrow : String) = "hi" := rfl
+example : hiNarrow.toList = ['h', 'i'] := rfl
+#guard (NarrowSeq.of? "ok").isSome == true
+#guard (NarrowSeq.of? "ÿ").isNone == true
+#guard (WideSeq.of? "ÿ").isSome == true
+#guard (WideSeq.of? "😀").isNone == true
+#guard hiNarrow == { val := "hi" }
+#guard (reprStr hiNarrow) == "\\"hi\\""
+
+-- Toposorted decodeWide, encodeWide, call-site widening encodeNarrow, proof-carrying decodeNarrow
+example : (decodeWide [0x48, 0xFF]).val = "Hÿ" := rfl
+example : (decodeWide [0x48, 0x49]).toList = ['H', 'I'] := rfl
+example : encodeWide (decodeWide [0x48, 0xFF]) = [0x48, 0xFF] := rfl
+example : encodeNarrow hiNarrow = [0x68, 0x69] := rfl
+example : (decodeNarrow [0x68, 0x69] (by decide)).val = "hi" := rfl
+example : decodeNarrow [0x68, 0x69] (by decide) = hiNarrow := by
+  apply NarrowSeq.ext
+  rfl
+end VerifyRef
+"""
+        typecheck_lean(lean_code + "\n" + checks)
+
+
+class TestPass4InvariantsSumAssertsAndStepMInv(unittest.TestCase):
+    """End-to-end synthetic `-DwarningAsError=true` tests for Pass 4 & Pass 7:
+    `.invariant` blocks, prose `lean-kind="sum"` types, all 3 `Assert:` contexts,
+    polymorphic `[StringLike S C]` / `[CharLike C]` dispatch over refined strings,
+    dependent return types, non-empty wrapper structs, and state-indexed `StepM` (`InvWitness` / SSA `env` / callers)."""
+
+    def test_pass4_full_pipeline_typechecks_with_warnings_as_errors(self) -> None:
+        base_spec = make_spec(
+            """
+<section lean>
+<h2>Core Primitives</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> is a sequence of code points.</p>
+<p>A <dfn export id="t-bytes" lean-kind="type" lean-manual="List UInt8">byte sequence</dfn> is a sequence of bytes.</p>
+<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> is a sequence of items.</p>
+<p>A <dfn export id="small-byte" lean-kind="set" lean-type="UInt8" lean-name="isSmallByte">small byte</dfn> is a byte in the range 0x00 to 0x7F, inclusive.</p>
+<p>A <dfn export id="small-ctrl" lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)" lean-name="isSmallCtrl">small ctrl</dfn> is a code point in the range U+0000 to U+001F, inclusive.</p>
+<p>A <dfn export id="small-char" lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)" lean-name="isSmallChar">small char</dfn> is a code point in the range U+0000 to U+007F, inclusive.</p>
+<p>A <dfn export id="small-string" lean-kind="predicate" lean-name="isSmallString" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="SmallStr">small string</dfn> is a string whose code points are all [=small char=]s.</p>
+<p>An <dfn export id="raw-decode" lean-kind="algorithm" lean-name="rawDecode" lean-params="(input : List UInt8)" lean-ret="String">raw decode</dfn> of a byte sequence <var>input</var> is a string whose code points have the same values as the values of <var>input</var>'s bytes, in the same order.</p>
+
+<div algorithm lean-name="decodeSmall" lean-params="(input : List UInt8)" lean-ret="SmallStr">
+<p>To <dfn export id="decode-small">decode small</dfn> a [=byte sequence=] <var>input</var>:</p>
+<ol>
+  <li>Assert: All bytes in <var>input</var> are [=small byte=]s.</li>
+  <li>Return the result of [=raw decode=] on <var>input</var>.</li>
+</ol>
+</div>
+
+<p>To <dfn export id="split-on" lean-kind="algorithm" lean-manual="ToyCore.splitOn" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S) (sep : C)" lean-ret="List S">strictly split</dfn> a string on a code point.</p>
+<p>To <dfn export id="to-lower" lean-kind="algorithm" lean-manual="ToyCore.toLower" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-ret="S">lowercase</dfn> a string.</p>
+<p>Two strings are a <dfn export id="ci-match" lean-kind="predicate" lean-manual="ToyCore.ciMatch" lean-params="(a b : String)" lean-ret="Bool">ci match</dfn> if equal ignoring case.</p>
+</section>
+            """,
+            title="ToyCore Spec",
+            shortname="toycore",
+            extra_meta="""
+Lean-Namespace: ToyCore
+""",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            base_lean, base_manifest, _ = compile_spec_text(base_spec, source_name="toycore.bs")
+            base_manifest_path = td_path / "toycore.manifest.json"
+            base_manifest_path.write_text(json.dumps(base_manifest, indent=2), encoding="utf-8")
+
+            # Verify implicit `import Bikeshed2Lean` + `open Bikeshed2Lean`, zero `overloads`, and leading `Assert:` proof param!
+            self.assertIn("import Bikeshed2Lean\n", base_lean)
+            self.assertIn("open Bikeshed2Lean\n", base_lean)
+            self.assertNotIn("overloads", base_manifest)
+            self.assertIn("ToyCore.isSmallString", base_manifest.get("pred_deps", {}))
+            self.assertIn("(h_assert_1 : input.all isSmallByte = true)", base_lean)
+            self.assertEqual(
+                base_manifest["symbols"]["decode-small"]["type"],
+                "(input : List UInt8) → (input.all isSmallByte = true) → SmallStr",
+            )
+
+            app_spec = make_spec(
+                """
+<section lean>
+<h2>App Types, Invariants, Masks, and State Machine</h2>
+
+<table lean-kind="enum" lean-name="AppErr">
+  <tr><td><dfn id="err-empty">empty-label</dfn></td></tr>
+  <tr><td><dfn id="err-bad">bad-char</dfn></td></tr>
+</table>
+
+<table lean-kind="enum" lean-name="AppMode">
+  <tr><td><dfn id="mode-a" lean-ctor="modeA">mode-a</dfn></td></tr>
+  <tr><td><dfn id="mode-b" lean-ctor="modeB">mode-b</dfn></td></tr>
+</table>
+
+<p>A <dfn export id="app-label" lean-kind="type" lean-manual="ToyApp.NonEmptyLabel">non-empty label</dfn> is a non-empty <a href="https://example.test/toycore/#small-string">small string</a>.</p>
+<p>To <dfn export id="normalize-label" lean-kind="algorithm" lean-manual="ToyApp.normalizeLabel" lean-effect="option" lean-params="(s : String) (beStrict : Bool)" lean-ret="if beStrict then NonEmptyLabel else ToyCore.SmallStr">normalize label</dfn> a string <var>s</var> with boolean <var>beStrict</var>.</p>
+<p>A <dfn export id="slot-this" lean-kind="const" lean-manual="this">this</dfn> object has <dfn export id="slot-doc" lean-kind="const" lean-manual="u0">doc</dfn>.</p>
+
+<p>A <dfn export id="reserved-tag">reserved tag</dfn> is a <a href="https://example.test/toycore/#small-string">small string</a> listed in the first column of the following table, with its <dfn export id="tag-code">tag code</dfn> (null or a number) in the second column:</p>
+<table lean-kind="lookup-table">
+  <tr><th>[=reserved tag=]</th><th>[=tag code=]</th></tr>
+  <tr><td>"alpha"</td><td>10</td></tr>
+  <tr><td>"beta"</td><td>null</td></tr>
+</table>
+
+<p>A <dfn export id="dot-seg" lean-kind="predicate" lean-name="isDotSeg" lean-params="(s : ToyCore.SmallStr)">dot seg</dfn> is a string that is "<code>.</code>" or a <a href="https://example.test/toycore/#ci-match">ci match</a> for "<code>%2e</code>".</p>
+
+<p>To <dfn export id="encode-hex-byte" lean-kind="algorithm" lean-name="encodeHexByte" lean-params="(b : UInt8)" lean-ret="ToyCore.SmallStr">encode hex byte</dfn> a byte <var>b</var>, return U+0025 (%) followed by two uppercase hexadecimal digits representing <var>b</var>.</p>
+
+<p>A <dfn export id="mask-set" lean-kind="set-family" lean-name="MaskSet">mask set</dfn> is one of:</p>
+<p>The <dfn export id="ctrl-mask" lean-kind="set" lean-ctor="ctrl" lean-type="Char" lean-name="ctrlMask">ctrl mask</dfn> is a [=mask set=] consisting of the <a href="https://example.test/toycore/#small-ctrl">small ctrl</a>s and all code points greater than U+007E (~).</p>
+<p>The <dfn export id="extra-mask" lean-kind="set" lean-ctor="extra" lean-type="Char" lean-name="extraMask">extra mask</dfn> is a [=mask set=] consisting of the [=ctrl mask=], U+0020 SPACE, and U+0023 (#).</p>
+
+<div algorithm lean-name="encodeMasked" lean-params="(mode : AppMode) (input : String) (mask : MaskSet)" lean-ret="ToyCore.SmallStr">
+<p>To <dfn export id="encode-masked">encode masked</dfn> given a mode <var>mode</var>, a string <var>input</var>, and a [=mask set=] <var>mask</var>:</p>
+<ol>
+  <li>Assert: <var>mode</var> is [=mode-a=] or <var>mask</var> is the [=extra mask=].</li>
+  <li>Let <var>output</var> be the empty string.</li>
+  <li>For each <var>ch</var> of <var>input</var>:
+    <ol>
+      <li>Assert: <var>mask</var> includes all non-<a href="https://example.test/toycore/#small-char">small char</a>s.</li>
+      <li>If <var>ch</var> is not in <var>mask</var>, then append <var>ch</var> to <var>output</var>.</li>
+      <li>Otherwise, if <var>ch</var> is U+0023 (#), then append "<code>%26%23</code>", followed by the shortest sequence of digits representing <var>ch</var>'s value in base ten, followed by "<code>%3B</code>" to <var>output</var>.</li>
+      <li>Otherwise, append the result of [=encode hex byte=] on 0x20 to <var>output</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="encodeDefault" lean-params="(input : String) (mask : MaskSet)" lean-ret="ToyCore.SmallStr">
+<p>To <dfn export id="encode-default">encode default</dfn> given a string <var>input</var> and a [=mask set=] <var>mask</var>:</p>
+<ol>
+  <li>Return the result of [=encode masked=] with [=mode-a=], <var>input</var>, and <var>mask</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="checkNonEmpty" lean-params="(input : ToyCore.SmallStr)" lean-ret="Bool">
+<p>To <dfn export id="check-non-empty">check non-empty</dfn> given a string <var>input</var>:</p>
+<ol>
+  <li>Assert: <var>input</var> is not the empty string.</li>
+  <li>Let <var>parts</var> be the result of <a href="https://example.test/toycore/#split-on">strictly splitting</a> <var>input</var> on U+002E (.).</li>
+  <li>If <var>parts</var> is empty, then return false.</li>
+  <li>Let <var>last</var> be the last item in <var>parts</var>.</li>
+  <li>If <var>last</var> is not the empty string and <var>last</var> contains only <a href="https://example.test/toycore/#small-char">small char</a>s, then return true.</li>
+  <li>Return true.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="useLabel" lean-params="(lbl : NonEmptyLabel)" lean-ret="Bool">
+<p>To <dfn export id="use-label">use label</dfn> given a [=non-empty label=] <var>lbl</var>:</p>
+<ol>
+  <li>If <var>lbl</var> [=check non-empty=], then return true.</li>
+  <li>Return the result of [=check non-empty=] on <var>lbl</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="dropTwoSmall" lean-effect="parse" lean-params="(input : ToyCore.SmallStr)" lean-ret="ToyCore.SmallStr">
+<p>To <dfn export id="drop-two-small">drop two small</dfn> given a <var>input</var>:</p>
+<ol>
+  <li>If <var>input</var> is the empty string, then [=empty-label=] validation error, return failure.</li>
+  <li>Remove the first 2 code points from <var>input</var>.</li>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="parseLabel" lean-effect="parse" lean-params="(input : String) (strict : Bool)" lean-ret="NonEmptyLabel">
+<p>To <dfn export id="parse-label">parse label</dfn> given a string <var>input</var> and a boolean <var>strict</var>:</p>
+<ol>
+  <li>Let <var>strictResult</var> be the result of running [=normalize label=] with <var>input</var> and true.</li>
+  <li>If <var>strictResult</var> is failure, then [=empty-label=] validation error.</li>
+  <li>If <var>strict</var> is true:
+    <ol>
+      <li>If <var>strictResult</var> is failure, then return failure.</li>
+      <li>Return <var>strictResult</var>.</li>
+    </ol>
+  </li>
+  <li>Let <var>result</var> be null.</li>
+  <li>If <var>input</var> is a <a href="https://example.test/toycore/#small-string">small string</a>, then set <var>result</var> to <var>input</var>, <a href="https://example.test/toycore/#to-lower">lowercased</a>.</li>
+  <li>Otherwise:
+    <ol>
+      <li>Set <var>result</var> to the result of running [=normalize label=] with <var>input</var> and false.</li>
+      <li>If <var>result</var> is failure, then return failure.</li>
+    </ol>
+  </li>
+  <li>If <var>result</var> is the empty string, then [=empty-label=] validation error, return failure.</li>
+  <li>Return <var>result</var> as a [=non-empty label=].</li>
+</ol>
+</div>
+
+<div algorithm lean-name="makeOkLabel" lean-params="(flag : Bool)" lean-ret="NonEmptyLabel">
+<p>To <dfn export id="make-ok-label">make ok label</dfn> given a boolean <var>flag</var>:</p>
+<ol>
+  <li>If <var>flag</var> is true, then return the [=non-empty label=] "<code>ok</code>".</li>
+  <li>Return the [=non-empty label=] "<code>no</code>".</li>
+</ol>
+</div>
+
+<p>A <dfn export id="doc-path" lean-kind="sum" lean-name="DocPath">doc path</dfn> is either an <dfn export for="doc path" id="opaque-doc-path">opaque doc path</dfn> (a <a href="https://example.test/toycore/#small-string">small string</a>) or a list of zero or more <a href="https://example.test/toycore/#small-string">small strings</a>.</p>
+
+<p>A <dfn export id="doc-rec" lean-kind="struct" lean-name="DocRec">doc rec</dfn> has an associated:</p>
+<p>A [=doc rec=]'s <dfn export for="doc rec" id="doc-tag">tag</dfn> is a <a href="https://example.test/toycore/#small-string">small string</a>, initially the empty string.</p>
+<p>A [=doc rec=]'s <dfn export for="doc rec" id="doc-rec-path">path</dfn> is a [=doc path=], initially « ».</p>
+<p>A [=doc rec=]'s <dfn export for="doc rec" id="doc-note">note</dfn> is null or a <a href="https://example.test/toycore/#small-string">small string</a>, initially null.</p>
+
+<p>A [=doc rec=] <dfn export id="doc-is-special" lean-kind="predicate" lean-name="DocRec.isSpecial">is special</dfn> if its [=doc rec/tag=] is a [=reserved tag=].</p>
+<p>A [=doc rec=] <dfn export id="doc-is-not-special" lean-kind="alias" lean-name="DocRec.isNotSpecial">is not special</dfn> if it is not [=is special|special=].</p>
+<p>A [=doc rec=] has an <dfn export for="doc rec" id="doc-has-opaque" lean-kind="predicate" lean-name="DocRec.hasOpaque">opaque path</dfn> if its [=doc rec/path=] is an [=opaque doc path=].</p>
+<p>A <dfn export id="doc-base-alias" lean-kind="type" lean-manual="ToyApp.DocRec">base doc</dfn> is a [=doc rec=] reference alias.</p>
+
+<p class="invariant">A [=is special|special=] [=doc rec=]'s [=doc rec/path=] is always a list, i.e., it is never opaque.</p>
+
+<div algorithm lean-name="DocRec.shorten" lean-effect="mut-self" lean-params="(doc : DocRec)">
+<p>To <dfn export id="doc-shorten">shorten</dfn> a [=doc rec=] <var>doc</var>:</p>
+<ol>
+  <li>Assert: <var>doc</var> does not have an [=doc rec/opaque path=].</li>
+  <li>Let <var>path</var> be <var>doc</var>'s [=doc rec/path=].</li>
+  <li>Remove <var>path</var>'s last item, if any.</li>
+</ol>
+</div>
+
+<p>The <dfn export id="c-char" lean-kind="const" lean-manual="c">c</dfn> is the current code point.</p>
+
+<div algorithm="parse-doc" lean lean-kind="state-machine" lean-name="parseDoc" lean-state-type="DocState" lean-params="(input : String) (mode : AppMode := AppMode.modeA) (doc : Option DocRec := none) (stateOverride : Option DocState := none)">
+<p>The <dfn export id="parse-doc-sm">doc parser</dfn> takes a string <var>input</var>, an optional mode <var>mode</var> (default [=mode-a=]), an optional [=doc rec=] <var>doc</var>, and an optional state override <var>state override</var>:</p>
+<ol>
+  <li>Assert: <var>state override</var> is not given, or is [=body state=] or [=tail state=].</li>
+  <li>Assert: If <var>state override</var> is not given, then <var>doc</var> is not given.</li>
+  <li>If <var>doc</var> is not given:
+    <ol>
+      <li>Set <var>doc</var> to a new [=doc rec=].</li>
+    </ol>
+  </li>
+  <li>Let <var>state</var> be <var>state override</var> if given, or [=scan state=] otherwise.</li>
+  <li>Let <var>buffer</var> be the empty string.</li>
+  <li>
+    <p>Keep running the following state machine by switching on <var>state</var>:</p>
+    <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: scan state = 4, body state = 3, body alt state = 3, opaque state = 2, tail state = 1.</p>
+    <dl class="switch">
+      <dt><dfn id="st-scan">scan state</dfn></dt>
+      <dd>
+        <ol>
+          <li>Assert: <var>buffer</var> is a <a href="https://example.test/toycore/#small-string">small string</a>.</li>
+          <li>If [=c=] is the EOF code point, then set <var>state</var> to [=tail state=] and decrease <var>pointer</var> by 1.</li>
+          <li>Otherwise, if [=c=] is U+003A (:):
+            <ol>
+              <li>Set <var>doc</var>'s [=doc rec/tag=] to <var>buffer</var>.</li>
+              <li>Set <var>buffer</var> to the empty string.</li>
+              <li>If <var>doc</var> [=is special=], then set <var>state</var> to [=body state=].</li>
+              <li>Otherwise:
+                <ol>
+                  <li>Set <var>doc</var>'s [=doc rec/path=] to an [=opaque doc path=] containing "<code></code>".</li>
+                  <li>Set <var>state</var> to [=opaque state=].</li>
+                </ol>
+              </li>
+            </ol>
+          </li>
+          <li>Otherwise, if [=c=] is U+0061 (a), then append [=c=] to <var>buffer</var>.</li>
+          <li>Otherwise, [=bad-char=] validation error.</li>
+        </ol>
+      </dd>
+      <dt><dfn id="st-body">body state</dfn></dt>
+      <dt><dfn id="st-body-alt">body alt state</dfn></dt>
+      <dd>
+        <ol>
+          <li>Assert: <var>doc</var> does not have an [=doc rec/opaque path=].</li>
+          <li>Assert: <var>buffer</var> is a <a href="https://example.test/toycore/#small-string">small string</a>.</li>
+          <li>If [=c=] is the EOF code point:
+            <ol>
+              <li>If <var>buffer</var> is "<code>ab</code>", then replace the second code point in <var>buffer</var> with U+003A (:).</li>
+              <li>[=shorten=] <var>doc</var>'s [=doc rec/path=].</li>
+              <li>Append <var>buffer</var> to <var>doc</var>'s [=doc rec/path=].</li>
+              <li>Set <var>state</var> to [=tail state=] and decrease <var>pointer</var> by 1.</li>
+            </ol>
+          </li>
+          <li>Otherwise, if [=c=] is U+0062 (b), then append [=c=] to <var>buffer</var>.</li>
+          <li>Otherwise, set <var>buffer</var> to the empty string.</li>
+        </ol>
+      </dd>
+      <dt><dfn id="st-opaque">opaque state</dfn></dt>
+      <dd>
+        <ol>
+          <li>Assert: <var>doc</var> has an [=doc rec/opaque path=].</li>
+          <li>If [=c=] is the EOF code point, then set <var>state</var> to [=tail state=] and decrease <var>pointer</var> by 1.</li>
+          <li>Otherwise, if [=c=] is U+0020 SPACE, then append "<code>%20</code>" to <var>doc</var>'s [=doc rec/path=].</li>
+          <li>Otherwise, append U+0061 (a) to <var>doc</var>'s [=doc rec/path=].</li>
+        </ol>
+      </dd>
+      <dt><dfn id="st-tail">tail state</dfn></dt>
+      <dd>
+        <ol>
+          <li>If <var>mode</var> is not [=mode-a=] and <var>doc</var> [=is not special=], then set <var>mode</var> to [=mode-a=].</li>
+          <li>Let <var>mset</var> be [=extra mask=] if <var>doc</var> is [=is special|special=]; otherwise [=ctrl mask=].</li>
+          <li>Append the result of [=encode masked=] with <var>mode</var>, "<code>hi</code>", and <var>mset</var> to <var>doc</var>'s [=doc rec/note=].</li>
+          <li>Return.</li>
+        </ol>
+      </dd>
+    </dl>
+  </li>
+  <li>Return <var>doc</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="resetDoc" lean-params="(u0 : DocRec) (newValue : String)" lean-ret="Option DocRec">
+<p>To <dfn export id="reset-doc">reset doc</dfn> given <var>u0</var> and <var>newValue</var>:</p>
+<ol>
+  <li>Let <var>parsed</var> be the result of running the [=doc parser=] on <var>newValue</var>.</li>
+  <li>Return <var>parsed</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="updateBody" lean-params="(u0 : DocRec) (newValue : String)" lean-ret="DocRec">
+<p>To <dfn export id="update-body">update body</dfn> given <var>u0</var> and <var>newValue</var>:</p>
+<ol>
+  <li>If [=this=]'s [=doc=] has an [=doc rec/opaque path=], then return <var>u0</var>.</li>
+  <li>[=doc parser=] <var>newValue</var> with [=this=]'s [=doc=] as doc and [=body state=] as state override.</li>
+  <li>Return <var>u0</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="updateNote" lean-params="(u0 : DocRec) (newValue : String)" lean-ret="DocRec">
+<p>To <dfn export id="update-note">update note</dfn> given <var>u0</var> and <var>newValue</var>:</p>
+<ol>
+  <li>Let <var>d</var> be [=this=]'s [=doc=].</li>
+  <li>Set <var>d</var>'s [=doc rec/note=] to the empty string.</li>
+  <li>[=doc parser=] <var>newValue</var> with <var>d</var> as doc and [=tail state=] as state override.</li>
+  <li>Return <var>d</var>.</li>
+</ol>
+</div>
+
+<p>A <dfn export id="dot-seg-grammar" lean-kind="grammar" lean-name="DotSegGrammar">dot seg grammar</dfn> is a [=dot seg=].</p>
+<p>A <dfn export id="ctx-grammar" lean-kind="grammar" lean-name="CtxGrammar" lean-context-params="base : Option DocRec">ctx grammar</dfn> must be one of the following:</p>
+<ul>
+  <li>
+    <p>When <var>base</var> is non-null, switching on <var>base</var>'s [=doc rec/tag=]:</p>
+    <dl class="switch">
+      <dt>A [=reserved tag=] that is not "<code>alpha</code>"</dt>
+      <dd><p>A [=dot seg grammar=].</p></dd>
+      <dt>"<code>alpha</code>"</dt>
+      <dd><p>"<code>ok</code>".</p></dd>
+      <dt>Anything else</dt>
+      <dd><p>"<code>other</code>".</p></dd>
+    </dl>
+  </li>
+</ul>
+</section>
+                """,
+                title="ToyApp Spec",
+                shortname="toyapp",
+                extra_meta="""
+Lean-Namespace: ToyApp
+""",
+            )
+
+            app_lean, app_manifest, app_html = compile_spec_text(
+                app_spec,
+                source_name="toyapp.bs",
+                import_manifests=[base_manifest_path],
+            )
+            # Check HTML/manifest/Lean structure (including JSON serializability of state-machine manifest!)
+            self.assertTrue(json.dumps(app_manifest, indent=2))
+            self.assertIn('class="invariant"', app_html)
+            self.assertIn("Boilerplate: style-invariant", app_html)
+            self.assertIn('data-lean-kind="sum"', app_html)
+            self.assertIn('data-lean-ctor="opaque"', app_html)
+            self.assertIn("def DocRec.Invariant (u : DocRec) : Prop :=", app_lean)
+            self.assertIn("abbrev parseDocWith_InvBundle", app_lean)
+            self.assertIn("def parseDocWith ", app_lean)
+            self.assertNotIn("def parseDoc ", app_lean)
+            self.assertIn("def resetDocWith (w : parseDocWith_InvBundle) (_u0 : DocRec)", app_lean)
+            self.assertNotIn("hinv_u0", [ln for ln in app_lean.splitlines() if ln.startswith("def resetDocWith")][0])
+            self.assertIn("def updateBodyWith (w : parseDocWith_InvBundle) (u0 : DocRec) (newValue : String) (hinv_u0 : DocRec.Invariant u0)", app_lean)
+            self.assertIn("def updateNoteWith (w : parseDocWith_InvBundle) (u0 : DocRec) (newValue : String) (_hinv_u0 : DocRec.Invariant u0)", app_lean)
+            self.assertIn("def DotSegGrammar (s : String) : Prop :=", app_lean)
+            self.assertIn("def CtxGrammar (base : Option DocRec) (s : String) : Prop :=", app_lean)
+            # Verify polymorphic `[StringLike S C]` / `[CharLike C]` dispatch directly on `ToyCore.SmallStr` (zero overload tables!)
+            self.assertIn("ToyCore.splitOn input (CharLike.ofChar '.')", app_lean)
+            self.assertIn("ToyCore.toLower (⟨input,", app_lean)
+            self.assertIn("Bikeshed2Lean.appendOption", app_lean)
+            self.assertIn("Bikeshed2Lean.mem_replaceAt", app_lean)
+            self.assertIn("Bikeshed2Lean.all_drop", app_lean)
+            self.assertIn("Bikeshed2Lean.upperHexDigitChar_toNat_le", app_lean)
+            self.assertIn("Bikeshed2Lean.natToDecList_toNat_le", app_lean)
+            self.assertIn("DocRec.shorten_preserves_hasOpaque", app_lean)
+            self.assertEqual(app_manifest["symbols"]["doc-path"]["kind"], "sum")
+
+            # Assemble combined Lean file with polymorphic helpers + lossless `StringLike SmallStr SmallChar` + proven InvBundle!
+            core_manual = """
+namespace ToyCore
+def splitOn {S C : Type} [Bikeshed2Lean.StringLike S C] [Bikeshed2Lean.CharLike C] (s : S) (_sep : C) : List S := [s]
+def toLower {S C : Type} [Bikeshed2Lean.StringLike S C] [Bikeshed2Lean.CharLike C] (s : S) : S := s
+def ciMatch (a b : String) : Bool :=
+  let low := fun c : Char => if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+  a.toList.map low == b.toList.map low
+end ToyCore
+"""
+            core_refinements = """
+namespace ToyCore
+structure SmallChar where
+  val : Char
+  valid : isSmallChar val = true := by decide
+  deriving DecidableEq, Repr
+
+instance : Inhabited SmallChar := ⟨⟨'\\x00', by decide⟩⟩
+
+instance : Bikeshed2Lean.CharLike SmallChar where
+  toNat c := c.val.toNat
+  ofNat n :=
+    if h : isSmallChar (Char.ofNat n) = true then ⟨Char.ofNat n, h⟩ else default
+  ofChar c :=
+    if h : isSmallChar c = true then ⟨c, h⟩ else default
+
+def SmallStr.empty : SmallStr := ⟨"", by decide⟩
+
+instance : Inhabited SmallStr := ⟨SmallStr.empty⟩
+
+instance : Bikeshed2Lean.StringLike SmallStr SmallChar where
+  toChars s :=
+    let rec go (cs : List Char) (h : cs.all isSmallChar = true) : List SmallChar :=
+      match cs, h with
+      | [], _ => []
+      | c :: rest, h =>
+        have h' : isSmallChar c = true ∧ rest.all isSmallChar = true := by simpa using h
+        ⟨c, h'.1⟩ :: go rest h'.2
+    go s.val.toList (by simpa [isSmallString, Bikeshed2Lean.StringLike.toChars_string] using s.valid)
+  ofChars cs :=
+    ⟨String.ofList (cs.map (·.val)), by
+      simp only [isSmallString, Bikeshed2Lean.StringLike.toChars_string, String.toList_ofList, List.all_map]
+      exact List.all_eq_true.mpr (fun c _ => c.valid)⟩
+  empty := ⟨"", by decide⟩
+
+instance : Append SmallStr where
+  append a b := ⟨a.val ++ b.val, by
+    have h1 := a.valid
+    have h2 := b.valid
+    simp only [isSmallString, Bikeshed2Lean.StringLike.toChars_string, String.toList_append, List.all_append, Bool.and_eq_true] at h1 h2 ⊢
+    exact ⟨h1, h2⟩⟩
+end ToyCore
+"""
+            app_manual = """
+namespace ToyApp
+structure NonEmptyLabel where
+  val : ToyCore.SmallStr
+  nonEmpty : val.val ≠ ""
+  deriving DecidableEq, Repr
+
+def normalizeLabel (s : String) (beStrict : Bool) : Option (if beStrict then NonEmptyLabel else ToyCore.SmallStr) :=
+  if h : ToyCore.isSmallString s = true then
+    let ss : ToyCore.SmallStr := ⟨s, h⟩
+    match beStrict with
+    | true =>
+      if hne : ss.val = "" then none else some ⟨ss, hne⟩
+    | false => some ss
+  else none
+end ToyApp
+"""
+            # First verify that all compiled code in `toycore` + `toyapp` typechecks with `-DwarningAsError=true` and ZERO sorry!
+            clean_combined = (
+                "import Bikeshed2Lean\n"
+                + core_manual
+                + "\n"
+                + base_lean.replace("import Bikeshed2Lean\n", "")
+                + "\n"
+                + core_refinements
+                + "\n"
+                + app_manual
+                + "\n"
+                + app_lean.replace("import Bikeshed2Lean\n", "")
+                + r"""
+namespace ToyApp
+example : reservedTag ⟨"alpha", by decide⟩ = true := rfl
+example : tagCode ⟨"alpha", by decide⟩ = some 10 := rfl
+example : isDotSeg ⟨".", by decide⟩ = true := rfl
+example : isDotSeg ⟨"%2E", by decide⟩ = true := by decide
+example : (encodeHexByte 0x20).val = "%20" := rfl
+example : (encodeDefault "a #b" .extra).val = "a%20%26%2335%3Bb" := rfl
+example : useLabel (makeOkLabel true) = true := rfl
+example : (dropTwoSmall ⟨"abcd", by decide⟩).value = some ⟨"cd", by decide⟩ := rfl
+example : (parseLabel "ok" true).value = some ⟨⟨"ok", by decide⟩, by decide⟩ := rfl
+example : (parseLabel "" false).value = none := rfl
+example : (DocRec.shorten { path := .list [⟨"x", by decide⟩, ⟨"y", by decide⟩] } rfl).path = .list [⟨"x", by decide⟩] := rfl
+
+private theorem isSmallString_push_char (s : String) (c : Char)
+    (hs : ToyCore.isSmallString s = true) (hc : ToyCore.isSmallChar c = true) :
+    ToyCore.isSmallString (s.push c) = true := by
+  simp only [ToyCore.isSmallString, Bikeshed2Lean.StringLike.toChars_string, String.toList_push,
+    List.all_append, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at hs ⊢
+  exact ⟨hs, hc⟩
+
+private def docStrongInv (st : DocState) (env : DocEnv) : Prop :=
+  parseDocWith_inv st env ∧ (st = .scan → DocRec.hasOpaque env.doc = false)
+
+private theorem parseDoc_step_preserves
+    (st : DocState) (env : DocEnv) (hstrong : docStrongInv st env)
+    (s : Bikeshed2Lean.StateMachineState DocState AppErr DocEnv)
+    (hst : s.state = st) (henv : s.env = env)
+    (res : Except Bikeshed2Lean.StepExit Unit × Bikeshed2Lean.StateMachineState DocState AppErr DocEnv)
+    (hrun : (parseDocWith_dispatch st env hstrong.1).run.run s = res) :
+    match res with
+    | (.ok (), s') => docStrongInv s'.state s'.env
+    | (.error .done, s') => DocRec.Invariant s'.env.doc
+    | (.error .fail, s') => DocRec.Invariant s'.env.doc := by
+  cases st
+  · -- .scan
+    unfold parseDocWith_dispatch parseDocWith_step_scan at hrun
+    simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_currentChar,
+      Bikeshed2Lean.StepM.run_dite, Bikeshed2Lean.StepM.run_setState, Bikeshed2Lean.StepM.run_setEnv,
+      Bikeshed2Lean.StepM.run_decreasePointer, Bikeshed2Lean.StepM.run_recordError] at hrun
+    generalize (if s.pointer < 0 then none else s.input[s.pointer.toNat]?) = ch at hrun
+    cases ch with
+    | none =>
+      simp only [Option.isNone_none, ↓reduceDIte] at hrun
+      subst hrun; dsimp only; rw [henv]; exact ⟨⟨hstrong.1.1, trivial⟩, by simp⟩
+    | some ch =>
+      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceDIte] at hrun
+      split at hrun
+      · split at hrun
+        · subst hrun; dsimp only
+          have hno : DocRec.hasOpaque env.doc = false := hstrong.2 rfl
+          refine ⟨⟨?_, ?_, ?_⟩, by simp⟩
+          · intro _
+            simp only [DocRec.hasOpaque, DocPath.isList_eq_not_isOpaque] at hno ⊢
+            simp [hno]
+          · exact hno
+          · rfl
+        · rename_i hsp
+          subst hrun; dsimp only
+          refine ⟨⟨?_, rfl⟩, by simp⟩
+          intro hsp2
+          exact False.elim (hsp hsp2)
+      · split at hrun
+        · rename_i _ ha
+          subst hrun; dsimp only; rw [hst]
+          have hca : ch = 'a' := by simpa using ha
+          subst hca
+          exact ⟨⟨hstrong.1.1, isSmallString_push_char env.buffer 'a' hstrong.1.2 (by decide)⟩, fun _ => hstrong.2 rfl⟩
+        · subst hrun; dsimp only; rw [hst, henv]; exact hstrong
+  · -- .body
+    unfold parseDocWith_dispatch parseDocWith_step_body at hrun
+    simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_currentChar,
+      Bikeshed2Lean.StepM.run_dite, Bikeshed2Lean.StepM.run_setState, Bikeshed2Lean.StepM.run_setEnv,
+      Bikeshed2Lean.StepM.run_pure, Bikeshed2Lean.StepM.run_decreasePointer] at hrun
+    generalize (if s.pointer < 0 then none else s.input[s.pointer.toNat]?) = ch at hrun
+    cases ch with
+    | none =>
+      simp only [Option.isNone_none, ↓reduceDIte] at hrun
+      split at hrun <;> split at hrun <;>
+        (subst hrun; dsimp only; first
+          | exact ⟨⟨fun _ => rfl, trivial⟩, by simp⟩
+          | (exfalso; have hp := DocRec.shorten_preserves_hasOpaque env.doc hstrong.1.2.1; simp_all [DocRec.hasOpaque]))
+    | some ch =>
+      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceDIte] at hrun
+      split at hrun
+      · rename_i hb
+        subst hrun; dsimp only; rw [hst]
+        have hcb : ch = 'b' := by simpa using hb
+        subst hcb
+        exact ⟨⟨hstrong.1.1, hstrong.1.2.1, isSmallString_push_char env.buffer 'b' hstrong.1.2.2 (by decide)⟩, by simp⟩
+      · subst hrun; dsimp only; rw [hst]
+        exact ⟨⟨hstrong.1.1, hstrong.1.2.1, rfl⟩, by simp⟩
+  · -- .bodyAlt
+    unfold parseDocWith_dispatch parseDocWith_step_bodyAlt parseDocWith_step_body at hrun
+    simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_currentChar,
+      Bikeshed2Lean.StepM.run_dite, Bikeshed2Lean.StepM.run_setState, Bikeshed2Lean.StepM.run_setEnv,
+      Bikeshed2Lean.StepM.run_pure, Bikeshed2Lean.StepM.run_decreasePointer] at hrun
+    generalize (if s.pointer < 0 then none else s.input[s.pointer.toNat]?) = ch at hrun
+    cases ch with
+    | none =>
+      simp only [Option.isNone_none, ↓reduceDIte] at hrun
+      split at hrun <;> split at hrun <;>
+        (subst hrun; dsimp only; first
+          | exact ⟨⟨fun _ => rfl, trivial⟩, by simp⟩
+          | (exfalso; have hp := DocRec.shorten_preserves_hasOpaque env.doc hstrong.1.2.1; simp_all [DocRec.hasOpaque]))
+    | some ch =>
+      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceDIte] at hrun
+      split at hrun
+      · rename_i hb
+        subst hrun; dsimp only; rw [hst]
+        have hcb : ch = 'b' := by simpa using hb
+        subst hcb
+        exact ⟨⟨hstrong.1.1, hstrong.1.2.1, isSmallString_push_char env.buffer 'b' hstrong.1.2.2 (by decide)⟩, by simp⟩
+      · subst hrun; dsimp only; rw [hst]
+        exact ⟨⟨hstrong.1.1, hstrong.1.2.1, rfl⟩, by simp⟩
+  · -- .opaque
+    unfold parseDocWith_dispatch parseDocWith_step_opaque at hrun
+    simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_currentChar,
+      Bikeshed2Lean.StepM.run_dite, Bikeshed2Lean.StepM.run_setState, Bikeshed2Lean.StepM.run_setEnv,
+      Bikeshed2Lean.StepM.run_decreasePointer] at hrun
+    generalize (if s.pointer < 0 then none else s.input[s.pointer.toNat]?) = ch at hrun
+    cases ch with
+    | none =>
+      simp only [Option.isNone_none, ↓reduceDIte] at hrun
+      subst hrun; dsimp only; rw [henv]; exact ⟨⟨hstrong.1.1, trivial⟩, by simp⟩
+    | some _ =>
+      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceDIte] at hrun
+      split at hrun <;> (
+        subst hrun; dsimp only; rw [hst]
+        split
+        · refine ⟨⟨?_, rfl⟩, by simp⟩
+          intro hsp
+          have hlist := hstrong.1.1 hsp
+          have hopq := hstrong.1.2
+          simp_all
+        · rename_i heq
+          have hopq : DocRec.hasOpaque env.doc = true := hstrong.1.2
+          simp [DocRec.hasOpaque, heq] at hopq)
+  · -- .tail
+    unfold parseDocWith_dispatch parseDocWith_step_tail at hrun
+    simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_dite,
+      Bikeshed2Lean.StepM.run_setEnv, Bikeshed2Lean.StepM.run_pure, Bikeshed2Lean.StepM.run_finish] at hrun
+    split at hrun <;> (subst hrun; dsimp only; exact hstrong.1.1)
+
+private def parseDoc_invBundle : parseDocWith_InvBundle :=
+  fun doc stateOverride =>
+    { StrongInv := docStrongInv
+      init := by
+        intro st env hinit
+        refine ⟨hinit.1, ?_⟩
+        intro hst
+        rcases hinit with ⟨_, hso, hnone, hsteq, hdoceq, _⟩
+        rcases hso with rfl | rfl | rfl
+        · have hd := hnone rfl
+          subst hd
+          rw [hdoceq]
+          rfl
+        · simp at hsteq; rw [hsteq] at hst; cases hst
+        · simp at hsteq; rw [hsteq] at hst; cases hst
+      weaken := fun _ _ h => h.1
+      post := fun _ _ h => h.1.1
+      preserve_ok := fun s hstrong s' hrun =>
+        parseDoc_step_preserves s.state s.env hstrong s rfl rfl (.ok (), s') hrun
+      preserve_done := fun s hstrong s' hrun =>
+        parseDoc_step_preserves s.state s.env hstrong s rfl rfl (.error .done, s') hrun
+      preserve_fail := fun s hstrong s' hrun =>
+        parseDoc_step_preserves s.state s.env hstrong s rfl rfl (.error .fail, s') hrun
+    }
+
+theorem parseDocWith_post_invariant (input : String) (mode : AppMode := AppMode.modeA) :
+    DocRec.Invariant (parseDocWith parseDoc_invBundle input mode).env.doc := by
+  unfold parseDocWith
+  exact Bikeshed2Lean.runStateMachineInv_post DocState.rank parseDocWith_progress
+    (parseDoc_invBundle none none) _ _
+
+#guard (parseDocWith parseDoc_invBundle "a:xy").env.doc.path == DocPath.opaque ⟨"aa", by decide⟩
+#guard (resetDocWith parseDoc_invBundle ({} : DocRec) "a:x").isSome
+#guard (updateBodyWith parseDoc_invBundle ({ tag := ⟨"alpha", by decide⟩, path := .list [⟨"old", by decide⟩] }) "b" (by intro _; rfl)).path == DocPath.list [⟨"b", by decide⟩]
+end ToyApp
+"""
+            )
+            typecheck_lean(clean_combined)
+
+    def test_fail_closed_unrecognized_mid_assert_and_orphan_invariant(self) -> None:
+        bad_assert_spec = make_spec(
+            """
+<section lean>
+<h2>Bad Assert</h2>
+<div algorithm lean-name="badAssert" lean-params="(x : Nat)" lean-ret="Nat">
+<p>To <dfn export>bad assert</dfn> given <var>x</var>:</p>
+<ol>
+  <li>Assert: the moon is made of green cheese.</li>
+  <li>Return <var>x</var>.</li>
+</ol>
+</div>
+</section>
+            """
+        )
+        with self.assertRaises(CompileError):
+            compile_spec_text(bad_assert_spec)
+
+        orphan_inv_spec = make_spec(
+            """
+<section lean>
+<h2>Orphan Invariant</h2>
+<p class="invariant">Every widget is shiny.</p>
+</section>
+            """
+        )
+        with self.assertRaises(CompileError):
+            compile_spec_text(orphan_inv_spec)
+
+
+class TestOptionalBareLean(unittest.TestCase):
+    """Verify bare `lean` is optional whenever any other `lean-*` attribute (except `lean-ignore`) is present."""
+
+    def test_optional_bare_lean_compiles_and_ignores_non_opted_prose(self) -> None:
+        bs = make_spec(
+            """
+<h2 id="s-set" lean-kind="set" lean-type="Char">Heading Opt-In</h2>
+<p>An <dfn export id="alpha-rune">alpha rune</dfn> is U+0061 (a).</p>
+
+<h2 id="s-out">Opted-Out Section</h2>
+<p>Unrecognized prose with <var lean-type="Nat">x</var> and <dfn><var lean-type="Nat">y</var></dfn> must stay ignored.</p>
+<p lean-ignore>Explicitly ignored prose must also stay ignored.</p>
+<p>A <dfn export id="direct-rune" lean-kind="set" lean-type="Char">direct rune</dfn> is U+0062 (b).</p>
+<p lean-kind="const" lean-type="Nat" lean-name="paraNum">The <dfn export id="para-num">para number</dfn> is 9.</p>
+
+<section lean-kind="const" lean-type="Nat">
+  <p>The <dfn export id="sec-num">section number</dfn> is 12.</p>
+</section>
+
+<div algorithm="named check" lean-name="checkAlpha" lean-params="(c : Char)" lean-ret="Bool">
+  <p>To <dfn export id="op-check-alpha">check alpha</dfn> given <var>c</var>:</p>
+  <ol>
+    <li>If <var>c</var> is an [=alpha rune=], then return true.</li>
+    <li>Return false.</li>
+  </ol>
+</div>
+
+<div id="anon-check" algorithm="anon check" lean-name="checkDirect" lean-params="(c : Char)" lean-ret="Bool">
+  <p>To check direct given <var>c</var>:</p>
+  <ol>
+    <li>If <var>c</var> is a [=direct rune=], then return true.</li>
+    <li>Return false.</li>
+  </ol>
+</div>
+
+<table lean-kind="enum" lean-name="TblKind">
+  <tr><td><dfn id="tk-one">one</dfn></td></tr>
+</table>
+
+<dl lean-kind="enum" lean-name="DlKind">
+  <dt><dfn id="dk-two">two</dfn></dt>
+  <dd>Two.</dd>
+</dl>
+
+<ul lean-kind="enum" lean-name="UlKind">
+  <li><dfn id="uk-three">three</dfn></li>
+</ul>
+""",
+            extra_meta="Lean-Namespace: SynthOpt\n",
+        )
+        lean_code, manifest, _html = compile_spec_text(bs)
+        for expected in (
+            "def isAlphaRune",
+            "def isDirectRune",
+            "def paraNum",
+            "def sectionNumber",
+            "def checkAlpha",
+            "def checkDirect",
+            "inductive TblKind",
+            "inductive DlKind",
+            "inductive UlKind",
+        ):
+            self.assertIn(expected, lean_code)
+        self.assertEqual(manifest["symbols"]["uk-three"]["lean_name"], "SynthOpt.UlKind.three")
+        typecheck_lean(lean_code)
+
+
+class TestPackagingAndCliResolution(unittest.TestCase):
+    """Verify PEP 621 packaging metadata and `b2l.cli` Bikeshed resolution rules."""
+
+    def test_pyproject_metadata(self) -> None:
+        pyproject_path = B2L_DIR / "pyproject.toml"
+        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["build-system"]["build-backend"], "setuptools.build_meta")
+        self.assertEqual(data["project"]["name"], "bikeshed2lean")
+        self.assertIn("bikeshed", data["project"]["dependencies"])
+        self.assertEqual(data["project"]["scripts"]["bikeshed2lean"], "b2l.cli:main")
+        self.assertEqual(data["tool"]["setuptools"]["packages"]["find"]["include"], ["b2l*"])
+
+    def test_resolve_bikeshed_modes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="b2l_cli_res_") as tmp:
+            tmp_path = Path(tmp)
+            patched_root = tmp_path / "patched_repo"
+            (patched_root / "bikeshed").mkdir(parents=True)
+            (patched_root / "bikeshed" / "lean.py").write_text("# stub\n", encoding="utf-8")
+
+            unpatched_root = tmp_path / "unpatched_repo"
+            (unpatched_root / "bikeshed").mkdir(parents=True)
+
+            # 1. Active environment already provides patched `bikeshed`: ZERO `sys.path` mutation.
+            patched_spec = importlib.machinery.ModuleSpec("bikeshed", loader=None, is_package=True)
+            patched_spec.submodule_search_locations = [str(patched_root / "bikeshed")]
+            orig_path = ["/sentinel", *sys.path]
+            with mock.patch.object(sys, "path", list(orig_path)) as fake_path, mock.patch.object(
+                importlib.util, "find_spec", return_value=patched_spec
+            ):
+                b2l_cli._resolve_bikeshed(None)
+                self.assertEqual(fake_path, orig_path)
+
+            # 2. Explicit `--bikeshed-dir` prepends to `sys.path` and rejects unpatched dirs.
+            with mock.patch.object(sys, "path", list(orig_path)) as fake_path:
+                b2l_cli._resolve_bikeshed(patched_root)
+                self.assertEqual(fake_path[0], str(patched_root.resolve()))
+            with self.assertRaises(b2l_cli.BikeshedResolutionError):
+                b2l_cli._resolve_bikeshed(unpatched_root)
+
+            # 3. `spec is None` with valid sibling `../bikeshed/bikeshed/lean.py`: prepends sibling fallback.
+            checkout_parent = tmp_path / "workspace"
+            sibling_bs = checkout_parent / "bikeshed"
+            pkg_root = checkout_parent / "bikeshed2lean"
+            (sibling_bs / "bikeshed").mkdir(parents=True)
+            (sibling_bs / "bikeshed" / "lean.py").write_text("# stub\n", encoding="utf-8")
+            pkg_root.mkdir(parents=True)
+            with mock.patch.object(sys, "path", list(orig_path)) as fake_path, mock.patch.object(
+                importlib.util, "find_spec", return_value=None
+            ):
+                b2l_cli._resolve_bikeshed(None, package_root=pkg_root)
+                self.assertEqual(fake_path[0], str(sibling_bs.resolve()))
+
+            # 4. `spec is None` with no sibling checkout: clear error recommending `pip install -e /path/to/patched-bikeshed -e .`.
+            isolated_pkg = tmp_path / "isolated" / "bikeshed2lean"
+            isolated_pkg.mkdir(parents=True)
+            with mock.patch.object(importlib.util, "find_spec", return_value=None):
+                with self.assertRaises(b2l_cli.BikeshedResolutionError) as ctx:
+                    b2l_cli._resolve_bikeshed(None, package_root=isolated_pkg)
+                self.assertIn("pip install -e /path/to/patched-bikeshed -e .", str(ctx.exception))
+                self.assertIn("--bikeshed-dir", str(ctx.exception))
+
+            # 5. Active environment provides unpatched `bikeshed`: clear error + exit 1 in `main()`.
+            unpatched_spec = importlib.machinery.ModuleSpec("bikeshed", loader=None, is_package=True)
+            unpatched_spec.submodule_search_locations = [str(unpatched_root / "bikeshed")]
+            stderr_buf = io.StringIO()
+            with mock.patch.object(importlib.util, "find_spec", return_value=unpatched_spec), mock.patch.object(
+                sys, "stderr", stderr_buf
+            ):
+                rc = b2l_cli.main(["--input", "a.bs", "--output", "a.lean"])
+                self.assertEqual(rc, 1)
+                self.assertIn("unpatched `bikeshed`", stderr_buf.getvalue())
+                self.assertIn("pip install -e /path/to/patched-bikeshed -e .", stderr_buf.getvalue())
+
+
+class TestPass7ImplicitImportsAndManualManifests(unittest.TestCase):
+    """Verify implicit `Bikeshed2Lean` import/open deduplication and ergonomic hand-authored external manifests."""
+
+    def test_implicit_bikeshed2lean_import_open_and_dedup(self) -> None:
+        bs_implicit = make_spec(
+            """
+<h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
+<p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
+""",
+            extra_meta="Lean-Namespace: SynthImp\n",
+        )
+        lean1, man1, _ = compile_spec_text(bs_implicit)
+        self.assertEqual(lean1.count("import Bikeshed2Lean"), 1)
+        self.assertEqual(lean1.count("open Bikeshed2Lean"), 1)
+        self.assertEqual(man1["imports"], ["Bikeshed2Lean"])
+
+        bs_explicit = make_spec(
+            """
+<h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
+<p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
+""",
+            extra_meta="Lean-Namespace: SynthImp\nLean-Import: Bikeshed2Lean\nLean-Import: Extra.Mod\n",
+        )
+        lean2, man2, _ = compile_spec_text(bs_explicit)
+        self.assertEqual(lean2.count("import Bikeshed2Lean"), 1)
+        self.assertIn("import Bikeshed2Lean\nimport Extra.Mod\n", lean2)
+        self.assertEqual(man2["imports"], ["Bikeshed2Lean", "Extra.Mod"])
+        typecheck_lean(lean1)
+
+    def test_hand_authored_external_manifest_ergonomics(self) -> None:
+        ext_manifest = {
+            "schema_version": 1,
+            "spec": "ext-codec",
+            "base_urls": ["https://example.test/ext-codec/"],
+            "symbols": {
+                "ext-transform": {
+                    "lean_name": "ExtCodec.transform",
+                    "kind": "algorithm",
+                    "params": "(s : String) (limit : Nat)",
+                    "return_type": "String",
+                },
+            },
+        }
+        bs = make_spec(
+            """
+<pre class="anchors">
+urlPrefix: https://example.test/ext-codec/; spec: ext-codec; type: dfn;
+    text: external transform; url: #ext-transform
+</pre>
+<div algorithm lean-name="runExt" lean-params="(input : String)" lean-ret="String">
+<p>To <dfn export id="run-ext">run ext</dfn> given <var>input</var>:</p>
+<ol>
+  <li>Return the result of [=external transform=] with <var>input</var> and 5.</li>
+</ol>
+</div>
+""",
+            extra_meta="Lean-Namespace: SynthExt\n",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            mpath = Path(td) / "ext-codec.lean-manifest.json"
+            mpath.write_text(json.dumps(ext_manifest, indent=2), encoding="utf-8")
+            lean_code, _manifest, _ = compile_spec_text(bs, import_manifests=[mpath])
+            self.assertIn("ExtCodec.transform input 5", lean_code)
+            prelude = "namespace ExtCodec\ndef transform (s : String) (_limit : Nat) : String := s\nend ExtCodec\n"
+            typecheck_lean(lean_code.replace("import Bikeshed2Lean\n", "import Bikeshed2Lean\n" + prelude))
+
+    def test_derived_module_and_auto_manual_import(self) -> None:
+        bs = make_spec(
+            """
+<h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
+<p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
+""",
+            extra_meta="Lean-Namespace: SynthAuto\n",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "SynthAuto"
+            out_dir.mkdir(parents=True)
+            out_lean = out_dir / "Generated.lean"
+
+            # Without sibling Manual.lean: derived module is SynthAuto.Generated and Manual is NOT imported.
+            lean_no_man, man_no_man, html_no_man = compile_spec_text(bs, output_path=out_lean)
+            self.assertEqual(man_no_man["module"], "SynthAuto.Generated")
+            self.assertEqual(man_no_man["imports"], ["Bikeshed2Lean"])
+            self.assertEqual(man_no_man["symbols"]["c-one"]["data_lean_attrs"]["data-lean-module"], "SynthAuto.Generated")
+            self.assertIn('<meta content="SynthAuto.Generated" name="lean-module">', html_no_man)
+            self.assertIn('data-lean-module="SynthAuto.Generated"', html_no_man)
+            self.assertNotIn("import SynthAuto.Manual", lean_no_man)
+
+            # With sibling Manual.lean: SynthAuto.Manual is auto-imported after Lean-Import entries.
+            (out_dir / "Manual.lean").write_text("namespace SynthAuto\nend SynthAuto\n", encoding="utf-8")
+            lean_with_man, man_with_man, _ = compile_spec_text(bs, output_path=out_lean)
+            self.assertEqual(man_with_man["imports"], ["Bikeshed2Lean", "SynthAuto.Manual"])
+            self.assertIn("import Bikeshed2Lean\nimport SynthAuto.Manual\n", lean_with_man)
+
+            # Deduplication if Lean-Import also lists SynthAuto.Manual explicitly.
+            bs_dup = make_spec(
+                """
+<h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
+<p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
+""",
+                extra_meta="Lean-Namespace: SynthAuto\nLean-Import: Upstream\nLean-Import: SynthAuto.Manual\n",
+            )
+            lean_dup, man_dup, _ = compile_spec_text(bs_dup, output_path=out_lean)
+            self.assertEqual(lean_dup.count("import SynthAuto.Manual"), 1)
+            self.assertEqual(man_dup["imports"], ["Bikeshed2Lean", "Upstream", "SynthAuto.Manual"])
+
+
+class TestTier1AttributeRemovalInferences(unittest.TestCase):
+    """End-to-end synthetic tests for prose/DOM inferences replacing the 19 removed Lean attributes."""
+
+    def test_measure_grammar_converse_alias_transitive_parse_and_dfnless_p(self) -> None:
+        bs = make_spec(
+            """
+<section lean>
+<h2>Inferred Constructs</h2>
+
+<p>This explanatory normative paragraph has no definitions and compiles cleanly without an explicit ignore attribute.</p>
+
+<table lean-kind="enum" lean-name="ParseErr">
+  <tr><td><dfn id="err-bad">bad-part</dfn></td></tr>
+</table>
+
+<p>A <dfn export id="hex-digit" lean-kind="set" lean-type="Char">hex digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive, or in the range U+0061 (a) to U+0066 (f), inclusive.</p>
+<p>A <dfn export id="dec-digit" lean-kind="set" lean-type="Char">dec digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+
+<p>A <dfn export id="quad-str" lean-kind="grammar" lean-name="ValidQuad">valid quad</dfn> must be four shortest possible strings of [=dec digit=]s, representing a decimal number in the range 0 to 255, inclusive, separated from each other by U+002E (.).</p>
+
+<p>A <dfn export id="chunk-str" lean-kind="grammar" lean-name="ValidChunk">valid chunk</dfn> is a shortest possible string of [=hex digit=]s, representing a hexadecimal number in the range 0 to 0xFFFF, inclusive.</p>
+
+<p>A <dfn export id="chunks-str" lean-kind="grammar" lean-name="ValidChunks">valid chunks</dfn> is one or more [=valid chunk=]s, separated from each other by U+003A (:).</p>
+
+<p>A <dfn export id="chunks-quad-str" lean-kind="grammar" lean-name="ValidChunksAndQuad">valid chunks-and-quad</dfn> must be one of the following:</p>
+<ul class="brief">
+  <li><p>a [=valid chunks=], followed by U+003A (:), followed by a [=valid quad=]</p></li>
+  <li><p>a [=valid quad=].</p></li>
+</ul>
+
+<p>A <dfn export id="full-addr" lean-kind="grammar" lean-name="ValidFullAddr">valid full addr</dfn> must be one of the following:</p>
+<ul class="brief">
+  <li><p>a [=valid chunks=] with [=chunk measure=] 4.</p></li>
+  <li><p>a [=valid chunks-and-quad=] with [=chunk measure=] 4.</p></li>
+  <li><p>U+003A U+003A (::), optionally preceded by a [=valid chunks=], and optionally followed by either a [=valid chunks=] or a [=valid chunks-and-quad=], such that the sum of the [=chunk measure|chunk measures=] of the preceding and following strings is at most 3.</p></li>
+</ul>
+
+<p>The <dfn export id="chunk-measure" lean-kind="predicate">chunk measure</dfn> of a [=valid chunks=] is the number of [=valid chunk=]s it contains. The [=chunk measure=] of a [=valid chunks-and-quad=] is the number of [=valid chunk=]s it contains, plus 2.</p>
+
+<p>A <dfn export id="list-type" lean-kind="type" lean-manual="List">list</dfn> has items.</p>
+<p>To check whether a list <var>xs</var> <dfn export id="list-has" lean-kind="algorithm" lean-manual="List.contains" lean-params="{α : Type} [BEq α] (xs : List α) (item : α)" lean-ret="Bool">contains</dfn> <var>item</var>.</p>
+<p>A list <var>small</var> is a <dfn export id="is-sub" lean-kind="predicate" lean-name="isSub" lean-params="{α : Type} [BEq α] (small : List α) (big : List α)">sub</dfn> of another list <var>big</var> (and conversely, <var>big</var> is a <dfn export id="is-sup" lean-kind="alias" lean-name="isSup">sup</dfn> of <var>small</var>) if, for each <var>item</var> of <var>small</var>, <var>big</var> [=contains=] <var>item</var>.</p>
+
+<div algorithm lean-name="parseInner" lean-effect="parse" lean-params="(input : String)" lean-ret="String">
+<p>To <dfn export id="parse-inner">parse inner</dfn> given <var>input</var>:</p>
+<ol>
+  <li>If <var>input</var> is the empty string, then [=bad-part=] error, return failure.</li>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="parseOuter" lean-effect="parse" lean-params="(input : String)" lean-ret="String">
+<p>To <dfn export id="parse-outer">parse outer</dfn> given <var>input</var>:</p>
+<ol>
+  <li>Return the result of running [=parse inner=] on <var>input</var>.</li>
+</ol>
+</div>
+
+</section>
+            """,
+            shortname="tier1-infer",
+            extra_meta="Lean-Namespace: Tier1Infer\n",
+        )
+        lean_code, manifest, _ = compile_spec_text(bs, source_name="tier1-infer.bs")
+        self.assertIn("def ValidChunks (measure : Nat) (s : String) : Prop :=", lean_code)
+        self.assertIn("def ValidChunksAndQuad (measure : Nat) (s : String) : Prop :=", lean_code)
+        self.assertIn("ValidChunks (measure - 2)", lean_code)
+        self.assertIn("measure = 2 ∧ ValidQuad s", lean_code)
+        self.assertIn("def isSup {α : Type} [BEq α] (big : List α) (small : List α) : Bool :=\n  isSub small big", lean_code)
+        self.assertIn("def parseOuter (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String :=", lean_code)
+        self.assertEqual(manifest["symbols"]["parse-outer"]["error_type"], "ParseErr")
+
+        checks = """
+namespace Tier1Infer
+#guard isSub [1, 2] [1, 2, 3] == true
+#guard isSup [1, 2, 3] [1, 2] == true
+#guard isSup [1, 2] [1, 2, 3] == false
+#guard (parseOuter "").errors == [.badPart]
+#guard (parseOuter "ok").value == some "ok"
+end Tier1Infer
+"""
+        typecheck_lean(lean_code + "\n" + checks)
+
+    def test_removed_lean_attributes_rejected(self) -> None:
+        removed_attrs = [
+            ('lean-rank="1"', '<dfn lean-rank="1">x</dfn>'),
+            ('lean-state="s"', '<dfn lean-state="s">x</dfn>'),
+            ('lean-state-var="st"', '<dl lean-state-var="st"><dt>a</dt><dd>b</dd></dl>'),
+            ('lean-default="0"', '<dfn lean-default="0">x</dfn>'),
+            ('lean-field="f"', '<dfn lean-field="f">x</dfn>'),
+            ('lean-member-of="M"', '<dfn lean-member-of="M">x</dfn>'),
+            ('lean-alias-of="#x"', '<dfn lean-alias-of="#x">x</dfn>'),
+            ('lean-arg-order="a,b"', '<dfn lean-arg-order="a,b">x</dfn>'),
+            ('lean-key-col="0"', '<table lean-key-col="0"><tr><td>a</td></tr></table>'),
+            ('lean-val-col="1"', '<table lean-val-col="1"><tr><td>a</td></tr></table>'),
+            ('lean-key-dfn="k"', '<table lean-key-dfn="k"><tr><td>a</td></tr></table>'),
+            ('lean-val-dfn="v"', '<table lean-val-dfn="v"><tr><td>a</td></tr></table>'),
+            ('lean-key-type="String"', '<table lean-key-type="String"><tr><td>a</td></tr></table>'),
+            ('lean-val-type="Nat"', '<table lean-val-type="Nat"><tr><td>a</td></tr></table>'),
+            ('lean-measure-dfn="m"', '<dfn lean-measure-dfn="m">x</dfn>'),
+            ('lean-param="n:Nat"', '<dfn lean-param="n:Nat">x</dfn>'),
+            ('lean-error-type="E"', '<div algorithm lean-error-type="E"><p>x</p></div>'),
+            ('lean-refined-base="String"', '<dfn lean-refined-base="String">x</dfn>'),
+            ('lean-module="M"', '<dfn lean-module="M">x</dfn>'),
+            ('lean-env-type="MyEnv"', '<div algorithm lean-env-type="MyEnv"><p>x</p></div>'),
+            ('data-lean-env-type="MyEnv"', '<div algorithm data-lean-env-type="MyEnv"><p>x</p></div>'),
+        ]
+        for label, snippet in removed_attrs:
+            bs = make_spec(f"<section lean>\n<h2>Removed</h2>\n<p>{snippet}</p>\n</section>\n", extra_meta="Lean-Namespace: BadAttr\n")
+            with self.subTest(attr=label):
+                with self.assertRaises(CompileError):
+                    compile_spec_text(bs, source_name="removed.bs")
+
+
+class TestTier2Inferences(unittest.TestCase):
+    """End-to-end tests for Pass 15 Tier 2 inferences and explicit-override precedence."""
+
+    def test_all_seven_tier2_inferences_and_overrides(self) -> None:
+        bs = make_spec(
+            """
+<section lean>
+<h2>Types and Sets</h2>
+
+<p>A <dfn export id="t-byte" lean-kind="type" lean-manual="UInt8">byte</dfn> is an 8-bit integer.</p>
+<p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">code point</dfn> is a scalar.</p>
+<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> holds items.</p>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds characters.</p>
+<p>A <dfn export id="t-pos" lean-kind="type" lean-manual="Nat">position variable</dfn> is an index.</p>
+<p>A <dfn export id="t-pair" lean-kind="type" lean-manual="Prod">tuple</dfn> holds two items.</p>
+
+<p>A <dfn export id="t-digit-cp" lean-params="{C : Type} [CharLike C] (c : C)">digit cp</dfn> is a [=code point=] in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+
+<p>A <dfn export id="t-small-str" lean-name="isSmallStr" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="SmallStr">small string</dfn> is a string whose code points are all [=digit cp=]s.</p>
+<p>A <dfn export id="t-custom-str" lean-name="isCustomStr" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="CustomStr" lean-value-type="String">custom string</dfn> is a string whose code points are all [=digit cp=]s.</p>
+
+<p>A <dfn export id="t-mask-fam" lean-name="MaskSet">mask set</dfn> is one of:</p>
+<p>The <dfn export id="t-mask-a" lean-ctor="alpha" lean-name="inAlphaMask">alpha mask</dfn> is a [=mask set=] consisting of U+0041 (A).</p>
+<p>The <dfn export id="t-mask-b" lean-ctor="beta" lean-name="inBetaMask">beta mask</dfn> is a [=mask set=] consisting of [=alpha mask=] and U+0042 (B).</p>
+
+<p>The <dfn export id="t-const-sep">default sep</dfn> is "<code>:</code>".</p>
+
+<p>A <dfn export id="t-key">special key</dfn> is a string listed in the first column of the following table, with its <dfn export id="t-val">key code</dfn> (null or a number) in the second column:</p>
+<table>
+  <tr><th>[=special key=]</th><th>[=key code=]</th></tr>
+  <tr><td>"foo"</td><td>7</td></tr>
+  <tr><td>"bar"</td><td>null</td></tr>
+</table>
+
+<table lean-name="ToyErr">
+  <tr><td><dfn id="err-empty">empty-input</dfn></td></tr>
+  <tr><td><dfn id="err-bad">bad-token</dfn></td></tr>
+</table>
+
+<p>A <dfn export id="t-exn" lean-kind="type" lean-manual="String">RangeError</dfn> is an exception.</p>
+
+<p>A <dfn export id="t-res" lean-kind="type" lean-manual="Tier2Demo.StepOut">step out</dfn> is one of:</p>
+<p>An <dfn export id="t-res-err" lean-manual="Tier2Demo.StepOut.err" lean-ctor="err">error</dfn> optionally with a [=code point=].</p>
+
+<p>A <dfn export id="t-route" lean-name="DocRoute">doc route</dfn> is either an <dfn export for="doc route" id="t-route-raw">raw route</dfn> (a string) or a list of zero or more strings.</p>
+
+<p>A <dfn export id="t-box" lean-name="BoxRec" lean-deriving="DecidableEq, Repr, Inhabited">box rec</dfn> is a struct.</p>
+<p>A [=box rec=]'s <dfn export for="box rec" id="f-box-tag">tag</dfn> is a string. It is initially the empty string.</p>
+<p>A [=box rec=]'s <dfn export for="box rec" id="f-box-route">route</dfn> is a [=doc route=]. It is initially « ».</p>
+<p>A [=box rec=] can be designated as <dfn export id="t-base-box" lean-kind="type" lean-manual="Tier2Demo.BoxRec">base box</dfn>.</p>
+<p>A <dfn export id="t-slot-this" lean-kind="const" lean-manual="this">this</dfn> object has:</p>
+<ul>
+  <li><dfn export id="t-slot-rec" lean-kind="const" lean-manual="u0">record</dfn>: a [=box rec=].</li>
+</ul>
+
+<p>A [=box rec=] <dfn export id="p-box-special" lean-name="BoxRec.isSpecial">is special</dfn> if its [=box rec/tag=] is a [=special key=].
+A [=box rec=] <dfn export id="p-box-not-special" lean-name="BoxRec.isNotSpecial">is not special</dfn> if it is not [=is special|special=].</p>
+<p>A [=box rec=] has a <dfn export for="box rec" id="p-box-raw" lean-name="BoxRec.hasRaw">raw route</dfn> if its [=box rec/route=] is a [=doc route/raw route=].</p>
+
+<p>To <dfn export id="op-oracle" lean-kind="algorithm" lean-manual="oracle.check" lean-context-params="(oracle : ToyOracle)" lean-params="(s : String)" lean-ret="Bool">check via oracle</dfn> a string <var>s</var>.</p>
+
+<h2>Inferred Algorithms, Effects, Params, Returns, State Types, and Context Propagation</h2>
+
+<div algorithm>
+<p>To <dfn export id="op-collect-digits">collect digits</dfn> from a [=string=] <var>input</var> given a [=position variable=] <var>position</var>:</p>
+<ol>
+  <li>Let <var>result</var> be the empty string.</li>
+  <li>While <var>position</var> is not past the end of <var>input</var> and the code point at <var>position</var> in <var>input</var> is a [=digit cp=]:
+    <p class="note">Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.</p>
+    <ol>
+      <li>Append the code point at <var>position</var> in <var>input</var> to <var>result</var>.</li>
+      <li>Advance <var>position</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>result</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-skip-digits">skip digits</dfn> from a [=string=] <var>input</var> given a [=position variable=] <var>position</var>, [=collect digits=] from <var>input</var> given <var>position</var>.</p>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-leading-digits">leading digits</dfn> from a [=string=] <var>input</var>:</p>
+<ol>
+  <li>Let <var>position</var> be 0.</li>
+  <li>Let <var>out</var> be the result of [=collect digits=] from <var>input</var> given <var>position</var>.</li>
+  <li>Return <var>out</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-set-tag">set tag</dfn> given a [=box rec=] <var>box</var> and <var>tag</var>, set <var>box</var>'s [=box rec/tag=] to <var>tag</var>.</p>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-maybe-tag">maybe tag</dfn> given a [=string=] <var>input</var>:</p>
+<ol>
+  <li>If <var>input</var> is the empty string, then return failure.</li>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-check-input">check input</dfn> given a [=string=] <var>input</var>:</p>
+<ol>
+  <li>If <var>input</var> is the empty string, then [=empty-input=] validation error, return failure.</li>
+  <li>If the result of running [=check via oracle=] on <var>input</var> is false, then [=bad-token=] validation error, return failure.</li>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-parse-wrapper">parse wrapper</dfn> given a [=string=] <var>input</var>:</p>
+<ol>
+  <li>Return the result of running [=check input=] on <var>input</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-strict-check">strict check</dfn> given a [=string=] <var>input</var>:</p>
+<ol>
+  <li>If <var>input</var> is the empty string, then throw a [=RangeError=].</li>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>The <dfn export id="op-byte-count">byte count</dfn> takes a [=list=] of [=byte=]s <var>bytes</var> and returns a number.</p>
+<ol>
+  <li>Let <var>n</var> be <var>bytes</var>'s length.</li>
+  <li>Return <var>n</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>The <dfn export id="op-pair-out">pair out</dfn> takes a [=small string=] <var>tok</var> and a <var>maskSet</var>. They return a [=tuple=] of a [=small string=] and a [=string=].</p>
+<ol>
+  <li>Return (<var>tok</var>, [=default sep=]).</li>
+</ol>
+</div>
+
+<div algorithm="tag setter" lean-name="setTagAttr">
+<p>The <dfn export id="setter-tag">tag</dfn> setter steps are:</p>
+<ol>
+  <li>If the result of running [=check via oracle=] on the given value is false, then throw a [=RangeError=].</li>
+  <li>Set [=this=]'s [=record=]'s [=box rec/tag=] to the given value.</li>
+</ol>
+</div>
+
+<div algorithm="override check" lean-name="overrideAlgo" lean-effect="option" lean-params="(s : String)" lean-ret="String">
+<p>To <dfn export id="op-override">override algo</dfn> given a [=string=] <var>s</var>:</p>
+<ol>
+  <li>Return <var>s</var>.</li>
+</ol>
+</div>
+
+<h4 dfn algorithm export id="op-codec-step" lean-name="codecStep" lean-params="(st : CodecState) (b : UInt8)" lean-ret="Nat × CodecState">Codec step</h4>
+<p>A codec has an associated:</p>
+<dl lean-name="CodecState">
+  <dt><dfn id="cs-acc">accum</dfn></dt>
+  <dd>A number, initially 0.</dd>
+</dl>
+<ol>
+  <li>Set [=accum=] to [=accum=] + 1.</li>
+  <li>Return [=accum=].</li>
+</ol>
+
+<div algorithm>
+<p>A [=string=] <var>s</var> is a <dfn export id="op-oracle-atom">valid oracle atom</dfn> if these steps return true:</p>
+<ol>
+  <li>Return the result of running [=check via oracle=] on <var>s</var>.</li>
+</ol>
+</div>
+
+<h3 lean-kind="grammar">Grammar with Inferred Context Params</h3>
+<p>A <dfn export id="g-atom">valid atom</dfn> must be a [=valid oracle atom=].</p>
+<p>A <dfn export id="g-rel">valid rel</dfn> requires a non-null [=base box=] and must be a [=valid atom=].</p>
+<p>A <dfn export id="g-top">valid top</dfn> must be one of the following:</p>
+<ul>
+  <li>A [=valid atom=].</li>
+  <li>A [=valid rel=].</li>
+</ul>
+
+</section>
+            """,
+            shortname="tier2-demo",
+            extra_meta="Lean-Namespace: Tier2Demo\n",
+        )
+        lean_code, manifest, _ = compile_spec_text(bs, source_name="tier2-demo.bs")
+
+        # 1. lean-kind inferred across struct, sum, set-family, set, const, lookup-table, enum, predicate, alias, algorithm
+        self.assertEqual(manifest["symbols"]["t-box"]["kind"], "struct")
+        self.assertEqual(manifest["symbols"]["t-route"]["kind"], "sum")
+        self.assertEqual(manifest["symbols"]["t-mask-fam"]["kind"], "set-family")
+        self.assertEqual(manifest["symbols"]["t-mask-a"]["kind"], "set")
+        self.assertEqual(manifest["symbols"]["t-const-sep"]["kind"], "const")
+        self.assertEqual(manifest["symbols"]["t-key"]["kind"], "lookup-table")
+        self.assertEqual(manifest["symbols"]["err-empty"]["kind"], "enum")
+        self.assertEqual(manifest["symbols"]["p-box-special"]["kind"], "predicate")
+        self.assertEqual(manifest["symbols"]["p-box-not-special"]["kind"], "alias")
+        self.assertEqual(manifest["symbols"]["op-collect-digits"]["kind"], "algorithm")
+
+        # 2. lean-value-type inferred from lean-refined-type AND `optionally with a <type-ref>`, with explicit override preserved
+        self.assertEqual(manifest["symbols"]["t-small-str"]["value_type"], "Tier2Demo.SmallStr")
+        self.assertEqual(manifest["symbols"]["t-custom-str"]["value_type"], "String")
+        self.assertEqual(manifest["symbols"]["t-res-err"]["value_type"], "Option Char")
+
+        # 3. lean-effect inferred across mut-pos (incl. wrapper, excluding local-let caller), mut-self, option, parse (direct + transitive), except, and explicit override
+        self.assertEqual(manifest["symbols"]["op-collect-digits"]["effect"], "mut-pos")
+        self.assertEqual(manifest["symbols"]["op-skip-digits"]["effect"], "mut-pos")
+        self.assertEqual(manifest["symbols"]["op-leading-digits"]["effect"], "pure")
+        self.assertEqual(manifest["symbols"]["op-set-tag"]["effect"], "mut-self")
+        self.assertEqual(manifest["symbols"]["op-maybe-tag"]["effect"], "option")
+        self.assertEqual(manifest["symbols"]["op-check-input"]["effect"], "parse")
+        self.assertEqual(manifest["symbols"]["op-parse-wrapper"]["effect"], "parse")
+        self.assertEqual(manifest["symbols"]["op-strict-check"]["effect"], "except")
+        self.assertEqual(manifest["symbols"]["setter-tag"]["effect"], "except")
+        self.assertEqual(manifest["symbols"]["op-override"]["effect"], "option")
+
+        # 4. lean-params & lean-ret inferred (incl. `<Container> of <Elem>`, `<var>`-name matching, field non-collision, tuple return, Web IDL setter)
+        self.assertIn("def setTag (box : BoxRec) (tag : String) : BoxRec :=", lean_code)
+        self.assertIn("def byteCount (bytes : List UInt8) : Nat :=", lean_code)
+        self.assertIn("def pairOut (tok : SmallStr) (_maskSet : MaskSet) : SmallStr × String :=", lean_code)
+        self.assertIn("def setTagAttr (oracle : ToyOracle) (u0 : BoxRec) (newValue : String) : Except String BoxRec :=", lean_code)
+        self.assertIn("def overrideAlgo (s : String) : Option String :=", lean_code)
+
+        # 5. lean-state-type inferred on heading-hosted algorithm from sibling `<dl lean-name="CodecState">`
+        self.assertIn("structure CodecState where", lean_code)
+        self.assertIn("def codecStep (st : CodecState) (_b : UInt8) : Nat × CodecState :=", lean_code)
+
+        # 6. lean-context-params propagated end-to-end across algorithms, setters, AND grammar rules (with auto-discovered `(baseBox : Option BoxRec)`)
+        self.assertIn("def checkInput (oracle : ToyOracle) (input : String) : Bikeshed2Lean.ParseOutcome ToyErr String :=", lean_code)
+        self.assertIn("def parseWrapper (oracle : ToyOracle) (input : String) : Bikeshed2Lean.ParseOutcome ToyErr String :=", lean_code)
+        self.assertIn("def ValidAtom (oracle : ToyOracle) (s : String) : Prop :=", lean_code)
+        self.assertIn("def ValidRel (oracle : ToyOracle) (baseBox : Option BoxRec) (s : String) : Prop :=", lean_code)
+        self.assertIn("def ValidTop (oracle : ToyOracle) (baseBox : Option BoxRec) (s : String) : Prop :=", lean_code)
+
+        # Typecheck generated Lean under `-DwarningAsError=true`!
+        preamble = """
+namespace Tier2Demo
+structure ToyOracle where
+  check : String → Bool
+
+inductive StepOut where
+  | err (cp : Option Char)
+end Tier2Demo
+"""
+        checks = """
+namespace Tier2Demo
+#guard leadingDigits "42abc" == "42"
+#guard (setTag {} "foo").isSpecial == true
+#guard (setTag {} "baz").isNotSpecial == true
+#guard maybeTag "" == none
+#guard maybeTag "x" == some "x"
+#guard (parseWrapper ⟨fun s => s == "ok"⟩ "ok").value == some "ok"
+#guard (parseWrapper ⟨fun _ => false⟩ "bad").errors == [.badToken]
+#guard (match strictCheck "" with | .error "" => true | _ => false)
+#guard (match setTagAttr ⟨fun s => s == "ok"⟩ {} "ok" with | .ok b => b == { tag := "ok" } | _ => false)
+#guard (match setTagAttr ⟨fun _ => false⟩ {} "bad" with | .error "" => true | _ => false)
+#guard byteCount [1, 2, 3] == 3
+#guard (codecStep {} 0).1 == 1
+#guard overrideAlgo "hi" == some "hi"
+end Tier2Demo
+"""
+        typecheck_lean(
+            lean_code.replace("namespace Tier2Demo\n", preamble + "\nnamespace Tier2Demo\n", 1) + "\n" + checks
+        )
+
+    def test_state_machine_env_type_derived_from_state_type(self) -> None:
+        for state_ty, expected_env in (
+            ("WidgetParserState", "WidgetParserEnv"),
+            ("WidgetMode", "WidgetModeEnv"),
+            ("State", "StateEnv"),
+        ):
+            bs = make_spec(
+                f"""
+<section lean>
+<h2>Env Derivation</h2>
+<table lean-name="DerivErr">
+  <tr><td><dfn id="d-err">bad-char</dfn></td></tr>
+</table>
+<p>The <dfn id="d-c" lean-kind="const" lean-manual="c">c</dfn> is the current code point.</p>
+<div algorithm="run-deriv" lean-name="runDeriv" lean-state-type="{state_ty}">
+<p>The <dfn export id="d-sm">deriv parser</dfn> takes a string <var>input</var>:</p>
+<ol>
+  <li>Let <var>buffer</var> be the empty string.</li>
+  <li>Let <var>state</var> be [=init state=].</li>
+  <li>
+    <p>Keep running the following state machine by switching on <var>state</var>:</p>
+    <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: init state = 1.</p>
+    <dl class="switch">
+      <dt><dfn id="st-init">init state</dfn></dt>
+      <dd>
+        <ol>
+          <li>If [=c=] is the EOF code point, then return.</li>
+          <li>Otherwise, if [=c=] is U+0021 (!), then [=bad-char=] error.</li>
+          <li>Otherwise, append [=c=] to <var>buffer</var>.</li>
+        </ol>
+      </dd>
+    </dl>
+  </li>
+  <li>Return <var>buffer</var>.</li>
+</ol>
+</div>
+</section>
+""",
+                shortname="env-deriv",
+                extra_meta="Lean-Namespace: EnvDeriv\n",
+            )
+            with self.subTest(state_type=state_ty):
+                lean_code, _, _ = compile_spec_text(bs, source_name="env-deriv.bs")
+                self.assertIn(f"inductive {state_ty} where", lean_code)
+                self.assertIn(f"structure {expected_env} where", lean_code)
+                self.assertIn(f"Bikeshed2Lean.StateMachineResult DerivErr {expected_env}", lean_code)
+
+
+class TestStrictSpecAgnosticism(unittest.TestCase):
+    """Automated audit asserting ZERO Infra- or URL-specific names in compiler/runtime/Bikeshed Lean support."""
+
+    FORBIDDEN_PATTERNS = [
+        r"\binfra\b",
+        r"\bc0\s*control\b",
+        r"\bc0control\b",
+        r"\bipv4\b",
+        r"\bipv6\b",
+        r"\buts46\b",
+        r"\btoascii\b",
+        r"\btounicode\b",
+        r"\bpercent[_\s-]?encod",
+        r"\bspecial[_\s-]?scheme",
+        r"\bwindows[_\s-]?drive",
+        r"\bvalidation[_\s-]?error",
+        r"\bParserState\b",
+        r"\bhost[_\s-]?parser\b",
+        r"\bnoncharacter\b",
+        r"\bsurrogate\b",
+        r"\bblob[_\s-]?url\b",
+        r"\burl[_\s-]?record\b",
+        r"\bopaque[_\s-]?host\b",
+        r"\bopaque[_\s-]?path\b",
+        r"\burlpath\b",
+        r"\bdomainparser\b",
+        r"\bpercentencodeset\b",
+        r"\bforbidden[_\s-]?host\b",
+        r"\bbasic[_\s-]?url[_\s-]?parser\b",
+        r"\burl[_\s-]?search[_\s-]?params\b",
+        r"\bscheme[_\s-]?start\b",
+        r"\bauthority[_\s-]?state\b",
+        r"\bfile[_\s-]?host\b",
+        r"\bdefault[_\s-]?port\b",
+        r"\bascii[_\s-]?lowercase\b",
+        r"\bascii[_\s-]?uppercase\b",
+        r"\bascii[_\s-]?whitespace\b",
+        r"\bascii[_\s-]?digit\b",
+        r"\bascii[_\s-]?alpha\b",
+        r"\bascii[_\s-]?hex\b",
+        r"\bscalar[\s\\+_-]*value",
+        r"\bjsstring\b",
+        r"\basciistring\b",
+        r"\bisomorphicstring\b",
+        r"\bisomorphic[_\s-]?(?:decode|encode)\b",
+        r"\bwhatwg\b",
+        r"\bOrderedMap\b",
+        r"\bOrderedSet\b",
+        r"\bTWITTER\b",
+        r"\breplace_second\b",
+        r"(?<!Bikeshed2Lean\.)(?<!def )\butf16CodeUnits\b",
+        r"\butf8[_\s-]?(?:encode|decode|decoder|encoder)\b",
+        r"\butf16(?:be|le)\b",
+        r"\bioqueue\b",
+        r"\bend[_\s-]?of[_\s-]?queue\b",
+        r"\bget[_\s-]?output[_\s-]?encoding\b",
+        r"\bshift[_\s-]?jis\b",
+        r"\bgb18030\b",
+        r"\biso[_\s-]?2022\b",
+        r"\bwindows[_\s-]?1252\b",
+        r"\bbom[_\s-]?sniff\b",
+        r"\bhandler[_\s-]?result\b",
+        r"\berror[_\s-]?mode\b",
+        r"\bprocess[_\s-]?queue\b",
+    ]
+
+    def test_zero_spec_specific_identifiers(self) -> None:
+        files_to_scan = [
+            B2L_DIR / "bikeshed2lean.py",
+            B2L_DIR / "pyproject.toml",
+        ]
+        bs_lean_path: Path | None = None
+        bs_spec = importlib.util.find_spec("bikeshed")
+        if bs_spec is not None and bs_spec.submodule_search_locations:
+            for loc in bs_spec.submodule_search_locations:
+                cand = Path(loc) / "lean.py"
+                if cand.is_file():
+                    bs_lean_path = cand
+                    break
+        if bs_lean_path is None and (BS_DIR / "bikeshed" / "lean.py").is_file():
+            bs_lean_path = BS_DIR / "bikeshed" / "lean.py"
+        if bs_lean_path is not None:
+            files_to_scan.append(bs_lean_path)
+        files_to_scan.extend(sorted((B2L_DIR / "b2l").glob("*.py")))
+        files_to_scan.extend(sorted((B2L_DIR / "lean").rglob("*.lean")))
+        test_manual_py = B2L_DIR / "tests" / "test_manual.py"
+        if test_manual_py.is_file():
+            files_to_scan.append(test_manual_py)
+        manual_dir = B2L_DIR / "tests" / "manual"
+        if manual_dir.is_dir():
+            for ext in ("*.bs", "*.lean", "*.json", "*.txt"):
+                files_to_scan.extend(sorted(manual_dir.rglob(ext)))
+
+        compiled = [(pat, re.compile(pat, re.IGNORECASE)) for pat in self.FORBIDDEN_PATTERNS]
+        violations: list[str] = []
+        for path in files_to_scan:
+            if ".lake" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8")
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                for pat, rx in compiled:
+                    if rx.search(line):
+                        violations.append(f"{path}:{lineno} matches /{pat}/: {line.strip()}")
+
+        self.assertEqual(violations, [], "Spec-specific identifiers found:\n" + "\n".join(violations))
+
+
+if __name__ == "__main__":
+    unittest.main()

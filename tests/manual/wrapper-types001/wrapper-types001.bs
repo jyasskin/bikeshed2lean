@@ -1,0 +1,52 @@
+<pre class='metadata'>
+Title: Wrapper Types Test
+Shortname: wrapper-types001
+Level: none
+Status: LS
+ED: https://example.test/wrapper-types001/
+Editor: Test Author
+Abstract: Focused golden test for manual non-empty wrapper structs, dependent return types, and automatic .val unwrapping.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthWrap
+</pre>
+
+<h2 id="wrappers" lean>Wrapper Types</h2>
+
+<table lean-kind="enum" lean-name="WrapErr">
+  <tr><td><dfn export id="err-empty">empty-tag</dfn></td></tr>
+</table>
+
+<p>A <dfn export id="small-tag" lean-kind="predicate" lean-manual="SynthWrap.isSmallTag" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="SmallTag">small tag</dfn> is a small string.</p>
+<p>A <dfn export id="non-empty-tag" lean-kind="type" lean-manual="SynthWrap.NonEmptyTag">non-empty tag</dfn> is a non-empty [=small tag=].</p>
+<p>To <dfn export id="norm-tag" lean-kind="algorithm" lean-manual="SynthWrap.normalizeTag" lean-effect="option" lean-params="(s : String) (beStrict : Bool)" lean-ret="if beStrict then NonEmptyTag else SmallTag">normalize tag</dfn> a string <var>s</var> with boolean <var>beStrict</var>.</p>
+
+<div algorithm lean-name="tagLen" lean-params="(t : SmallTag)" lean-ret="Nat">
+<p>To <dfn export id="tag-len">tag len</dfn> given a [=small tag=] <var>t</var>:</p>
+<ol>
+  <li>Return <var>t</var>'s length.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="measureWrapper" lean-params="(w : NonEmptyTag)" lean-ret="Nat">
+<p>To <dfn export id="measure-wrapper">measure wrapper</dfn> given a [=non-empty tag=] <var>w</var>:</p>
+<ol>
+  <li>Return the result of [=tag len=] on <var>w</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="chooseTag" lean-params="(flag : Bool)" lean-ret="NonEmptyTag">
+<p>To <dfn export id="choose-tag">choose tag</dfn> given a boolean <var>flag</var>:</p>
+<ol>
+  <li>If <var>flag</var> is true, then return the [=non-empty tag=] "<code>yes</code>".</li>
+  <li>Return the [=non-empty tag=] "<code>no</code>".</li>
+</ol>
+</div>
+
+<div algorithm lean-name="strictNorm" lean-effect="parse" lean-params="(s : String)" lean-ret="NonEmptyTag">
+<p>To <dfn export id="strict-norm">strict norm</dfn> given a string <var>s</var>:</p>
+<ol>
+  <li>Let <var>res</var> be the result of running [=normalize tag=] with <var>s</var> and true.</li>
+  <li>If <var>res</var> is failure, then [=empty-tag=] error, return failure.</li>
+  <li>Return <var>res</var>.</li>
+</ol>
+</div>

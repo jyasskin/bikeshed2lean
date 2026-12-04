@@ -1,0 +1,466 @@
+{
+  "schema_version": 1,
+  "spec": "refinement-types001",
+  "base_urls": [
+    "https://example.test/refinement-types001/"
+  ],
+  "module": "SynthRef.Generated",
+  "namespace": "SynthRef",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "r-byte": {
+      "spec": "refinement-types001",
+      "id": "r-byte",
+      "old_ids": [],
+      "link_texts": [
+        "byte"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "UInt8",
+      "local_name": "UInt8",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "UInt8",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "UInt8"
+      }
+    },
+    "r-bytes": {
+      "spec": "refinement-types001",
+      "id": "r-bytes",
+      "old_ids": [],
+      "link_texts": [
+        "byte sequence"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "List UInt8",
+      "local_name": "List UInt8",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "List UInt8",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "List UInt8"
+      }
+    },
+    "r-point": {
+      "spec": "refinement-types001",
+      "id": "r-point",
+      "old_ids": [],
+      "link_texts": [
+        "code point"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "Char",
+      "local_name": "Char",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "Char",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "Char"
+      }
+    },
+    "r-str": {
+      "spec": "refinement-types001",
+      "id": "r-str",
+      "old_ids": [],
+      "link_texts": [
+        "string"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "String",
+      "local_name": "String",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "String",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "String"
+      }
+    },
+    "r-decode-wide": {
+      "spec": "refinement-types001",
+      "id": "r-decode-wide",
+      "old_ids": [],
+      "link_texts": [
+        "decode wide",
+        "wide decoding"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthRef.decodeWide",
+      "local_name": "decodeWide",
+      "module": "SynthRef.Generated",
+      "kind": "algorithm",
+      "type": "List UInt8 \u2192 WideSeq",
+      "params": [
+        {
+          "name": "input",
+          "type": "List UInt8",
+          "raw_binder": "(input : List UInt8)"
+        }
+      ],
+      "return_type": "WideSeq",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthRef.Generated",
+        "data-lean-name": "SynthRef.decodeWide",
+        "data-lean-params": "(input : List UInt8)",
+        "data-lean-ret": "WideSeq"
+      }
+    },
+    "r-narrow-atom": {
+      "spec": "refinement-types001",
+      "id": "r-narrow-atom",
+      "old_ids": [],
+      "link_texts": [
+        "narrow atom"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthRef.isNarrowAtom",
+      "local_name": "isNarrowAtom",
+      "module": "SynthRef.Generated",
+      "kind": "set",
+      "type": "{C : Type} \u2192 [CharLike C] \u2192 C \u2192 Bool",
+      "params": [
+        {
+          "name": "C",
+          "type": "Type",
+          "implicit": true,
+          "raw_binder": "{C : Type}"
+        },
+        {
+          "name": "",
+          "type": "CharLike C",
+          "instance": true,
+          "raw_binder": "[CharLike C]"
+        },
+        {
+          "name": "c",
+          "type": "C",
+          "raw_binder": "(c : C)"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthRef.Generated",
+        "data-lean-name": "SynthRef.isNarrowAtom",
+        "data-lean-params": "{C : Type} [CharLike C] (c : C)"
+      },
+      "unit_meta": {
+        "range": [
+          0,
+          127
+        ]
+      }
+    },
+    "r-narrow-seq": {
+      "spec": "refinement-types001",
+      "id": "r-narrow-seq",
+      "old_ids": [],
+      "link_texts": [
+        "narrow seq"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthRef.isNarrowSeq",
+      "local_name": "isNarrowSeq",
+      "module": "SynthRef.Generated",
+      "kind": "predicate",
+      "type": "{S : Type} \u2192 {C : Type} \u2192 [StringLike S C] \u2192 [CharLike C] \u2192 S \u2192 Bool",
+      "params": [
+        {
+          "name": "S",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "C",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "",
+          "type": "StringLike S C",
+          "instance": true,
+          "raw_binder": "[StringLike S C]"
+        },
+        {
+          "name": "",
+          "type": "CharLike C",
+          "instance": true,
+          "raw_binder": "[CharLike C]"
+        },
+        {
+          "name": "s",
+          "type": "S",
+          "raw_binder": "(s : S)"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "predicate",
+        "data-lean-module": "SynthRef.Generated",
+        "data-lean-name": "SynthRef.isNarrowSeq",
+        "data-lean-params": "{S C : Type} [StringLike S C] [CharLike C] (s : S)",
+        "data-lean-refined-type": "NarrowSeq",
+        "data-lean-ret": "Bool",
+        "data-lean-value-type": "NarrowSeq"
+      },
+      "value_type": "NarrowSeq",
+      "refined_type": "NarrowSeq",
+      "refined_base": "String"
+    },
+    "r-wide-seq": {
+      "spec": "refinement-types001",
+      "id": "r-wide-seq",
+      "old_ids": [],
+      "link_texts": [
+        "wide seq"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthRef.isWideSeq",
+      "local_name": "isWideSeq",
+      "module": "SynthRef.Generated",
+      "kind": "predicate",
+      "type": "{S : Type} \u2192 {C : Type} \u2192 [StringLike S C] \u2192 [CharLike C] \u2192 S \u2192 Bool",
+      "params": [
+        {
+          "name": "S",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "C",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "",
+          "type": "StringLike S C",
+          "instance": true,
+          "raw_binder": "[StringLike S C]"
+        },
+        {
+          "name": "",
+          "type": "CharLike C",
+          "instance": true,
+          "raw_binder": "[CharLike C]"
+        },
+        {
+          "name": "s",
+          "type": "S",
+          "raw_binder": "(s : S)"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "predicate",
+        "data-lean-module": "SynthRef.Generated",
+        "data-lean-name": "SynthRef.isWideSeq",
+        "data-lean-params": "{S C : Type} [StringLike S C] [CharLike C] (s : S)",
+        "data-lean-refined-type": "WideSeq",
+        "data-lean-ret": "Bool",
+        "data-lean-value-type": "WideSeq"
+      },
+      "value_type": "WideSeq",
+      "refined_type": "WideSeq",
+      "refined_base": "String"
+    },
+    "r-encode-wide": {
+      "spec": "refinement-types001",
+      "id": "r-encode-wide",
+      "old_ids": [],
+      "link_texts": [
+        "encode wide",
+        "wide encoding"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthRef.encodeWide",
+      "local_name": "encodeWide",
+      "module": "SynthRef.Generated",
+      "kind": "algorithm",
+      "type": "WideSeq \u2192 List UInt8",
+      "params": [
+        {
+          "name": "input",
+          "type": "WideSeq",
+          "raw_binder": "(input : WideSeq)"
+        }
+      ],
+      "return_type": "List UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthRef.Generated",
+        "data-lean-name": "SynthRef.encodeWide",
+        "data-lean-params": "(input : WideSeq)",
+        "data-lean-ret": "List UInt8"
+      }
+    },
+    "r-encode-narrow": {
+      "spec": "refinement-types001",
+      "id": "r-encode-narrow",
+      "old_ids": [],
+      "link_texts": [
+        "encode narrow"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthRef.encodeNarrow",
+      "local_name": "encodeNarrow",
+      "module": "SynthRef.Generated",
+      "kind": "algorithm",
+      "type": "NarrowSeq \u2192 List UInt8",
+      "params": [
+        {
+          "name": "input",
+          "type": "NarrowSeq",
+          "raw_binder": "(input : NarrowSeq)"
+        }
+      ],
+      "return_type": "List UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthRef.Generated",
+        "data-lean-name": "SynthRef.encodeNarrow",
+        "data-lean-params": "(input : NarrowSeq)",
+        "data-lean-ret": "List UInt8"
+      }
+    }
+  },
+  "pred_deps": {
+    "SynthRef.isNarrowSeq": [
+      "SynthRef.isNarrowAtom"
+    ]
+  }
+}

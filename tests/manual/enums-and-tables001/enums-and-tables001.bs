@@ -1,0 +1,51 @@
+<pre class='metadata'>
+Title: Enums and Lookup Tables Test
+Shortname: enums-and-tables001
+Level: none
+Status: LS
+ED: https://example.test/enums-and-tables001/
+Editor: Test Author
+Abstract: Focused golden test for table/dl/ul enums and lookup tables.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthEnums
+</pre>
+
+<h2 id="enums" lean>Enums and Tables</h2>
+
+<table lean-kind="enum" lean-name="Tone" lean-spec-name-fn="toneName">
+  <thead><tr><th>Tone</th><th>Name</th></tr></thead>
+  <tbody>
+    <tr><td><dfn export id="tone-warm">warm</dfn></td><td>"<code>warm</code>"</td></tr>
+    <tr><td><dfn export id="tone-deep-blue">deep blue</dfn></td><td>"<code>deep-blue</code>"</td></tr>
+  </tbody>
+</table>
+
+<dl lean-kind="enum" lean-name="Phase">
+  <dt><dfn export id="phase-init">init</dfn></dt>
+  <dd>Initial phase.</dd>
+  <dt><dfn export id="phase-done">done</dfn></dt>
+  <dd>Final phase.</dd>
+</dl>
+
+<ul lean-kind="enum" lean-name="Flag">
+  <li><dfn export id="flag-fast">fast</dfn></li>
+  <li><dfn export id="flag-safe">safe</dfn></li>
+</ul>
+
+<p>A <dfn export id="reserved-tag">reserved tag</dfn> is a string listed in the first column of the following table, with its <dfn export id="tag-weight">tag weight</dfn> (null or a number) in the second column:</p>
+<table lean-kind="lookup-table">
+  <thead><tr><th>[=reserved tag=]</th><th>[=tag weight=]</th></tr></thead>
+  <tbody>
+    <tr><td>"<code>alpha</code>"</td><td>10</td></tr>
+    <tr><td>"<code>beta</code>"</td><td>null</td></tr>
+  </tbody>
+</table>
+
+<p>The mode limit for a mode string is listed in the following table; for any other string it is 0.</p>
+<table lean-kind="lookup-table" lean-name="modeLimit">
+  <thead><tr><th>Mode</th><th>Limit</th></tr></thead>
+  <tbody>
+    <tr><td>"<code>fast</code>"</td><td>1</td></tr>
+    <tr><td>"<code>slow</code>"</td><td>4</td></tr>
+  </tbody>
+</table>

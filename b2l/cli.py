@@ -1,0 +1,173 @@
+"""CLI entrypoint (`bikeshed2lean`) for the Bikeshed (`.bs`) -> Lean 4 compiler."""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+import sys
+
+
+class BikeshedResolutionError(RuntimeError):
+    """Raised when a patched `bikeshed` package (providing `bikeshed.lean`) cannot be resolved."""
+
+
+def _spec_has_lean(spec: importlib.machinery.ModuleSpec | None) -> bool:
+    if spec is None or not spec.submodule_search_locations:
+        return False
+    return any((Path(loc) / "lean.py").is_file() for loc in spec.submodule_search_locations)
+
+
+def _resolve_bikeshed(
+    bikeshed_dir: Path | None,
+    *,
+    package_root: Path | None = None,
+) -> None:
+    """Ensure a patched `bikeshed` package (with `bikeshed.lean`) is importable.
+
+    Resolution order:
+    1. If `--bikeshed-dir` is explicitly provided, validate it and prepend it to `sys.path`.
+    2. Otherwise inspect `importlib.util.find_spec("bikeshed")` before importing:
+       - If the active environment already provides patched `bikeshed`, do not mutate `sys.path`.
+       - Else if `bikeshed` is not installed (`spec is None`) and a sibling `../bikeshed/bikeshed/lean.py`
+         exists relative to the package root, prepend `../bikeshed` as an uninstalled-checkout fallback.
+       - Otherwise raise `BikeshedResolutionError` with clear installation instructions.
+    """
+    if bikeshed_dir is not None:
+        resolved = bikeshed_dir.resolve()
+        if not (resolved / "bikeshed" / "lean.py").is_file():
+            raise BikeshedResolutionError(
+                f"--bikeshed-dir '{resolved}' does not contain a patched `bikeshed` package "
+                "(expected 'bikeshed/lean.py')."
+            )
+        resolved_str = str(resolved)
+        if resolved_str in sys.path:
+            if sys.path[0] != resolved_str:
+                sys.path.remove(resolved_str)
+                sys.path.insert(0, resolved_str)
+        else:
+            sys.path.insert(0, resolved_str)
+        importlib.invalidate_caches()
+        return
+
+    spec = importlib.util.find_spec("bikeshed")
+    if _spec_has_lean(spec):
+        return
+
+    if spec is None:
+        root = (package_root or Path(__file__).resolve().parent.parent).resolve()
+        sibling = (root.parent / "bikeshed").resolve()
+        if (sibling / "bikeshed" / "lean.py").is_file():
+            sibling_str = str(sibling)
+            if sibling_str not in sys.path:
+                sys.path.insert(0, sibling_str)
+                importlib.invalidate_caches()
+            return
+        raise BikeshedResolutionError(
+            "Could not find a patched `bikeshed` package (with `bikeshed.lean`).\n"
+            "Install a patched Bikeshed checkout and `bikeshed2lean` into a virtual environment:\n"
+            "  pip install -e /path/to/patched-bikeshed -e .\n"
+            "Or pass `--bikeshed-dir <path>` pointing to the patched Bikeshed checkout."
+        )
+
+    found_loc = spec.origin or (
+        next(iter(spec.submodule_search_locations), "<unknown>") if spec.submodule_search_locations else "<unknown>"
+    )
+    raise BikeshedResolutionError(
+        f"The active Python environment provides an unpatched `bikeshed` without `bikeshed.lean` ({found_loc}).\n"
+        "Install a patched Bikeshed checkout and `bikeshed2lean` into your virtual environment:\n"
+        "  pip install -e /path/to/patched-bikeshed -e .\n"
+        "Or pass `--bikeshed-dir <path>` pointing to the patched Bikeshed checkout."
+    )
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        prog="bikeshed2lean",
+        description="Compile opted-in Bikeshed (.bs) specifications to total Lean 4 and JSON symbol manifests.",
+    )
+    ap.add_argument("--input", required=True, type=Path, help="Path to input .bs specification.")
+    ap.add_argument("--output", required=True, type=Path, help="Path to output Generated.lean file.")
+    ap.add_argument(
+        "--manifest-out",
+        type=Path,
+        default=None,
+        help="Optional path to write the per-spec JSON symbol manifest.",
+    )
+    ap.add_argument(
+        "--import-manifest",
+        action="append",
+        type=Path,
+        default=[],
+        help="Path to an upstream spec JSON symbol manifest (repeatable).",
+    )
+    ap.add_argument(
+        "--check",
+        action="store_true",
+        help="Check mode: print unified diff and exit 1 if output or manifest differs.",
+    )
+    ap.add_argument(
+        "--bikeshed-dir",
+        type=Path,
+        default=None,
+        help="Optional path to a local patched Bikeshed checkout (overrides active environment).",
+    )
+    ap.add_argument(
+        "--text-macro",
+        action="append",
+        default=[],
+        help="Extra Bikeshed Text Macro as 'KEY VALUE' or 'KEY=VALUE' (repeatable).",
+    )
+    return ap.parse_args(argv)
+
+
+def _parse_text_macros(raw_macros: list[str]) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for item in raw_macros:
+        s = item.strip()
+        if not s:
+            continue
+        if "=" in s and (" " not in s or s.index("=") < s.index(" ")):
+            k, v = s.split("=", 1)
+        elif " " in s:
+            k, v = s.split(None, 1)
+        else:
+            k, v = s, ""
+        out.append((k.strip(), v.strip()))
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    try:
+        _resolve_bikeshed(args.bikeshed_dir)
+    except BikeshedResolutionError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    from .compiler import SpecCompiler, write_or_check
+    from .dom import CompileError
+
+    try:
+        comp = SpecCompiler(
+            source_path=args.input.resolve(),
+            import_manifests=[p.resolve() for p in args.import_manifest],
+            extra_text_macros=_parse_text_macros(args.text_macro),
+            output_path=args.output.resolve(),
+        )
+        try:
+            lean_code, manifest = comp.compile()
+        finally:
+            comp.close()
+        return write_or_check(
+            lean_code,
+            manifest,
+            output_path=args.output,
+            manifest_out=args.manifest_out,
+            check=args.check,
+        )
+    except CompileError as e:
+        print(f"CompileError: {e}", file=sys.stderr)
+        return 1

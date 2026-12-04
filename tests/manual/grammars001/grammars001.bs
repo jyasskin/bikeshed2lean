@@ -1,0 +1,35 @@
+<pre class='metadata'>
+Title: Grammars Test
+Shortname: grammars001
+Level: none
+Status: LS
+ED: https://example.test/grammars001/
+Editor: Test Author
+Abstract: Focused golden test for grammar units, sequences, negative prefixes, decimal ranges, context params, and switches.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthGram
+</pre>
+
+<h2 id="grammars" lean>Token Grammars</h2>
+
+<p>A <dfn export id="letter" lean-kind="set" lean-type="Char">letter</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
+<p>A <dfn export id="numeral" lean-kind="set" lean-type="Char">numeral</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+<p>A <dfn export id="magic-prefix" lean-kind="const" lean-type="String">magic prefix</dfn> is "<code>zap</code>".</p>
+
+<p>An <dfn export id="escaped-pair" lean-kind="unit" lean-name="escapeAtom">escaped pair</dfn> is U+0025 (%) followed by two [=numeral=]s.</p>
+<p>A <dfn export id="token-atom" lean-kind="unit" lean-name="tokenAtom">token atom</dfn> is a [=letter=] or an [=escaped pair=].</p>
+
+<p>A <dfn export id="word" lean-kind="grammar" lean-name="isWord">word</dfn> is one or more [=letter=]s.</p>
+<p>A <dfn export id="number" lean-kind="grammar" lean-name="isNumber">number</dfn> is a [=numeral=] followed by zero or more [=numeral=]s.</p>
+<p>A <dfn export id="pair" lean-kind="grammar" lean-name="isPair">simple pair</dfn> is a [=word=], followed by U+003A (:), optionally followed by a [=number=].</p>
+<p>A <dfn export id="dotted" lean-kind="grammar" lean-name="isDottedWords">dotted words</dfn> is one or more [=word=]s separated from each other by U+002E (.).</p>
+<p>A <dfn export id="non-magic" lean-kind="grammar" lean-name="isNonMagicWord">non-magic word</dfn> is a [=word=] that does not start with [=magic prefix=].</p>
+<p>A <dfn export id="small-int" lean-kind="grammar" lean-name="isSmallRange">small range</dfn> is a decimal integer between 0 and 255, inclusive.</p>
+
+<p>A <dfn export id="tagged" lean-kind="grammar" lean-name="isTagged" lean-context-params="mode : String">tagged</dfn> is either:</p>
+<dl class="switch">
+  <dt>If <var>mode</var> is "<code>fast</code>"</dt>
+  <dd>a [=word=]</dd>
+  <dt>Otherwise</dt>
+  <dd>a [=simple pair=]</dd>
+</dl>

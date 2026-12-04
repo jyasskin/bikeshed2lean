@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "spec": "algorithms-injectable001",
+  "base_urls": [
+    "https://example.test/algorithms-injectable001/"
+  ],
+  "module": "SynthInj.Generated",
+  "namespace": "SynthInj",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "alpha-cp": {
+      "spec": "algorithms-injectable001",
+      "id": "alpha-cp",
+      "old_ids": [],
+      "link_texts": [
+        "alpha cp"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthInj.isAlphaCp",
+      "local_name": "isAlphaCp",
+      "module": "SynthInj.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthInj.Generated",
+        "data-lean-name": "SynthInj.isAlphaCp",
+        "data-lean-type": "Char"
+      },
+      "unit_meta": {
+        "range": [
+          97,
+          122
+        ]
+      }
+    },
+    "filter-valid": {
+      "spec": "algorithms-injectable001",
+      "id": "filter-valid",
+      "old_ids": [],
+      "link_texts": [
+        "filter valid"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthInj.filterValid",
+      "local_name": "filterValid",
+      "module": "SynthInj.Generated",
+      "kind": "algorithm",
+      "type": "(Char \u2192 Bool) \u2192 String \u2192 String",
+      "params": [
+        {
+          "name": "input",
+          "type": "String",
+          "raw_binder": "(input : String)"
+        }
+      ],
+      "return_type": "String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthInj.Generated",
+        "data-lean-name": "SynthInj.filterValid",
+        "data-lean-params": "(input : String)",
+        "data-lean-ret": "String"
+      }
+    },
+    "anon-count-alpha": {
+      "spec": "algorithms-injectable001",
+      "id": "anon-count-alpha",
+      "old_ids": [],
+      "link_texts": [
+        "count alpha"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthInj.countAlpha",
+      "local_name": "countAlpha",
+      "module": "SynthInj.Generated",
+      "kind": "algorithm",
+      "type": "String \u2192 Nat",
+      "params": [
+        {
+          "name": "input",
+          "type": "String",
+          "raw_binder": "(input : String)"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthInj.Generated",
+        "data-lean-name": "SynthInj.countAlpha",
+        "data-lean-params": "(input : String)",
+        "data-lean-ret": "Nat"
+      }
+    }
+  }
+}

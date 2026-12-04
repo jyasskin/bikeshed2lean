@@ -1,0 +1,101 @@
+<pre class='metadata'>
+Title: Bitwise Arithmetic and Switch DL Test
+Shortname: bitwise-and-switch001
+Level: none
+Status: LS
+ED: https://example.test/bitwise-and-switch001/
+Editor: Test Author
+Abstract: Focused golden test for bitwise/modulo ops, multi-var value switches, byte sequences, while var termination, polymorphic variant matching, and enum switches.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthBits
+</pre>
+
+<p>A <dfn export id="pipe-type" lean-kind="type" lean-manual="SynthBits.Pipe" lean-type="List">pipe</dfn> is a list.</p>
+<p>A <dfn export id="code-point-type" lean-kind="type" lean-manual="Char">code point</dfn> is a character.</p>
+<p>A <dfn export id="low-cp" lean-kind="set" lean-type="Char">low code point</dfn> is a code point in the range U+0000 NULL to U+007F DELETE, inclusive.</p>
+<p>The <dfn export id="end-marker" lean-kind="const" lean-manual="none">end-marker</dfn> sentinel terminates a pipe.</p>
+<p>A runner returns <dfn export id="frame-done" lean-kind="const" lean-ctor="done" lean-manual="SynthBits.FrameOut.done">frame-done</dfn>, <dfn export id="frame-fault" lean-kind="const" lean-ctor="fault" lean-value-type="Option Char" lean-manual="SynthBits.FrameOut.fault">frame-fault</dfn>, or <dfn export id="frame-cont" lean-kind="const" lean-ctor="cont" lean-manual="SynthBits.FrameOut.cont">frame-cont</dfn>.</p>
+<p>To <dfn export id="send" lean-kind="algorithm" lean-effect="mut-self" lean-manual="SynthBits.PipePush.pushVal" lean-params="{β γ : Type} [PipePush β γ] (q : Pipe β) (x : γ)" lean-ret="Pipe β">send</dfn> a value to a pipe.</p>
+<p>A runner has a <dfn export id="step-fn" lean-kind="algorithm" lean-manual="SynthBits.FrameRunner.run" lean-params="{α β σ : Type} (r : FrameRunner α β σ) (input : Pipe α) (item : Option α)" lean-ret="FrameOut β × Pipe α × FrameRunner α β σ">step fn</dfn>.</p>
+<p>An <dfn export id="chunk-item" lean-kind="type" lean-manual="List">chunk item</dfn> is an item.</p>
+
+<h4 id="packet-encoder" dfn algorithm export lean-name="packetEncoder" lean-params="(unused : Pipe Char) (cp : Option Char)" lean-ret="FrameOut UInt8">Packet encoder</h4>
+
+<p>The encoder handler, given <var>unused</var> and <var>cp</var>, runs these steps:</p>
+
+<ol>
+  <li><p>If <var>cp</var> is [=end-marker=], then return [=frame-done=].</p></li>
+
+  <li><p>If <var>cp</var> is a [=low code point=], then return a byte whose value is <var>cp</var>.</p></li>
+
+  <li>
+    <p>Set <var>count</var> and <var>offset</var> based on the range <var>cp</var> is in:</p>
+    <dl class="switch">
+      <dt>U+0080 to U+07FF, inclusive</dt>
+      <dd>1 and 0xC0</dd>
+      <dt>U+0800 to U+FFFF, inclusive</dt>
+      <dd>2 and 0xE0</dd>
+      <dt>U+10000 to U+10FFFF, inclusive</dt>
+      <dd>3 and 0xF0</dd>
+    </dl>
+  </li>
+
+  <li><p>Let <var>bytes</var> be a byte sequence whose first byte is (<var>cp</var> &gt;&gt; (6 × <var>count</var>)) + <var>offset</var>.</p></li>
+
+  <li>
+    <p>While <var>count</var> is greater than 0:</p>
+    <p class="note">Termination: each iteration strictly decreases <var>count</var>.</p>
+    <ol>
+      <li><p>Set <var>temp</var> to <var>cp</var> &gt;&gt; (6 × (<var>count</var> &minus; 1)).</p></li>
+      <li><p>Append to <var>bytes</var> 0x80 | (<var>temp</var> &amp; 0x3F).</p></li>
+      <li><p>Decrease <var>count</var> by one.</p></li>
+    </ol>
+  </li>
+
+  <li><p>Return bytes <var>bytes</var>, in order.</p></li>
+</ol>
+
+<div algorithm lean-name="stepOne" lean-params="{α β σ : Type} [PipePush β Char] [PipePush β (List UInt8)] (item : Option α) (runner : FrameRunner α β σ) (input : Pipe α) (output : Pipe β) (mode : FaultMode)" lean-ret="FrameOut β × Pipe α × Pipe β × FrameRunner α β σ">
+<p>To <dfn export id="step-one">step one</dfn> given <var>item</var>, <var>runner</var>, <var>input</var>, <var>output</var>, and <var>mode</var>:</p>
+<ol>
+  <li><p>Let <var>res</var> be the result of running <var>runner</var>'s [=step fn=] on <var>input</var> and <var>item</var>.</p></li>
+
+  <li>
+    <p>If <var>res</var> is [=frame-done=]:</p>
+    <ol>
+      <li><p>[=Send=] [=end-marker=] to <var>output</var>.</p></li>
+      <li><p>Return <var>res</var>.</p></li>
+    </ol>
+  </li>
+
+  <li>
+    <p>Otherwise, if <var>res</var> is one or more [=chunk item|items=]:</p>
+    <ol>
+      <li><p>[=Send=] <var>res</var> to <var>output</var>.</p></li>
+    </ol>
+  </li>
+
+  <li>
+    <p>Otherwise, if <var>res</var> is a [=frame-fault=], switch on <var>mode</var> and run the associated steps:</p>
+    <dl class="switch">
+      <dt>"<code>substitute</code>"</dt>
+      <dd>[=Send=] U+FFFD () to <var>output</var>.</dd>
+
+      <dt>"<code>numeric</code>"</dt>
+      <dd>[=Send=] 0x26 (&amp;), 0x23 (#), followed by the shortest sequence of 0x30 (0) to 0x39 (9), inclusive, representing <var>res</var>'s [=code point=]'s value in base ten, followed by 0x3B (;) to <var>output</var>.</dd>
+
+      <dt>"<code>abort</code>"</dt>
+      <dd>Return <var>res</var>.</dd>
+    </dl>
+  </li>
+
+  <li><p>Return [=frame-cont=].</p></li>
+</ol>
+</div>
+
+<div algorithm lean-name="packNibble" lean-params="(hi : UInt8) (lo : UInt8)" lean-ret="Nat">
+<p>To <dfn export id="pack-nibble">pack nibble</dfn> given bytes <var>hi</var> and <var>lo</var>:</p>
+<ol>
+  <li><p>Return ((<var>hi</var> &amp; 0x0F) &lt;&lt; 4) | (<var>lo</var> % 16).</p></li>
+</ol>
+</div>

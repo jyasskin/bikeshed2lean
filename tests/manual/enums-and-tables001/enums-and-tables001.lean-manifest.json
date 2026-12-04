@@ -1,0 +1,448 @@
+{
+  "schema_version": 1,
+  "spec": "enums-and-tables001",
+  "base_urls": [
+    "https://example.test/enums-and-tables001/"
+  ],
+  "module": "SynthEnums.Generated",
+  "namespace": "SynthEnums",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "tone-warm": {
+      "spec": "enums-and-tables001",
+      "id": "tone-warm",
+      "old_ids": [],
+      "link_texts": [
+        "warm"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.Tone.warm",
+      "local_name": "Tone.warm",
+      "module": "SynthEnums.Generated",
+      "kind": "enum",
+      "type": "Tone",
+      "params": [],
+      "return_type": "Tone",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "Tone",
+      "ctor": "warm",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "Tone",
+        "data-lean-module": "SynthEnums.Generated",
+        "data-lean-name": "SynthEnums.Tone.warm"
+      }
+    },
+    "tone-deep-blue": {
+      "spec": "enums-and-tables001",
+      "id": "tone-deep-blue",
+      "old_ids": [],
+      "link_texts": [
+        "deep blue"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.Tone.deepBlue",
+      "local_name": "Tone.deepBlue",
+      "module": "SynthEnums.Generated",
+      "kind": "enum",
+      "type": "Tone",
+      "params": [],
+      "return_type": "Tone",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "Tone",
+      "ctor": "deepBlue",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "Tone",
+        "data-lean-module": "SynthEnums.Generated",
+        "data-lean-name": "SynthEnums.Tone.deepBlue"
+      }
+    },
+    "lean-enum-tone": {
+      "spec": "enums-and-tables001",
+      "id": "lean-enum-tone",
+      "old_ids": [],
+      "link_texts": [
+        "Tone"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.Tone",
+      "local_name": "Tone",
+      "module": "SynthEnums.Generated",
+      "kind": "enum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "tone-warm",
+          "text": "warm",
+          "ctor": "warm"
+        },
+        {
+          "spec_id": "tone-deep-blue",
+          "text": "deep blue",
+          "ctor": "deepBlue"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {}
+    },
+    "phase-init": {
+      "spec": "enums-and-tables001",
+      "id": "phase-init",
+      "old_ids": [],
+      "link_texts": [
+        "init"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.Phase.init",
+      "local_name": "Phase.init",
+      "module": "SynthEnums.Generated",
+      "kind": "enum",
+      "type": "Phase",
+      "params": [],
+      "return_type": "Phase",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "Phase",
+      "ctor": "init",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "Phase",
+        "data-lean-module": "SynthEnums.Generated",
+        "data-lean-name": "SynthEnums.Phase.init"
+      }
+    },
+    "phase-done": {
+      "spec": "enums-and-tables001",
+      "id": "phase-done",
+      "old_ids": [],
+      "link_texts": [
+        "done"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.Phase.done",
+      "local_name": "Phase.done",
+      "module": "SynthEnums.Generated",
+      "kind": "enum",
+      "type": "Phase",
+      "params": [],
+      "return_type": "Phase",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "Phase",
+      "ctor": "done",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "Phase",
+        "data-lean-module": "SynthEnums.Generated",
+        "data-lean-name": "SynthEnums.Phase.done"
+      }
+    },
+    "lean-enum-phase": {
+      "spec": "enums-and-tables001",
+      "id": "lean-enum-phase",
+      "old_ids": [],
+      "link_texts": [
+        "Phase"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.Phase",
+      "local_name": "Phase",
+      "module": "SynthEnums.Generated",
+      "kind": "enum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "phase-init",
+          "text": "init",
+          "ctor": "init"
+        },
+        {
+          "spec_id": "phase-done",
+          "text": "done",
+          "ctor": "done"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {}
+    },
+    "flag-fast": {
+      "spec": "enums-and-tables001",
+      "id": "flag-fast",
+      "old_ids": [],
+      "link_texts": [
+        "fast"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.Flag.fast",
+      "local_name": "Flag.fast",
+      "module": "SynthEnums.Generated",
+      "kind": "enum",
+      "type": "Flag",
+      "params": [],
+      "return_type": "Flag",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "Flag",
+      "ctor": "fast",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "Flag",
+        "data-lean-module": "SynthEnums.Generated",
+        "data-lean-name": "SynthEnums.Flag.fast"
+      }
+    },
+    "flag-safe": {
+      "spec": "enums-and-tables001",
+      "id": "flag-safe",
+      "old_ids": [],
+      "link_texts": [
+        "safe"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.Flag.safe",
+      "local_name": "Flag.safe",
+      "module": "SynthEnums.Generated",
+      "kind": "enum",
+      "type": "Flag",
+      "params": [],
+      "return_type": "Flag",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "Flag",
+      "ctor": "safe",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "Flag",
+        "data-lean-module": "SynthEnums.Generated",
+        "data-lean-name": "SynthEnums.Flag.safe"
+      }
+    },
+    "lean-enum-flag": {
+      "spec": "enums-and-tables001",
+      "id": "lean-enum-flag",
+      "old_ids": [],
+      "link_texts": [
+        "Flag"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.Flag",
+      "local_name": "Flag",
+      "module": "SynthEnums.Generated",
+      "kind": "enum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "flag-fast",
+          "text": "fast",
+          "ctor": "fast"
+        },
+        {
+          "spec_id": "flag-safe",
+          "text": "safe",
+          "ctor": "safe"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {}
+    },
+    "reserved-tag": {
+      "spec": "enums-and-tables001",
+      "id": "reserved-tag",
+      "old_ids": [],
+      "link_texts": [
+        "reserved tag"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.reservedTag",
+      "local_name": "reservedTag",
+      "module": "SynthEnums.Generated",
+      "kind": "lookup-table",
+      "type": "String \u2192 Bool",
+      "params": [
+        {
+          "name": "key",
+          "type": "String"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "lookup-table",
+        "data-lean-module": "SynthEnums.Generated",
+        "data-lean-name": "SynthEnums.reservedTag"
+      }
+    },
+    "tag-weight": {
+      "spec": "enums-and-tables001",
+      "id": "tag-weight",
+      "old_ids": [],
+      "link_texts": [
+        "tag weight"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.tagWeight",
+      "local_name": "tagWeight",
+      "module": "SynthEnums.Generated",
+      "kind": "lookup-table",
+      "type": "String \u2192 Option Nat",
+      "params": [
+        {
+          "name": "key",
+          "type": "String"
+        }
+      ],
+      "return_type": "Option Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "lookup-table",
+        "data-lean-module": "SynthEnums.Generated",
+        "data-lean-name": "SynthEnums.tagWeight"
+      }
+    },
+    "lean-lookup-modelimit": {
+      "spec": "enums-and-tables001",
+      "id": "lean-lookup-modelimit",
+      "old_ids": [],
+      "link_texts": [
+        "modeLimit"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEnums.modeLimit",
+      "local_name": "modeLimit",
+      "module": "SynthEnums.Generated",
+      "kind": "lookup-table",
+      "type": "String \u2192 Nat",
+      "params": [
+        {
+          "name": "key",
+          "type": "String"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {}
+    }
+  }
+}

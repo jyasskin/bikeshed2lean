@@ -1,0 +1,56 @@
+<pre class='metadata'>
+Title: Algorithms Control Flow Test
+Shortname: algorithms-control-flow001
+Level: none
+Status: LS
+ED: https://example.test/algorithms-control-flow001/
+Editor: Test Author
+Abstract: Focused golden test for imperative control flow, reversed conditionals, for-each, while termination, Int subtraction, keyword escaping, elem-fn, and list-helper.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthFlow
+</pre>
+
+<h2 id="flow" lean>Control Flow</h2>
+
+<p>A <dfn export id="digit-cp" lean-kind="set" lean-type="Char">digit cp</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+<p>An <dfn export id="upper-cp" lean-kind="set" lean-type="Char">upper cp</dfn> is a code point in the range U+0041 (A) to U+005A (Z), inclusive.</p>
+<p>A <dfn export id="lower-cp" lean-kind="set" lean-type="Char">lower cp</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
+
+<p>To <dfn export id="upper-to-lower" lean-kind="algorithm" lean-name="foldLower" lean-elem-fn="foldLowerChar" lean-list-helper="foldLowerList" lean-params="(input : String)" lean-ret="String">fold lower</dfn> a string <var>input</var>, replace all [=upper cp=]s in the string with their corresponding code point in [=lower cp=].</p>
+
+<div algorithm lean-name="pickBound" lean-params="(from : Nat) (end : Nat)" lean-ret="Nat">
+<p>To <dfn export id="pick-bound">pick bound</dfn> given numbers <var>from</var> and <var>end</var>:</p>
+<ol>
+  <li>Return <var>from</var> if <var>from</var> is less than <var>end</var>.</li>
+  <li>Return <var>end</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="countDigits" lean-params="(input : String)" lean-ret="Nat">
+<p>To <dfn export id="count-digits">count digits</dfn> given a string <var>input</var>:</p>
+<ol>
+  <li>Let <var>total</var> be 0.</li>
+  <li>For each <var>ch</var> of <var>input</var>:
+    <ol>
+      <li>If <var>ch</var> is a [=digit cp=], then increment <var>total</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>total</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="countdown" lean-params="(n : Nat)" lean-ret="Nat">
+<p>To <dfn export id="countdown">count down</dfn> given a number <var>n</var>:</p>
+<ol>
+  <li>Let <var>rem</var> be <var>n</var>.</li>
+  <li>Let <var>steps</var> be 0.</li>
+  <li>While <var>rem</var> is greater than 0:
+    <p class="note">Termination: each iteration strictly decreases <var>rem</var>.</p>
+    <ol>
+      <li>Decrease <var>rem</var> by 1.</li>
+      <li>Increment <var>steps</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>steps</var>.</li>
+</ol>
+</div>

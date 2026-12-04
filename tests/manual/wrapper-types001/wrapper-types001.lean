@@ -1,0 +1,44 @@
+import Bikeshed2Lean
+import SynthWrap.Manual
+
+/-!
+AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
+Compiled mechanically by `bikeshed2lean.py` from `wrapper-types001.bs`.
+-/
+
+namespace SynthWrap
+
+open Bikeshed2Lean
+
+/-- Compiled from `wrapper-types001.bs`:L15. -/
+inductive WrapErr where
+  | emptyTag
+  deriving DecidableEq, Repr
+
+/-- Compiled from `wrapper-types001.bs`:L24 (`#tag-len`). -/
+def tagLen (t : SmallTag) : Nat :=
+  (t.length)
+
+/-- Compiled from `wrapper-types001.bs`:L31 (`#measure-wrapper`). -/
+def measureWrapper (w : NonEmptyTag) : Nat :=
+  (tagLen w.val)
+
+/-- Compiled from `wrapper-types001.bs`:L38 (`#choose-tag`). -/
+def chooseTag (flag : Bool) : NonEmptyTag :=
+  if (flag == true) then
+    (SynthWrap.NonEmptyTag.mk ⟨"yes", by decide⟩ (by decide))
+  else
+    (SynthWrap.NonEmptyTag.mk ⟨"no", by decide⟩ (by decide))
+
+/-- Compiled from `wrapper-types001.bs`:L46 (`#strict-norm`). -/
+def strictNorm (s : String) : Bikeshed2Lean.ParseOutcome WrapErr NonEmptyTag :=
+  Bikeshed2Lean.runParseM (do
+    match (SynthWrap.normalizeTag s true) with
+    | none => do
+      Bikeshed2Lean.MonadParse.recordError .emptyTag
+      Bikeshed2Lean.MonadParse.fail
+    | some res => do
+      pure (res)
+  ) s.toList
+
+end SynthWrap

@@ -1,0 +1,106 @@
+<pre class='metadata'>
+Title: Heading Definitions and Associated State DL Test
+Shortname: heading-dfn-and-state-dl001
+Level: none
+Status: LS
+ED: https://example.test/heading-dfn-and-state-dl001/
+Editor: Test Author
+Abstract: Focused golden test for heading-hosted definitions, dl struct state, bare field reads/writes, Option none unwrapping, and guarded range switches.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthState
+</pre>
+
+<p>A <dfn export id="pipe-type" lean-kind="type" lean-manual="SynthState.Pipe" lean-type="List">pipe</dfn> holds items.</p>
+<p>The <dfn export id="end-of-pipe" lean-kind="const" lean-manual="none">end-of-pipe</dfn> sentinel terminates a [=pipe=].</p>
+<p>To <dfn export id="rewind" lean-kind="algorithm" lean-effect="mut-self" lean-manual="SynthState.Pipe.prepend" lean-params="{α : Type} (p : Pipe α) (x : α)" lean-ret="Pipe α">rewind</dfn> an item onto a [=pipe=].</p>
+<p>A handler returns <dfn export id="step-done" lean-kind="const" lean-ctor="done" lean-manual="SynthState.StepOut.done">step-done</dfn>, <dfn export id="step-err" lean-kind="const" lean-ctor="err" lean-value-type="Option Char" lean-manual="SynthState.StepOut.err">step-err</dfn>, or <dfn export id="step-cont" lean-kind="const" lean-ctor="cont" lean-manual="SynthState.StepOut.cont">step-cont</dfn>.</p>
+
+<h3 id="codec-a" dfn export lean-kind="const" lean-manual="SynthState.CodecTag.alpha" lean-type="CodecTag">Codec A</h3>
+
+<h4 id="packet-decoder" dfn algorithm export lean-name="packetDecoder" lean-state-type="PacketState" lean-params="(state : PacketState) (pipe : Pipe UInt8) (byte : Option UInt8)" lean-ret="StepOut Char × Pipe UInt8 × PacketState">Packet decoder</h4>
+
+<p>The [=Codec A=] decoder has an associated:</p>
+
+<dl lean-kind="struct" lean-name="PacketState">
+  <dt><dfn id="packet-accum">packet accum</dfn></dt>
+  <dt><dfn id="packet-bytes-seen">packet bytes seen</dfn></dt>
+  <dt><dfn id="packet-bytes-needed">packet bytes needed</dfn></dt>
+  <dd>Each a number, initially 0.</dd>
+
+  <dt><dfn id="packet-lower">packet lower</dfn></dt>
+  <dd>A byte, initially 0x80.</dd>
+
+  <dt><dfn id="packet-upper">packet upper</dfn></dt>
+  <dd>A byte, initially 0xBF.</dd>
+</dl>
+
+<p>The handler, given <var>pipe</var> and <var>byte</var>, runs these steps:</p>
+
+<ol>
+  <li><p>If <var>byte</var> is [=end-of-pipe=] and [=packet bytes needed=] is not 0, then set [=packet bytes needed=] to 0 and return [=step-err=].</p></li>
+
+  <li><p>If <var>byte</var> is [=end-of-pipe=], then return [=step-done=].</p></li>
+
+  <li>
+    <p>If [=packet bytes needed=] is 0, based on <var>byte</var>:</p>
+    <dl class="switch">
+      <dt>0x00 to 0x7F</dt>
+      <dd><p>Return a code point whose value is <var>byte</var>.</p></dd>
+
+      <dt>0xC2 to 0xDF</dt>
+      <dd>
+        <ol>
+          <li><p>Set [=packet bytes needed=] to 1.</p></li>
+          <li><p>Set [=packet accum=] to <var>byte</var> &amp; 0x1F.</p></li>
+        </ol>
+      </dd>
+
+      <dt>0xE0 to 0xEF</dt>
+      <dd>
+        <ol>
+          <li><p>If <var>byte</var> is 0xE0, then set [=packet lower=] to 0xA0.</p></li>
+          <li><p>If <var>byte</var> is 0xED, then set [=packet upper=] to 0x9F.</p></li>
+          <li><p>Set [=packet bytes needed=] to 2.</p></li>
+          <li><p>Set [=packet accum=] to <var>byte</var> &amp; 0xF.</p></li>
+        </ol>
+      </dd>
+
+      <dt>0xF0 to 0xF4</dt>
+      <dd>
+        <ol>
+          <li><p>If <var>byte</var> is 0xF0, then set [=packet lower=] to 0x90.</p></li>
+          <li><p>If <var>byte</var> is 0xF4, then set [=packet upper=] to 0x8F.</p></li>
+          <li><p>Set [=packet bytes needed=] to 3.</p></li>
+          <li><p>Set [=packet accum=] to <var>byte</var> &amp; 0x7.</p></li>
+        </ol>
+      </dd>
+
+      <dt>Otherwise</dt>
+      <dd><p>Return [=step-err=].</p></dd>
+    </dl>
+    <p>Return [=step-cont=].</p>
+  </li>
+
+  <li>
+    <p>If <var>byte</var> is not in the range [=packet lower=] to [=packet upper=], inclusive:</p>
+    <ol>
+      <li><p>Set [=packet accum=], [=packet bytes needed=], and [=packet bytes seen=] to 0, set [=packet lower=] to 0x80, and set [=packet upper=] to 0xBF.</p></li>
+      <li><p>[=Rewind=] <var>byte</var> to <var>pipe</var>.</p></li>
+      <li><p>Return [=step-err=].</p></li>
+    </ol>
+  </li>
+
+  <li><p>Set [=packet lower=] to 0x80 and [=packet upper=] to 0xBF.</p></li>
+
+  <li><p>Set [=packet accum=] to ([=packet accum=] &lt;&lt; 6) | (<var>byte</var> &amp; 0x3F)</p></li>
+
+  <li><p>Increase [=packet bytes seen=] by one.</p></li>
+
+  <li><p>If [=packet bytes seen=] is not equal to [=packet bytes needed=], then return [=step-cont=].</p></li>
+
+  <li><p>Let <var>val</var> be [=packet accum=].</p></li>
+
+  <li><p>Set [=packet accum=], [=packet bytes needed=], and [=packet bytes seen=] to 0.</p></li>
+
+  <li><p>Return a code point whose value is <var>val</var>.</p></li>
+</ol>

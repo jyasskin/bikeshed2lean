@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "spec": "poly-base",
+  "base_urls": [
+    "https://example.test/poly-base/"
+  ],
+  "symbols": {
+    "small-char": {
+      "lean_name": "PolyBase.isSmallChar",
+      "kind": "set",
+      "params": "{C : Type} [CharLike C] (c : C)",
+      "return_type": "Bool"
+    },
+    "small-str": {
+      "lean_name": "PolyBase.isSmallStr",
+      "kind": "predicate",
+      "params": "{S C : Type} [StringLike S C] [CharLike C] (s : S)",
+      "return_type": "Bool",
+      "value_type": "String",
+      "refined_type": "SmallStr",
+      "refined_base": "String"
+    },
+    "split-on": {
+      "lean_name": "PolyBase.splitOn",
+      "kind": "algorithm",
+      "params": "{S C : Type} [StringLike S C] [CharLike C] (s : S) (sep : C)",
+      "return_type": "List S"
+    },
+    "to-lower": {
+      "lean_name": "PolyBase.toLower",
+      "kind": "algorithm",
+      "params": "{S C : Type} [StringLike S C] [CharLike C] (s : S)",
+      "return_type": "S"
+    }
+  }
+}

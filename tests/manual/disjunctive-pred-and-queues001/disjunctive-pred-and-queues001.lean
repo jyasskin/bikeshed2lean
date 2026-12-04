@@ -1,0 +1,88 @@
+import Bikeshed2Lean
+import SynthQueue.Manual
+
+/-!
+AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
+Compiled mechanically by `bikeshed2lean.py` from `disjunctive-pred-and-queues001.bs`.
+-/
+
+namespace SynthQueue
+
+open Bikeshed2Lean
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L30 (`#wide-mode`). -/
+def isWideMode (m : ModeTag) : Bool :=
+  (m == SynthQueue.ModeTag.modeB) || (m == SynthQueue.ModeTag.modeC)
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L33 (`#normalize-mode`). -/
+def normalizeMode (m : ModeTag) : ModeTag :=
+  if (m == SynthQueue.ModeTag.fallback) || (isWideMode m) then
+    SynthQueue.ModeTag.modeA
+  else
+    m
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L105 (`#byte-to-char`). -/
+def byteToChar (b : UInt8) : Char :=
+  (Char.ofNat (b.toNat))
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L112 (`#char-to-byte`). -/
+def charToByte (c : Char) : UInt8 :=
+  (UInt8.ofNat c.toNat)
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L41 (`#require-writer`). -/
+def requireWriter (m : ModeTag) (_h_assert_1 : m ≠ SynthQueue.ModeTag.fallback ∧ isWideMode m = false) : Driver Char UInt8 :=
+  (SynthQueue.Driver.mkWriterFrom m charToByte)
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L119 (`#run-driver`). -/
+def runDriver {α : Type} {β : Type} (drv : Driver α β) (inp : StreamBuf α) (out : StreamBuf β) (pol : FaultPolicy) : Status β × StreamBuf α × StreamBuf β :=
+  (SynthQueue.Driver.exec drv inp out pol)
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L49 (`#decode-with-header`). -/
+def decodeWithHeader (buf : StreamBuf UInt8) (output : StreamBuf Char := []) : StreamBuf Char :=
+  let hdr := (SynthQueue.StreamBuf.peekN 3 buf)
+  if (hdr == [(0xEF : UInt8), (0xBB : UInt8), (0xBF : UInt8)]) then
+    let (_, buf_1) := (SynthQueue.StreamBuf.readN 3 buf)
+    let (_, _, output_2) := (SynthQueue.pump (SynthQueue.Driver.mkReaderFrom SynthQueue.ModeTag.modeA (byteToChar, fun n => n + 1)) buf_1 output .substitute runDriver)
+    output_2
+  else
+    let (_, _, output_3) := (SynthQueue.pump (SynthQueue.Driver.mkReaderFrom SynthQueue.ModeTag.modeA (byteToChar, fun n => n + 1)) buf output .substitute runDriver)
+    output_3
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L59 (`#decode-or-fail`). -/
+def decodeOrFail (buf : StreamBuf UInt8) (output : StreamBuf Char := []) : Option (StreamBuf Char) :=
+  let (status, _, output_1) := (SynthQueue.pump (SynthQueue.Driver.mkReaderFrom SynthQueue.ModeTag.modeA (byteToChar, fun n => n + 1)) buf output .abort runDriver)
+  match status with
+  | .fault _ =>
+    none
+  | _ =>
+    some (output_1)
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L68 (`#encode-stream`). -/
+def encodeStream (buf : StreamBuf Char) (m : ModeTag) (output : StreamBuf UInt8 := []) : StreamBuf UInt8 :=
+  let w := (SynthQueue.Driver.mkWriterFrom m charToByte)
+  let (_, _, output_1) := (SynthQueue.pump w buf output .numeric runDriver)
+  output_1
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L77 (`#fast-encode`). -/
+def fastEncode (buf : StreamBuf Char) (output : StreamBuf UInt8 := []) : StreamBuf UInt8 :=
+  (encodeStream buf SynthQueue.ModeTag.modeA output)
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L81 (`#encode-chunk-or-fail`). -/
+def encodeChunkOrFail (buf : StreamBuf Char) (w : Driver Char UInt8) (output : StreamBuf UInt8) : Option Nat × StreamBuf UInt8 × StreamBuf Char :=
+  let (status, buf_1, output_2) := (SynthQueue.pump w buf output .abort runDriver)
+  let output_3 := SynthQueue.StreamBuf.pushOpt output_2 (none : Option UInt8)
+  match status with
+  | .fault _payload_4 =>
+    ((some (((_payload_4.getD default).toNat))), output_3, buf_1)
+  | _ =>
+    (none, output_3, buf_1)
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L91 (`#encode-text`). -/
+def encodeText (s : String) : List UInt8 :=
+  (fastEncode (s.toList))
+
+/-- Compiled from `disjunctive-pred-and-queues001.bs`:L98 (`#decode-text`). -/
+def decodeText (bs : List UInt8) : String :=
+  (String.ofList (decodeWithHeader bs))
+
+end SynthQueue

@@ -1,0 +1,547 @@
+{
+  "schema_version": 1,
+  "spec": "constants-and-sets001",
+  "base_urls": [
+    "https://example.test/constants-and-sets001/"
+  ],
+  "module": "SynthSets.Generated",
+  "namespace": "SynthSets",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "c-dash": {
+      "spec": "constants-and-sets001",
+      "id": "c-dash",
+      "old_ids": [],
+      "link_texts": [
+        "dash"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.dash",
+      "local_name": "dash",
+      "module": "SynthSets.Generated",
+      "kind": "const",
+      "type": "Char",
+      "params": [],
+      "return_type": "Char",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.dash",
+        "data-lean-type": "Char"
+      }
+    },
+    "c-zero": {
+      "spec": "constants-and-sets001",
+      "id": "c-zero",
+      "old_ids": [],
+      "link_texts": [
+        "zero byte"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.zeroByte",
+      "local_name": "zeroByte",
+      "module": "SynthSets.Generated",
+      "kind": "const",
+      "type": "UInt8",
+      "params": [],
+      "return_type": "UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.zeroByte",
+        "data-lean-type": "UInt8"
+      }
+    },
+    "c-limit": {
+      "spec": "constants-and-sets001",
+      "id": "c-limit",
+      "old_ids": [],
+      "link_texts": [
+        "max limit"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.maxLimit",
+      "local_name": "maxLimit",
+      "module": "SynthSets.Generated",
+      "kind": "const",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.maxLimit",
+        "data-lean-type": "Nat"
+      }
+    },
+    "c-tag": {
+      "spec": "constants-and-sets001",
+      "id": "c-tag",
+      "old_ids": [],
+      "link_texts": [
+        "default tag"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.defaultTag",
+      "local_name": "defaultTag",
+      "module": "SynthSets.Generated",
+      "kind": "const",
+      "type": "String",
+      "params": [],
+      "return_type": "String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.defaultTag",
+        "data-lean-type": "String"
+      }
+    },
+    "digit-rune": {
+      "spec": "constants-and-sets001",
+      "id": "digit-rune",
+      "old_ids": [],
+      "link_texts": [
+        "digit rune"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.isDigitRune",
+      "local_name": "isDigitRune",
+      "module": "SynthSets.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.isDigitRune",
+        "data-lean-type": "Char"
+      },
+      "unit_meta": {
+        "range": [
+          48,
+          57
+        ]
+      }
+    },
+    "small-rune": {
+      "spec": "constants-and-sets001",
+      "id": "small-rune",
+      "old_ids": [],
+      "link_texts": [
+        "small rune"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.isSmallRune",
+      "local_name": "isSmallRune",
+      "module": "SynthSets.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.isSmallRune",
+        "data-lean-type": "Char"
+      }
+    },
+    "nonzero-digit": {
+      "spec": "constants-and-sets001",
+      "id": "nonzero-digit",
+      "old_ids": [],
+      "link_texts": [
+        "nonzero digit rune"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.isNonzeroDigitRune",
+      "local_name": "isNonzeroDigitRune",
+      "module": "SynthSets.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.isNonzeroDigitRune",
+        "data-lean-type": "Char"
+      }
+    },
+    "low-byte": {
+      "spec": "constants-and-sets001",
+      "id": "low-byte",
+      "old_ids": [],
+      "link_texts": [
+        "low byte"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.isLowByte",
+      "local_name": "isLowByte",
+      "module": "SynthSets.Generated",
+      "kind": "set",
+      "type": "UInt8 \u2192 Bool",
+      "params": [
+        {
+          "name": "b",
+          "type": "UInt8"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.isLowByte",
+        "data-lean-type": "UInt8"
+      }
+    },
+    "high-rune": {
+      "spec": "constants-and-sets001",
+      "id": "high-rune",
+      "old_ids": [],
+      "link_texts": [
+        "high rune"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.isHighRune",
+      "local_name": "isHighRune",
+      "module": "SynthSets.Generated",
+      "kind": "set",
+      "type": "{C : Type} \u2192 [CharLike C] \u2192 C \u2192 Bool",
+      "params": [
+        {
+          "name": "C",
+          "type": "Type",
+          "implicit": true,
+          "raw_binder": "{C : Type}"
+        },
+        {
+          "name": "",
+          "type": "CharLike C",
+          "instance": true,
+          "raw_binder": "[CharLike C]"
+        },
+        {
+          "name": "c",
+          "type": "C",
+          "raw_binder": "(c : C)"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.isHighRune",
+        "data-lean-params": "{C : Type} [CharLike C] (c : C)"
+      }
+    },
+    "token-band": {
+      "spec": "constants-and-sets001",
+      "id": "token-band",
+      "old_ids": [],
+      "link_texts": [
+        "token band"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.TokenBand",
+      "local_name": "TokenBand",
+      "module": "SynthSets.Generated",
+      "kind": "set-family",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "base-band",
+          "text": "base band",
+          "ctor": "base",
+          "pred": "SynthSets.isBaseBand"
+        },
+        {
+          "spec_id": "ext-band",
+          "text": "extended band",
+          "ctor": "extended",
+          "pred": "SynthSets.isExtendedBand"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set-family",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.TokenBand"
+      }
+    },
+    "base-band": {
+      "spec": "constants-and-sets001",
+      "id": "base-band",
+      "old_ids": [],
+      "link_texts": [
+        "base band"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.isBaseBand",
+      "local_name": "isBaseBand",
+      "module": "SynthSets.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "TokenBand",
+      "ctor": "base",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "base",
+        "data-lean-kind": "set",
+        "data-lean-member-of": "TokenBand",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.isBaseBand",
+        "data-lean-type": "Char"
+      }
+    },
+    "ext-band": {
+      "spec": "constants-and-sets001",
+      "id": "ext-band",
+      "old_ids": [],
+      "link_texts": [
+        "extended band"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.isExtendedBand",
+      "local_name": "isExtendedBand",
+      "module": "SynthSets.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "TokenBand",
+      "ctor": "extended",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "extended",
+        "data-lean-kind": "set",
+        "data-lean-member-of": "TokenBand",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.isExtendedBand",
+        "data-lean-type": "Char"
+      }
+    },
+    "check-digit": {
+      "spec": "constants-and-sets001",
+      "id": "check-digit",
+      "old_ids": [],
+      "link_texts": [
+        "check digit"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthSets.checkDigit",
+      "local_name": "checkDigit",
+      "module": "SynthSets.Generated",
+      "kind": "alias",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "alias",
+        "data-lean-module": "SynthSets.Generated",
+        "data-lean-name": "SynthSets.checkDigit"
+      }
+    }
+  },
+  "pred_deps": {
+    "SynthSets.isSmallRune": [
+      "SynthSets.isDigitRune"
+    ],
+    "SynthSets.isNonzeroDigitRune": [
+      "SynthSets.isDigitRune"
+    ],
+    "SynthSets.isBaseBand": [
+      "SynthSets.isDigitRune"
+    ],
+    "SynthSets.isExtendedBand": [
+      "SynthSets.isBaseBand"
+    ],
+    "SynthSets.checkDigit": [
+      "SynthSets.isDigitRune"
+    ]
+  }
+}

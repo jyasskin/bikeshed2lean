@@ -1,0 +1,29 @@
+<pre class='metadata'>
+Title: Structs and Fields Test
+Shortname: structs-and-fields001
+Level: none
+Status: LS
+ED: https://example.test/structs-and-fields001/
+Editor: Test Author
+Abstract: Focused golden test for struct definitions, field defaults, ignored fields, and struct construction.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthStructs
+</pre>
+
+<h2 id="structs" lean>Structs</h2>
+
+<p>A <dfn export id="gadget" lean-kind="struct" lean-name="Gadget">gadget</dfn> is a struct. It has the following items:</p>
+<p>A [=gadget=]'s <dfn export id="gadget-label" for="gadget">label</dfn> is a string, initially the empty string.</p>
+<p>A [=gadget=]'s <dfn export id="gadget-count" for="gadget">count</dfn> is a number, initially 0.</p>
+<p>A [=gadget=]'s <dfn export id="gadget-tag" for="gadget">tag</dfn> is null or a string, initially null.</p>
+<p>A [=gadget=]'s <dfn export id="gadget-items" for="gadget" lean-type="List Char">items</dfn> is a list of code points, initially empty.</p>
+<p>A [=gadget=]'s <dfn export id="gadget-scratch" for="gadget" lean-ignore>scratch</dfn> is ignored.</p>
+
+<div algorithm lean-name="makeGadget" lean-params="(lbl : String)" lean-ret="Gadget">
+<p>To <dfn export id="make-gadget">make gadget</dfn> given a string <var>lbl</var>:</p>
+<ol>
+  <li>Let <var>g</var> be a new [=gadget=].</li>
+  <li>Set <var>g</var>'s [=gadget/label=] to <var>lbl</var>.</li>
+  <li>Return <var>g</var>.</li>
+</ol>
+</div>

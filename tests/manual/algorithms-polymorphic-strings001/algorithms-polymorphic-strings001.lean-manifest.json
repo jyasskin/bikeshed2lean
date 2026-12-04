@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "spec": "algorithms-polymorphic-strings001",
+  "base_urls": [
+    "https://example.test/algorithms-polymorphic-strings001/"
+  ],
+  "module": "SynthPoly.Generated",
+  "namespace": "SynthPoly",
+  "imports": [
+    "Bikeshed2Lean",
+    "PolyBase"
+  ],
+  "symbols": {
+    "split-plain": {
+      "spec": "algorithms-polymorphic-strings001",
+      "id": "split-plain",
+      "old_ids": [],
+      "link_texts": [
+        "split plain"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthPoly.splitPlain",
+      "local_name": "splitPlain",
+      "module": "SynthPoly.Generated",
+      "kind": "algorithm",
+      "type": "String \u2192 List String",
+      "params": [
+        {
+          "name": "input",
+          "type": "String",
+          "raw_binder": "(input : String)"
+        }
+      ],
+      "return_type": "List String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthPoly.Generated",
+        "data-lean-name": "SynthPoly.splitPlain",
+        "data-lean-params": "(input : String)",
+        "data-lean-ret": "List String"
+      }
+    },
+    "split-small": {
+      "spec": "algorithms-polymorphic-strings001",
+      "id": "split-small",
+      "old_ids": [],
+      "link_texts": [
+        "split small"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthPoly.splitSmall",
+      "local_name": "splitSmall",
+      "module": "SynthPoly.Generated",
+      "kind": "algorithm",
+      "type": "PolyBase.SmallStr \u2192 List PolyBase.SmallStr",
+      "params": [
+        {
+          "name": "input",
+          "type": "PolyBase.SmallStr",
+          "raw_binder": "(input : PolyBase.SmallStr)"
+        }
+      ],
+      "return_type": "List PolyBase.SmallStr",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthPoly.Generated",
+        "data-lean-name": "SynthPoly.splitSmall",
+        "data-lean-params": "(input : PolyBase.SmallStr)",
+        "data-lean-ret": "List PolyBase.SmallStr"
+      }
+    },
+    "lower-if-small": {
+      "spec": "algorithms-polymorphic-strings001",
+      "id": "lower-if-small",
+      "old_ids": [],
+      "link_texts": [
+        "lower if small"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthPoly.lowerIfSmall",
+      "local_name": "lowerIfSmall",
+      "module": "SynthPoly.Generated",
+      "kind": "algorithm",
+      "type": "String \u2192 Option PolyBase.SmallStr",
+      "params": [
+        {
+          "name": "input",
+          "type": "String",
+          "raw_binder": "(input : String)"
+        }
+      ],
+      "return_type": "Option PolyBase.SmallStr",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthPoly.Generated",
+        "data-lean-name": "SynthPoly.lowerIfSmall",
+        "data-lean-params": "(input : String)",
+        "data-lean-ret": "Option PolyBase.SmallStr"
+      }
+    }
+  }
+}

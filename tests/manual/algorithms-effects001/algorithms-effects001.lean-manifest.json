@@ -1,0 +1,570 @@
+{
+  "schema_version": 1,
+  "spec": "algorithms-effects001",
+  "base_urls": [
+    "https://example.test/algorithms-effects001/"
+  ],
+  "module": "SynthEff.Generated",
+  "namespace": "SynthEff",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "err-bad-input": {
+      "spec": "algorithms-effects001",
+      "id": "err-bad-input",
+      "old_ids": [],
+      "link_texts": [
+        "bad-input"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEff.EffErr.badInput",
+      "local_name": "EffErr.badInput",
+      "module": "SynthEff.Generated",
+      "kind": "enum",
+      "type": "EffErr",
+      "params": [],
+      "return_type": "EffErr",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "EffErr",
+      "ctor": "badInput",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "enum",
+        "data-lean-member-of": "EffErr",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.EffErr.badInput"
+      }
+    },
+    "lean-enum-efferr": {
+      "spec": "algorithms-effects001",
+      "id": "lean-enum-efferr",
+      "old_ids": [],
+      "link_texts": [
+        "EffErr"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEff.EffErr",
+      "local_name": "EffErr",
+      "module": "SynthEff.Generated",
+      "kind": "enum",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": [
+        {
+          "spec_id": "err-bad-input",
+          "text": "bad-input",
+          "ctor": "badInput"
+        }
+      ],
+      "context_params": [],
+      "data_lean_attrs": {}
+    },
+    "err-type": {
+      "spec": "algorithms-effects001",
+      "id": "err-type",
+      "old_ids": [],
+      "link_texts": [
+        "error msg"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "String",
+      "local_name": "String",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "String",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "String"
+      }
+    },
+    "alpha-cp": {
+      "spec": "algorithms-effects001",
+      "id": "alpha-cp",
+      "old_ids": [],
+      "link_texts": [
+        "alpha cp"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEff.isAlphaCp",
+      "local_name": "isAlphaCp",
+      "module": "SynthEff.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.isAlphaCp",
+        "data-lean-type": "Char"
+      },
+      "unit_meta": {
+        "range": [
+          97,
+          122
+        ]
+      }
+    },
+    "counter-box": {
+      "spec": "algorithms-effects001",
+      "id": "counter-box",
+      "old_ids": [],
+      "link_texts": [
+        "counter box"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEff.CounterBox",
+      "local_name": "CounterBox",
+      "module": "SynthEff.Generated",
+      "kind": "struct",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": [
+        {
+          "spec_id": "counter-val",
+          "name": "count",
+          "lean_name": "CounterBox.count",
+          "type": "Nat",
+          "default": "0"
+        }
+      ],
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "struct",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.CounterBox"
+      }
+    },
+    "counter-val": {
+      "spec": "algorithms-effects001",
+      "id": "counter-val",
+      "old_ids": [],
+      "link_texts": [
+        "count"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "counter box"
+      ],
+      "lean_name": "SynthEff.CounterBox.count",
+      "local_name": "CounterBox.count",
+      "module": "SynthEff.Generated",
+      "kind": "struct",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "CounterBox",
+      "ctor": null,
+      "field_name": "count",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "count",
+        "data-lean-member-of": "CounterBox",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.CounterBox.count"
+      }
+    },
+    "drive-consumer": {
+      "spec": "algorithms-effects001",
+      "id": "drive-consumer",
+      "old_ids": [],
+      "link_texts": [
+        "drive consumer"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "Bikeshed2Lean.QueueConsumer.run",
+      "local_name": "run",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "\u03b1",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "\u03b2",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "E",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "c",
+          "type": "Bikeshed2Lean.QueueConsumer \u03b1 \u03b2 E",
+          "raw_binder": "(c : Bikeshed2Lean.QueueConsumer \u03b1 \u03b2 E)"
+        },
+        {
+          "name": "q",
+          "type": "List \u03b1",
+          "raw_binder": "(q : List \u03b1)"
+        }
+      ],
+      "return_type": "List \u03b2 \u00d7 Option E \u00d7 List \u03b1",
+      "effect": "mut-queue",
+      "error_type": null,
+      "manual": "Bikeshed2Lean.QueueConsumer.run",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "mut-queue",
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "Bikeshed2Lean.QueueConsumer.run",
+        "data-lean-params": "{\u03b1 \u03b2 E : Type} (c : Bikeshed2Lean.QueueConsumer \u03b1 \u03b2 E) (q : List \u03b1)",
+        "data-lean-ret": "List \u03b2 \u00d7 Option E \u00d7 List \u03b1"
+      }
+    },
+    "find-first": {
+      "spec": "algorithms-effects001",
+      "id": "find-first",
+      "old_ids": [],
+      "link_texts": [
+        "find first"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEff.findFirst",
+      "local_name": "findFirst",
+      "module": "SynthEff.Generated",
+      "kind": "algorithm",
+      "type": "List Nat \u2192 Option Nat",
+      "params": [
+        {
+          "name": "xs",
+          "type": "List Nat",
+          "raw_binder": "(xs : List Nat)"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "option",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "option",
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.findFirst",
+        "data-lean-params": "(xs : List Nat)",
+        "data-lean-ret": "Nat"
+      }
+    },
+    "check-nonzero": {
+      "spec": "algorithms-effects001",
+      "id": "check-nonzero",
+      "old_ids": [],
+      "link_texts": [
+        "check nonzero"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEff.checkNonZero",
+      "local_name": "checkNonZero",
+      "module": "SynthEff.Generated",
+      "kind": "algorithm",
+      "type": "Nat \u2192 Except String Nat",
+      "params": [
+        {
+          "name": "n",
+          "type": "Nat",
+          "raw_binder": "(n : Nat)"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "except",
+      "error_type": "String",
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "except",
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.checkNonZero",
+        "data-lean-params": "(n : Nat)",
+        "data-lean-ret": "Nat"
+      }
+    },
+    "parse-nonempty": {
+      "spec": "algorithms-effects001",
+      "id": "parse-nonempty",
+      "old_ids": [],
+      "link_texts": [
+        "parse non-empty"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEff.parseNonEmpty",
+      "local_name": "parseNonEmpty",
+      "module": "SynthEff.Generated",
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "input",
+          "type": "String",
+          "raw_binder": "(input : String)"
+        }
+      ],
+      "return_type": "String",
+      "effect": "parse",
+      "error_type": "EffErr",
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "parse",
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.parseNonEmpty",
+        "data-lean-params": "(input : String)",
+        "data-lean-ret": "String"
+      }
+    },
+    "collect-alpha": {
+      "spec": "algorithms-effects001",
+      "id": "collect-alpha",
+      "old_ids": [],
+      "link_texts": [
+        "collect alpha"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEff.collectAlpha",
+      "local_name": "collectAlpha",
+      "module": "SynthEff.Generated",
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "input",
+          "type": "String",
+          "raw_binder": "(input : String)"
+        },
+        {
+          "name": "position",
+          "type": "Nat",
+          "raw_binder": "(position : Nat)"
+        }
+      ],
+      "return_type": "String",
+      "effect": "mut-pos",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "mut-pos",
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.collectAlpha",
+        "data-lean-params": "(input : String) (position : Nat)",
+        "data-lean-ret": "String"
+      },
+      "unit_meta": {
+        "collect_while": true,
+        "seq_is_string": true,
+        "seq_is_string_like": false,
+        "fixed_pred": "isAlphaCp"
+      }
+    },
+    "bump-box": {
+      "spec": "algorithms-effects001",
+      "id": "bump-box",
+      "old_ids": [],
+      "link_texts": [
+        "bump box"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEff.bumpBox",
+      "local_name": "bumpBox",
+      "module": "SynthEff.Generated",
+      "kind": "algorithm",
+      "type": "CounterBox \u2192 Nat \u2192 CounterBox",
+      "params": [
+        {
+          "name": "box",
+          "type": "CounterBox",
+          "raw_binder": "(box : CounterBox)"
+        },
+        {
+          "name": "val",
+          "type": "Nat",
+          "raw_binder": "(val : Nat)"
+        }
+      ],
+      "return_type": "CounterBox",
+      "effect": "mut-self",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "mut-self",
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.bumpBox",
+        "data-lean-params": "(box : CounterBox) (val : Nat)",
+        "data-lean-ret": "CounterBox"
+      }
+    },
+    "drain-queue": {
+      "spec": "algorithms-effects001",
+      "id": "drain-queue",
+      "old_ids": [],
+      "link_texts": [
+        "drain queue"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthEff.drainQueue",
+      "local_name": "drainQueue",
+      "module": "SynthEff.Generated",
+      "kind": "algorithm",
+      "type": "List Char \u2192 Bikeshed2Lean.QueueConsumer Char Char Unit \u2192 List Char",
+      "params": [
+        {
+          "name": "queue",
+          "type": "List Char",
+          "raw_binder": "(queue : List Char)"
+        },
+        {
+          "name": "consumer",
+          "type": "Bikeshed2Lean.QueueConsumer Char Char Unit",
+          "raw_binder": "(consumer : Bikeshed2Lean.QueueConsumer Char Char Unit)"
+        }
+      ],
+      "return_type": "List Char",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.drainQueue",
+        "data-lean-params": "(queue : List Char) (consumer : Bikeshed2Lean.QueueConsumer Char Char Unit)",
+        "data-lean-ret": "List Char"
+      }
+    }
+  }
+}

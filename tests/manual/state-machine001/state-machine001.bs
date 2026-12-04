@@ -1,0 +1,65 @@
+<pre class='metadata'>
+Title: State Machine Test
+Shortname: state-machine001
+Level: none
+Status: LS
+ED: https://example.test/state-machine001/
+Editor: Test Author
+Abstract: Focused golden test for state machine compilation with shared dt arms, state ranks, progress proof, and runStateMachine.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthSM
+</pre>
+
+<h2 id="sm" lean>State Machine</h2>
+
+<table lean-kind="enum" lean-name="ScanErr">
+  <tr><td><dfn export id="err-bad-char">bad-char</dfn></td></tr>
+</table>
+
+<p>A <dfn export id="scan-out" lean-kind="struct" lean-name="ScanOut">scan out</dfn> is a struct.</p>
+<p>A [=scan out=]'s <dfn export for="scan out" id="scan-word">word</dfn> is a string, initially the empty string.</p>
+<p>A [=scan out=]'s <dfn export for="scan out" id="scan-count">count</dfn> is a number, initially 0.</p>
+
+<p>An <dfn export id="alpha-cp" lean-kind="set" lean-type="Char">alpha cp</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
+<p>The <dfn export id="cur-c" lean-kind="const" lean-manual="c">c</dfn> is the current code point.</p>
+
+<div algorithm="run-scanner" lean lean-kind="state-machine" lean-name="runScanner" lean-state-type="ScanState">
+<p>The <dfn export id="scanner-sm">scanner</dfn> takes a string <var>input</var>, an optional [=scan out=] <var>out</var>, and an optional state override <var>state override</var>:</p>
+<ol>
+  <li>If <var>out</var> is not given:
+    <ol>
+      <li>Set <var>out</var> to a new [=scan out=].</li>
+    </ol>
+  </li>
+  <li>Let <var>state</var> be <var>state override</var> if given, or [=head state=] otherwise.</li>
+  <li>Let <var>buffer</var> be the empty string.</li>
+  <li>
+    <p>Keep running the following state machine by switching on <var>state</var>:</p>
+    <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: head state = 2, head alt state = 2, tail state = 1.</p>
+    <dl class="switch">
+      <dt><dfn id="st-head">head state</dfn></dt>
+      <dt><dfn id="st-head-alt">head alt state</dfn></dt>
+      <dd>
+        <ol>
+          <li>If [=c=] is the EOF code point, then set <var>state</var> to [=tail state=] and decrease <var>pointer</var> by 1.</li>
+          <li>Otherwise, if [=c=] is an [=alpha cp=]:
+            <ol>
+              <li>Append [=c=] to <var>buffer</var>.</li>
+              <li>Increment <var>out</var>'s [=scan out/count=] by 1.</li>
+            </ol>
+          </li>
+          <li>Otherwise, [=bad-char=] error.</li>
+        </ol>
+      </dd>
+      <dt><dfn id="st-tail">tail state</dfn></dt>
+      <dd>
+        <ol>
+          <li>Set <var>out</var>'s [=scan out/word=] to <var>buffer</var>.</li>
+          <li>Return.</li>
+        </ol>
+      </dd>
+    </dl>
+  </li>
+  <li>Return <var>out</var>.</li>
+</ol>
+</div>

@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "spec": "upstream-core",
+  "lean_module": "UpstreamCore",
+  "lean_namespace": "UpstreamCore",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "base_urls": [
+    "https://example.test/upstream-core/"
+  ],
+  "symbols": {
+    "up-hex-cp": {
+      "spec": "upstream-core",
+      "id": "up-hex-cp",
+      "lean_name": "UpstreamCore.isHexCp",
+      "kind": "set",
+      "type": "Char → Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-name": "UpstreamCore.isHexCp",
+        "data-lean-type": "Char"
+      }
+    },
+    "up-record": {
+      "spec": "upstream-core",
+      "id": "up-record",
+      "lean_name": "UpstreamCore.UpRecord",
+      "kind": "struct",
+      "type": "Type",
+      "fields": [
+        {
+          "spec_id": "up-record-label",
+          "name": "label",
+          "lean_name": "UpstreamCore.UpRecord.label",
+          "type": "String",
+          "default": "\"\""
+        },
+        {
+          "spec_id": "up-record-limit",
+          "name": "limit",
+          "lean_name": "UpstreamCore.UpRecord.limit",
+          "type": "Nat",
+          "default": "0"
+        }
+      ],
+      "data_lean_attrs": {
+        "data-lean-kind": "struct",
+        "data-lean-name": "UpstreamCore.UpRecord"
+      }
+    },
+    "up-record-label": {
+      "spec": "upstream-core",
+      "id": "up-record-label",
+      "lean_name": "UpstreamCore.UpRecord.label",
+      "kind": "field",
+      "field_name": "label",
+      "member_of": "UpRecord",
+      "type": "String",
+      "data_lean_attrs": {
+        "data-lean-field": "label",
+        "data-lean-kind": "field",
+        "data-lean-member-of": "UpRecord",
+        "data-lean-name": "UpstreamCore.UpRecord.label",
+        "data-lean-type": "String"
+      }
+    },
+    "up-record-limit": {
+      "spec": "upstream-core",
+      "id": "up-record-limit",
+      "lean_name": "UpstreamCore.UpRecord.limit",
+      "kind": "field",
+      "field_name": "limit",
+      "member_of": "UpRecord",
+      "type": "Nat",
+      "data_lean_attrs": {
+        "data-lean-field": "limit",
+        "data-lean-kind": "field",
+        "data-lean-member-of": "UpRecord",
+        "data-lean-name": "UpstreamCore.UpRecord.limit",
+        "data-lean-type": "Nat"
+      }
+    }
+  }
+}

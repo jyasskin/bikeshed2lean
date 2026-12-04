@@ -1,0 +1,59 @@
+<pre class='metadata'>
+Title: Assert and Invariants Test
+Shortname: assert-and-invariants001
+Level: none
+Status: LS
+ED: https://example.test/assert-and-invariants001/
+Editor: Test Author
+Abstract: Focused golden test for normative struct invariants, leading Assert preconditions, and mid-algorithm Assert proofs.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthInv
+</pre>
+
+<h2 id="invariants" lean>Invariants and Assertions</h2>
+
+<p>A <dfn export id="small-byte" lean-kind="set" lean-type="UInt8" lean-name="isSmallByte">small byte</dfn> is a byte in the range 0x00 to 0x7F, inclusive.</p>
+<p>A <dfn export id="small-char" lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)" lean-name="isSmallChar">small char</dfn> is a code point in the range U+0000 to U+007F, inclusive.</p>
+<p>A <dfn export id="small-string" lean-kind="predicate" lean-name="isSmallString" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="SmallStr">small string</dfn> is a string whose code points are all [=small char=]s.</p>
+<p>A <dfn export id="raw-decode" lean-kind="algorithm" lean-name="rawDecode" lean-params="(input : List UInt8)" lean-ret="String">raw decode</dfn> of a byte sequence <var>input</var> is a string whose code points have the same values as the values of <var>input</var>'s bytes, in the same order.</p>
+
+<div algorithm lean-name="decodeSmall" lean-params="(input : List UInt8)" lean-ret="SmallStr">
+<p>To <dfn export id="decode-small">decode small</dfn> a byte sequence <var>input</var>:</p>
+<ol>
+  <li>Assert: All bytes in <var>input</var> are [=small byte=]s.</li>
+  <li>Return the result of [=raw decode=] on <var>input</var>.</li>
+</ol>
+</div>
+
+<p>A <dfn export id="item-payload" lean-kind="sum" lean-name="ItemPayload">item payload</dfn> is either a <dfn export for="item payload" id="raw-payload">raw payload</dfn> (a string) or a list of zero or more strings.</p>
+
+<p>An <dfn export id="item-rec" lean-kind="struct" lean-name="ItemRec">item rec</dfn> has an associated:</p>
+<p>An [=item rec=]'s <dfn export for="item rec" id="item-tag">tag</dfn> is a string, initially the empty string.</p>
+<p>An [=item rec=]'s <dfn export for="item rec" id="item-rec-payload">payload</dfn> is an [=item payload=], initially « ».</p>
+
+<p>An [=item rec=] <dfn export id="item-is-tagged" lean-kind="predicate" lean-name="ItemRec.isTagged">is tagged</dfn> if its [=item rec/tag=] is "<code>list</code>".</p>
+<p>An [=item rec=] has a <dfn export for="item rec" id="item-has-raw" lean-kind="predicate" lean-name="ItemRec.hasRaw">raw payload</dfn> if its [=item rec/payload=] is a [=item payload/raw payload=].</p>
+
+<p class="invariant">A [=is tagged|tagged=] [=item rec=]'s [=item rec/payload=] is always a list, i.e., it is never raw.</p>
+
+<div algorithm lean-name="ItemRec.trimPayload" lean-effect="mut-self" lean-params="(rec : ItemRec)">
+<p>To <dfn export id="item-trim">trim payload</dfn> of an [=item rec=] <var>rec</var>:</p>
+<ol>
+  <li>Assert: <var>rec</var> does not have a [=item rec/raw payload=].</li>
+  <li>Let <var>items</var> be <var>rec</var>'s [=item rec/payload=].</li>
+  <li>Remove <var>items</var>'s last item, if any.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="trimIfTagged" lean-params="(rec : ItemRec) (hinv : ItemRec.Invariant rec)" lean-ret="ItemRec">
+<p>To <dfn export id="trim-if-tagged">trim if tagged</dfn> given an [=item rec=] <var>rec</var>:</p>
+<ol>
+  <li>If <var>rec</var> [=is tagged=]:
+    <ol>
+      <li>Assert: <var>rec</var> does not have a [=item rec/raw payload=].</li>
+      <li>[=trim payload=] of <var>rec</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>rec</var>.</li>
+</ol>
+</div>

@@ -1,0 +1,41 @@
+<pre class='metadata'>
+Title: Injectable and Anonymous Algorithms Test
+Shortname: algorithms-injectable001
+Level: none
+Status: LS
+ED: https://example.test/algorithms-injectable001/
+Editor: Test Author
+Abstract: Focused golden test for lean-injectable parameterization and anonymous algorithm blocks.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthInj
+</pre>
+
+<h2 id="injectables" lean>Injectable and Anonymous Algorithms</h2>
+
+<p>An <dfn export id="alpha-cp" lean-kind="set" lean-type="Char">alpha cp</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
+
+<div algorithm lean-name="filterValid" lean-injectable="#alpha-cp:isAllowed:Char → Bool:filterValidWith" lean-params="(input : String)" lean-ret="String">
+<p>To <dfn export id="filter-valid">filter valid</dfn> given <var>input</var>:</p>
+<ol>
+  <li>Let <var>out</var> be the empty string.</li>
+  <li>For each <var>ch</var> of <var>input</var>:
+    <ol>
+      <li>If <var>ch</var> is an [=alpha cp=], then append <var>ch</var> to <var>out</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>out</var>.</li>
+</ol>
+</div>
+
+<div id="anon-count-alpha" algorithm="count alpha" lean-name="countAlpha" lean-params="(input : String)" lean-ret="Nat">
+<p>To count alpha code points given <var>input</var>:</p>
+<ol>
+  <li>Let <var>count</var> be 0.</li>
+  <li>For each <var>ch</var> of <var>input</var>:
+    <ol>
+      <li>If <var>ch</var> is an [=alpha cp=], then increment <var>count</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>count</var>.</li>
+</ol>
+</div>

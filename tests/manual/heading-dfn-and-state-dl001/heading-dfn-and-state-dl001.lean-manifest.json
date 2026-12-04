@@ -1,0 +1,558 @@
+{
+  "schema_version": 1,
+  "spec": "heading-dfn-and-state-dl001",
+  "base_urls": [
+    "https://example.test/heading-dfn-and-state-dl001/"
+  ],
+  "module": "SynthState.Generated",
+  "namespace": "SynthState",
+  "imports": [
+    "Bikeshed2Lean",
+    "SynthState.Manual"
+  ],
+  "symbols": {
+    "pipe-type": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "pipe-type",
+      "old_ids": [],
+      "link_texts": [
+        "pipe"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.Pipe",
+      "local_name": "Pipe",
+      "module": null,
+      "kind": "type",
+      "type": "List",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthState.Pipe",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "SynthState.Pipe",
+        "data-lean-type": "List"
+      }
+    },
+    "end-of-pipe": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "end-of-pipe",
+      "old_ids": [],
+      "link_texts": [
+        "end-of-pipe"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "none",
+      "local_name": "none",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "none",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-name": "none"
+      }
+    },
+    "rewind": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "rewind",
+      "old_ids": [],
+      "link_texts": [
+        "rewind"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.Pipe.prepend",
+      "local_name": "prepend",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "\u03b1",
+          "type": "Type",
+          "implicit": true,
+          "raw_binder": "{\u03b1 : Type}"
+        },
+        {
+          "name": "p",
+          "type": "Pipe \u03b1",
+          "raw_binder": "(p : Pipe \u03b1)"
+        },
+        {
+          "name": "x",
+          "type": "\u03b1",
+          "raw_binder": "(x : \u03b1)"
+        }
+      ],
+      "return_type": "Pipe \u03b1",
+      "effect": "mut-self",
+      "error_type": null,
+      "manual": "SynthState.Pipe.prepend",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "mut-self",
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthState.Pipe.prepend",
+        "data-lean-params": "{\u03b1 : Type} (p : Pipe \u03b1) (x : \u03b1)",
+        "data-lean-ret": "Pipe \u03b1"
+      }
+    },
+    "step-done": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "step-done",
+      "old_ids": [],
+      "link_texts": [
+        "step-done"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.StepOut.done",
+      "local_name": "done",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthState.StepOut.done",
+      "member_of": "StepOut",
+      "ctor": "done",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "done",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "StepOut",
+        "data-lean-name": "SynthState.StepOut.done"
+      }
+    },
+    "step-err": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "step-err",
+      "old_ids": [],
+      "link_texts": [
+        "step-err"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.StepOut.err",
+      "local_name": "err",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthState.StepOut.err",
+      "member_of": "StepOut",
+      "ctor": "err",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "err",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "StepOut",
+        "data-lean-name": "SynthState.StepOut.err",
+        "data-lean-value-type": "Option Char"
+      },
+      "value_type": "Option Char"
+    },
+    "step-cont": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "step-cont",
+      "old_ids": [],
+      "link_texts": [
+        "step-cont"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.StepOut.cont",
+      "local_name": "cont",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthState.StepOut.cont",
+      "member_of": "StepOut",
+      "ctor": "cont",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "cont",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "StepOut",
+        "data-lean-name": "SynthState.StepOut.cont"
+      }
+    },
+    "codec-a": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "codec-a",
+      "old_ids": [],
+      "link_texts": [
+        "1. Codec A",
+        "Codec A"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.CodecTag.alpha",
+      "local_name": "alpha",
+      "module": null,
+      "kind": "const",
+      "type": "CodecTag",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthState.CodecTag.alpha",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-name": "SynthState.CodecTag.alpha",
+        "data-lean-type": "CodecTag"
+      }
+    },
+    "packet-decoder": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "packet-decoder",
+      "old_ids": [],
+      "link_texts": [
+        "1.1. Packet decoder",
+        "Packet decoder"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.packetDecoder",
+      "local_name": "packetDecoder",
+      "module": "SynthState.Generated",
+      "kind": "algorithm",
+      "type": "PacketState \u2192 Pipe UInt8 \u2192 Option UInt8 \u2192 StepOut Char \u00d7 Pipe UInt8 \u00d7 PacketState",
+      "params": [
+        {
+          "name": "state",
+          "type": "PacketState",
+          "raw_binder": "(state : PacketState)"
+        },
+        {
+          "name": "pipe",
+          "type": "Pipe UInt8",
+          "raw_binder": "(pipe : Pipe UInt8)"
+        },
+        {
+          "name": "byte",
+          "type": "Option UInt8",
+          "optional": true,
+          "raw_binder": "(byte : Option UInt8)"
+        }
+      ],
+      "return_type": "StepOut Char \u00d7 Pipe UInt8 \u00d7 PacketState",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthState.Generated",
+        "data-lean-name": "SynthState.packetDecoder",
+        "data-lean-params": "(state : PacketState) (pipe : Pipe UInt8) (byte : Option UInt8)",
+        "data-lean-ret": "StepOut Char \u00d7 Pipe UInt8 \u00d7 PacketState"
+      }
+    },
+    "lean-struct-packetstate": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "lean-struct-packetstate",
+      "old_ids": [],
+      "link_texts": [
+        "PacketState"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.PacketState",
+      "local_name": "PacketState",
+      "module": "SynthState.Generated",
+      "kind": "struct",
+      "type": "Type",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": [
+        {
+          "spec_id": "packet-accum",
+          "name": "packetAccum",
+          "lean_name": "PacketState.packetAccum",
+          "type": "Nat",
+          "default": "0"
+        },
+        {
+          "spec_id": "packet-bytes-seen",
+          "name": "packetBytesSeen",
+          "lean_name": "PacketState.packetBytesSeen",
+          "type": "Nat",
+          "default": "0"
+        },
+        {
+          "spec_id": "packet-bytes-needed",
+          "name": "packetBytesNeeded",
+          "lean_name": "PacketState.packetBytesNeeded",
+          "type": "Nat",
+          "default": "0"
+        },
+        {
+          "spec_id": "packet-lower",
+          "name": "packetLower",
+          "lean_name": "PacketState.packetLower",
+          "type": "UInt8",
+          "default": "0x80"
+        },
+        {
+          "spec_id": "packet-upper",
+          "name": "packetUpper",
+          "lean_name": "PacketState.packetUpper",
+          "type": "UInt8",
+          "default": "0xBF"
+        }
+      ],
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {}
+    },
+    "packet-accum": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "packet-accum",
+      "old_ids": [],
+      "link_texts": [
+        "packet accum"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.PacketState.packetAccum",
+      "local_name": "PacketState.packetAccum",
+      "module": "SynthState.Generated",
+      "kind": "field",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "PacketState",
+      "ctor": null,
+      "field_name": "packetAccum",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "packetAccum",
+        "data-lean-member-of": "PacketState",
+        "data-lean-module": "SynthState.Generated",
+        "data-lean-name": "SynthState.PacketState.packetAccum"
+      }
+    },
+    "packet-bytes-seen": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "packet-bytes-seen",
+      "old_ids": [],
+      "link_texts": [
+        "packet bytes seen"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.PacketState.packetBytesSeen",
+      "local_name": "PacketState.packetBytesSeen",
+      "module": "SynthState.Generated",
+      "kind": "field",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "PacketState",
+      "ctor": null,
+      "field_name": "packetBytesSeen",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "packetBytesSeen",
+        "data-lean-member-of": "PacketState",
+        "data-lean-module": "SynthState.Generated",
+        "data-lean-name": "SynthState.PacketState.packetBytesSeen"
+      }
+    },
+    "packet-bytes-needed": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "packet-bytes-needed",
+      "old_ids": [],
+      "link_texts": [
+        "packet bytes needed"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.PacketState.packetBytesNeeded",
+      "local_name": "PacketState.packetBytesNeeded",
+      "module": "SynthState.Generated",
+      "kind": "field",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "PacketState",
+      "ctor": null,
+      "field_name": "packetBytesNeeded",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "packetBytesNeeded",
+        "data-lean-member-of": "PacketState",
+        "data-lean-module": "SynthState.Generated",
+        "data-lean-name": "SynthState.PacketState.packetBytesNeeded"
+      }
+    },
+    "packet-lower": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "packet-lower",
+      "old_ids": [],
+      "link_texts": [
+        "packet lower"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.PacketState.packetLower",
+      "local_name": "PacketState.packetLower",
+      "module": "SynthState.Generated",
+      "kind": "field",
+      "type": "UInt8",
+      "params": [],
+      "return_type": "UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "PacketState",
+      "ctor": null,
+      "field_name": "packetLower",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "packetLower",
+        "data-lean-member-of": "PacketState",
+        "data-lean-module": "SynthState.Generated",
+        "data-lean-name": "SynthState.PacketState.packetLower"
+      }
+    },
+    "packet-upper": {
+      "spec": "heading-dfn-and-state-dl001",
+      "id": "packet-upper",
+      "old_ids": [],
+      "link_texts": [
+        "packet upper"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthState.PacketState.packetUpper",
+      "local_name": "PacketState.packetUpper",
+      "module": "SynthState.Generated",
+      "kind": "field",
+      "type": "UInt8",
+      "params": [],
+      "return_type": "UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "PacketState",
+      "ctor": null,
+      "field_name": "packetUpper",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "packetUpper",
+        "data-lean-member-of": "PacketState",
+        "data-lean-module": "SynthState.Generated",
+        "data-lean-name": "SynthState.PacketState.packetUpper"
+      }
+    }
+  }
+}

@@ -1,0 +1,604 @@
+{
+  "schema_version": 1,
+  "spec": "bitwise-and-switch001",
+  "base_urls": [
+    "https://example.test/bitwise-and-switch001/"
+  ],
+  "module": "SynthBits.Generated",
+  "namespace": "SynthBits",
+  "imports": [
+    "Bikeshed2Lean",
+    "SynthBits.Manual"
+  ],
+  "symbols": {
+    "pipe-type": {
+      "spec": "bitwise-and-switch001",
+      "id": "pipe-type",
+      "old_ids": [],
+      "link_texts": [
+        "pipe"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.Pipe",
+      "local_name": "Pipe",
+      "module": null,
+      "kind": "type",
+      "type": "List",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthBits.Pipe",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "SynthBits.Pipe",
+        "data-lean-type": "List"
+      }
+    },
+    "code-point-type": {
+      "spec": "bitwise-and-switch001",
+      "id": "code-point-type",
+      "old_ids": [],
+      "link_texts": [
+        "code point"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "Char",
+      "local_name": "Char",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "Char",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "Char"
+      }
+    },
+    "low-cp": {
+      "spec": "bitwise-and-switch001",
+      "id": "low-cp",
+      "old_ids": [],
+      "link_texts": [
+        "low code point"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.isLowCodePoint",
+      "local_name": "isLowCodePoint",
+      "module": "SynthBits.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthBits.Generated",
+        "data-lean-name": "SynthBits.isLowCodePoint",
+        "data-lean-type": "Char"
+      },
+      "unit_meta": {
+        "range": [
+          0,
+          127
+        ]
+      }
+    },
+    "end-marker": {
+      "spec": "bitwise-and-switch001",
+      "id": "end-marker",
+      "old_ids": [],
+      "link_texts": [
+        "end-marker"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "none",
+      "local_name": "none",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "none",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-name": "none"
+      }
+    },
+    "frame-done": {
+      "spec": "bitwise-and-switch001",
+      "id": "frame-done",
+      "old_ids": [],
+      "link_texts": [
+        "frame-done"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.FrameOut.done",
+      "local_name": "done",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthBits.FrameOut.done",
+      "member_of": "FrameOut",
+      "ctor": "done",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "done",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "FrameOut",
+        "data-lean-name": "SynthBits.FrameOut.done"
+      }
+    },
+    "frame-fault": {
+      "spec": "bitwise-and-switch001",
+      "id": "frame-fault",
+      "old_ids": [],
+      "link_texts": [
+        "frame-fault"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.FrameOut.fault",
+      "local_name": "fault",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthBits.FrameOut.fault",
+      "member_of": "FrameOut",
+      "ctor": "fault",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "fault",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "FrameOut",
+        "data-lean-name": "SynthBits.FrameOut.fault",
+        "data-lean-value-type": "Option Char"
+      },
+      "value_type": "Option Char"
+    },
+    "frame-cont": {
+      "spec": "bitwise-and-switch001",
+      "id": "frame-cont",
+      "old_ids": [],
+      "link_texts": [
+        "frame-cont"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.FrameOut.cont",
+      "local_name": "cont",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthBits.FrameOut.cont",
+      "member_of": "FrameOut",
+      "ctor": "cont",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "cont",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "FrameOut",
+        "data-lean-name": "SynthBits.FrameOut.cont"
+      }
+    },
+    "send": {
+      "spec": "bitwise-and-switch001",
+      "id": "send",
+      "old_ids": [],
+      "link_texts": [
+        "send"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.PipePush.pushVal",
+      "local_name": "pushVal",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "\u03b2",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "\u03b3",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "",
+          "type": "PipePush \u03b2 \u03b3",
+          "instance": true,
+          "raw_binder": "[PipePush \u03b2 \u03b3]"
+        },
+        {
+          "name": "q",
+          "type": "Pipe \u03b2",
+          "raw_binder": "(q : Pipe \u03b2)"
+        },
+        {
+          "name": "x",
+          "type": "\u03b3",
+          "raw_binder": "(x : \u03b3)"
+        }
+      ],
+      "return_type": "Pipe \u03b2",
+      "effect": "mut-self",
+      "error_type": null,
+      "manual": "SynthBits.PipePush.pushVal",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "mut-self",
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthBits.PipePush.pushVal",
+        "data-lean-params": "{\u03b2 \u03b3 : Type} [PipePush \u03b2 \u03b3] (q : Pipe \u03b2) (x : \u03b3)",
+        "data-lean-ret": "Pipe \u03b2"
+      }
+    },
+    "step-fn": {
+      "spec": "bitwise-and-switch001",
+      "id": "step-fn",
+      "old_ids": [],
+      "link_texts": [
+        "step fn"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.FrameRunner.run",
+      "local_name": "run",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "\u03b1",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "\u03b2",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "\u03c3",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "r",
+          "type": "FrameRunner \u03b1 \u03b2 \u03c3",
+          "raw_binder": "(r : FrameRunner \u03b1 \u03b2 \u03c3)"
+        },
+        {
+          "name": "input",
+          "type": "Pipe \u03b1",
+          "raw_binder": "(input : Pipe \u03b1)"
+        },
+        {
+          "name": "item",
+          "type": "Option \u03b1",
+          "optional": true,
+          "raw_binder": "(item : Option \u03b1)"
+        }
+      ],
+      "return_type": "FrameOut \u03b2 \u00d7 Pipe \u03b1 \u00d7 FrameRunner \u03b1 \u03b2 \u03c3",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthBits.FrameRunner.run",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthBits.FrameRunner.run",
+        "data-lean-params": "{\u03b1 \u03b2 \u03c3 : Type} (r : FrameRunner \u03b1 \u03b2 \u03c3) (input : Pipe \u03b1) (item : Option \u03b1)",
+        "data-lean-ret": "FrameOut \u03b2 \u00d7 Pipe \u03b1 \u00d7 FrameRunner \u03b1 \u03b2 \u03c3"
+      }
+    },
+    "chunk-item": {
+      "spec": "bitwise-and-switch001",
+      "id": "chunk-item",
+      "old_ids": [],
+      "link_texts": [
+        "chunk item"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "List",
+      "local_name": "List",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "List",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "List"
+      }
+    },
+    "packet-encoder": {
+      "spec": "bitwise-and-switch001",
+      "id": "packet-encoder",
+      "old_ids": [],
+      "link_texts": [
+        "1. Packet encoder",
+        "Packet encoder"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.packetEncoder",
+      "local_name": "packetEncoder",
+      "module": "SynthBits.Generated",
+      "kind": "algorithm",
+      "type": "Pipe Char \u2192 Option Char \u2192 FrameOut UInt8",
+      "params": [
+        {
+          "name": "unused",
+          "type": "Pipe Char",
+          "raw_binder": "(unused : Pipe Char)"
+        },
+        {
+          "name": "cp",
+          "type": "Option Char",
+          "optional": true,
+          "raw_binder": "(cp : Option Char)"
+        }
+      ],
+      "return_type": "FrameOut UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthBits.Generated",
+        "data-lean-name": "SynthBits.packetEncoder",
+        "data-lean-params": "(unused : Pipe Char) (cp : Option Char)",
+        "data-lean-ret": "FrameOut UInt8"
+      }
+    },
+    "step-one": {
+      "spec": "bitwise-and-switch001",
+      "id": "step-one",
+      "old_ids": [],
+      "link_texts": [
+        "step one"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.stepOne",
+      "local_name": "stepOne",
+      "module": "SynthBits.Generated",
+      "kind": "algorithm",
+      "type": "{\u03b1 : Type} \u2192 {\u03b2 : Type} \u2192 {\u03c3 : Type} \u2192 [PipePush \u03b2 Char] \u2192 [PipePush \u03b2 (List UInt8)] \u2192 Option \u03b1 \u2192 FrameRunner \u03b1 \u03b2 \u03c3 \u2192 Pipe \u03b1 \u2192 Pipe \u03b2 \u2192 FaultMode \u2192 FrameOut \u03b2 \u00d7 Pipe \u03b1 \u00d7 Pipe \u03b2 \u00d7 FrameRunner \u03b1 \u03b2 \u03c3",
+      "params": [
+        {
+          "name": "\u03b1",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "\u03b2",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "\u03c3",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "",
+          "type": "PipePush \u03b2 Char",
+          "instance": true,
+          "raw_binder": "[PipePush \u03b2 Char]"
+        },
+        {
+          "name": "",
+          "type": "PipePush \u03b2 (List UInt8)",
+          "instance": true,
+          "raw_binder": "[PipePush \u03b2 (List UInt8)]"
+        },
+        {
+          "name": "item",
+          "type": "Option \u03b1",
+          "optional": true,
+          "raw_binder": "(item : Option \u03b1)"
+        },
+        {
+          "name": "runner",
+          "type": "FrameRunner \u03b1 \u03b2 \u03c3",
+          "raw_binder": "(runner : FrameRunner \u03b1 \u03b2 \u03c3)"
+        },
+        {
+          "name": "input",
+          "type": "Pipe \u03b1",
+          "raw_binder": "(input : Pipe \u03b1)"
+        },
+        {
+          "name": "output",
+          "type": "Pipe \u03b2",
+          "raw_binder": "(output : Pipe \u03b2)"
+        },
+        {
+          "name": "mode",
+          "type": "FaultMode",
+          "raw_binder": "(mode : FaultMode)"
+        }
+      ],
+      "return_type": "FrameOut \u03b2 \u00d7 Pipe \u03b1 \u00d7 Pipe \u03b2 \u00d7 FrameRunner \u03b1 \u03b2 \u03c3",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthBits.Generated",
+        "data-lean-name": "SynthBits.stepOne",
+        "data-lean-params": "{\u03b1 \u03b2 \u03c3 : Type} [PipePush \u03b2 Char] [PipePush \u03b2 (List UInt8)] (item : Option \u03b1) (runner : FrameRunner \u03b1 \u03b2 \u03c3) (input : Pipe \u03b1) (output : Pipe \u03b2) (mode : FaultMode)",
+        "data-lean-ret": "FrameOut \u03b2 \u00d7 Pipe \u03b1 \u00d7 Pipe \u03b2 \u00d7 FrameRunner \u03b1 \u03b2 \u03c3"
+      }
+    },
+    "pack-nibble": {
+      "spec": "bitwise-and-switch001",
+      "id": "pack-nibble",
+      "old_ids": [],
+      "link_texts": [
+        "pack nibble"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.packNibble",
+      "local_name": "packNibble",
+      "module": "SynthBits.Generated",
+      "kind": "algorithm",
+      "type": "UInt8 \u2192 UInt8 \u2192 Nat",
+      "params": [
+        {
+          "name": "hi",
+          "type": "UInt8",
+          "raw_binder": "(hi : UInt8)"
+        },
+        {
+          "name": "lo",
+          "type": "UInt8",
+          "raw_binder": "(lo : UInt8)"
+        }
+      ],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthBits.Generated",
+        "data-lean-name": "SynthBits.packNibble",
+        "data-lean-params": "(hi : UInt8) (lo : UInt8)",
+        "data-lean-ret": "Nat"
+      }
+    }
+  }
+}

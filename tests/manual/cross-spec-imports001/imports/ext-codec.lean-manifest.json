@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "spec": "ext-codec",
+  "base_urls": [
+    "https://example.test/ext-codec/"
+  ],
+  "symbols": {
+    "ext-clip": {
+      "lean_name": "ExtCodec.clip",
+      "kind": "algorithm",
+      "params": "(s : String) (limit : Nat)",
+      "return_type": "String"
+    }
+  }
+}

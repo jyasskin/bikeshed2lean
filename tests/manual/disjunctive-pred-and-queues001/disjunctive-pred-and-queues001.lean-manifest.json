@@ -1,0 +1,1311 @@
+{
+  "schema_version": 1,
+  "spec": "disjunctive-pred-and-queues001",
+  "base_urls": [
+    "https://example.test/disjunctive-pred-and-queues001/"
+  ],
+  "module": "SynthQueue.Generated",
+  "namespace": "SynthQueue",
+  "imports": [
+    "Bikeshed2Lean",
+    "SynthQueue.Manual"
+  ],
+  "symbols": {
+    "stream-buf": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "stream-buf",
+      "old_ids": [],
+      "link_texts": [
+        "stream buf"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.StreamBuf",
+      "local_name": "StreamBuf",
+      "module": null,
+      "kind": "type",
+      "type": "List",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.StreamBuf",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "SynthQueue.StreamBuf",
+        "data-lean-type": "List"
+      }
+    },
+    "code-point-type": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "code-point-type",
+      "old_ids": [],
+      "link_texts": [
+        "code point"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "Char",
+      "local_name": "Char",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "Char",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "Char"
+      }
+    },
+    "mode-tag": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "mode-tag",
+      "old_ids": [],
+      "link_texts": [
+        "mode tag"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.ModeTag",
+      "local_name": "ModeTag",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.ModeTag",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "SynthQueue.ModeTag"
+      }
+    },
+    "end-marker": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "end-marker",
+      "old_ids": [],
+      "link_texts": [
+        "end-marker"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "none",
+      "local_name": "none",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "none",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-name": "none"
+      }
+    },
+    "status-fault": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "status-fault",
+      "old_ids": [],
+      "link_texts": [
+        "status-fault"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.Status.fault",
+      "local_name": "fault",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.Status.fault",
+      "member_of": "Status",
+      "ctor": "fault",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "fault",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "Status",
+        "data-lean-name": "SynthQueue.Status.fault",
+        "data-lean-value-type": "Option Char"
+      },
+      "value_type": "Option Char"
+    },
+    "peek-buf": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "peek-buf",
+      "old_ids": [],
+      "link_texts": [
+        "peeking"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.StreamBuf.peekN",
+      "local_name": "peekN",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "\u03b1",
+          "type": "Type",
+          "implicit": true,
+          "raw_binder": "{\u03b1 : Type}"
+        },
+        {
+          "name": "n",
+          "type": "Nat",
+          "raw_binder": "(n : Nat)"
+        },
+        {
+          "name": "q",
+          "type": "StreamBuf \u03b1",
+          "raw_binder": "(q : StreamBuf \u03b1)"
+        }
+      ],
+      "return_type": "List \u03b1",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.StreamBuf.peekN",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthQueue.StreamBuf.peekN",
+        "data-lean-params": "{\u03b1 : Type} (n : Nat) (q : StreamBuf \u03b1)",
+        "data-lean-ret": "List \u03b1"
+      }
+    },
+    "consume-buf": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "consume-buf",
+      "old_ids": [],
+      "link_texts": [
+        "consume"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.StreamBuf.readN",
+      "local_name": "readN",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "\u03b1",
+          "type": "Type",
+          "implicit": true,
+          "raw_binder": "{\u03b1 : Type}"
+        },
+        {
+          "name": "n",
+          "type": "Nat",
+          "raw_binder": "(n : Nat)"
+        },
+        {
+          "name": "q",
+          "type": "StreamBuf \u03b1",
+          "raw_binder": "(q : StreamBuf \u03b1)"
+        }
+      ],
+      "return_type": "List \u03b1 \u00d7 StreamBuf \u03b1",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.StreamBuf.readN",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthQueue.StreamBuf.readN",
+        "data-lean-params": "{\u03b1 : Type} (n : Nat) (q : StreamBuf \u03b1)",
+        "data-lean-ret": "List \u03b1 \u00d7 StreamBuf \u03b1"
+      }
+    },
+    "send-opt": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "send-opt",
+      "old_ids": [],
+      "link_texts": [
+        "send"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.StreamBuf.pushOpt",
+      "local_name": "pushOpt",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "\u03b1",
+          "type": "Type",
+          "implicit": true,
+          "raw_binder": "{\u03b1 : Type}"
+        },
+        {
+          "name": "q",
+          "type": "StreamBuf \u03b1",
+          "raw_binder": "(q : StreamBuf \u03b1)"
+        },
+        {
+          "name": "x",
+          "type": "Option \u03b1",
+          "optional": true,
+          "raw_binder": "(x : Option \u03b1)"
+        }
+      ],
+      "return_type": "StreamBuf \u03b1",
+      "effect": "mut-self",
+      "error_type": null,
+      "manual": "SynthQueue.StreamBuf.pushOpt",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "mut-self",
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthQueue.StreamBuf.pushOpt",
+        "data-lean-params": "{\u03b1 : Type} (q : StreamBuf \u03b1) (x : Option \u03b1)",
+        "data-lean-ret": "StreamBuf \u03b1"
+      }
+    },
+    "reader-drv": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "reader-drv",
+      "old_ids": [],
+      "link_texts": [
+        "reader"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.Driver.mkReaderFrom",
+      "local_name": "mkReaderFrom",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "m",
+          "type": "ModeTag",
+          "raw_binder": "(m : ModeTag)"
+        },
+        {
+          "name": "cfg",
+          "type": "(UInt8 \u2192 Char) \u00d7 (Nat \u2192 Nat)",
+          "default": "(byteToChar, fun n => n + 1)",
+          "optional": true,
+          "raw_binder": "(cfg : (UInt8 \u2192 Char) \u00d7 (Nat \u2192 Nat) := (byteToChar, fun n => n + 1))"
+        }
+      ],
+      "return_type": "Driver UInt8 Char",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.Driver.mkReaderFrom",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthQueue.Driver.mkReaderFrom",
+        "data-lean-params": "(m : ModeTag) (cfg : (UInt8 \u2192 Char) \u00d7 (Nat \u2192 Nat) := (byteToChar, fun n => n + 1))",
+        "data-lean-ret": "Driver UInt8 Char"
+      }
+    },
+    "writer-drv": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "writer-drv",
+      "old_ids": [],
+      "link_texts": [
+        "writer"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.Driver.mkWriterFrom",
+      "local_name": "mkWriterFrom",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "m",
+          "type": "ModeTag",
+          "raw_binder": "(m : ModeTag)"
+        },
+        {
+          "name": "stepFn",
+          "type": "Char \u2192 UInt8",
+          "default": "charToByte",
+          "optional": true,
+          "raw_binder": "(stepFn : Char \u2192 UInt8 := charToByte)"
+        }
+      ],
+      "return_type": "Driver Char UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.Driver.mkWriterFrom",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthQueue.Driver.mkWriterFrom",
+        "data-lean-params": "(m : ModeTag) (stepFn : Char \u2192 UInt8 := charToByte)",
+        "data-lean-ret": "Driver Char UInt8"
+      }
+    },
+    "exec-drv": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "exec-drv",
+      "old_ids": [],
+      "link_texts": [
+        "execute driver"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.Driver.exec",
+      "local_name": "exec",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "\u03b1",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "\u03b2",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "drv",
+          "type": "Driver \u03b1 \u03b2",
+          "raw_binder": "(drv : Driver \u03b1 \u03b2)"
+        },
+        {
+          "name": "inp",
+          "type": "StreamBuf \u03b1",
+          "raw_binder": "(inp : StreamBuf \u03b1)"
+        },
+        {
+          "name": "out",
+          "type": "StreamBuf \u03b2",
+          "raw_binder": "(out : StreamBuf \u03b2)"
+        },
+        {
+          "name": "pol",
+          "type": "FaultPolicy",
+          "raw_binder": "(pol : FaultPolicy)"
+        }
+      ],
+      "return_type": "Status \u03b2 \u00d7 StreamBuf \u03b1 \u00d7 StreamBuf \u03b2",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.Driver.exec",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthQueue.Driver.exec",
+        "data-lean-params": "{\u03b1 \u03b2 : Type} (drv : Driver \u03b1 \u03b2) (inp : StreamBuf \u03b1) (out : StreamBuf \u03b2) (pol : FaultPolicy)",
+        "data-lean-ret": "Status \u03b2 \u00d7 StreamBuf \u03b1 \u00d7 StreamBuf \u03b2"
+      }
+    },
+    "pump-buf": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "pump-buf",
+      "old_ids": [],
+      "link_texts": [
+        "pump",
+        "pumping"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.pump",
+      "local_name": "pump",
+      "module": null,
+      "kind": "algorithm",
+      "type": "",
+      "params": [
+        {
+          "name": "\u03b1",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "\u03b2",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "drv",
+          "type": "Driver \u03b1 \u03b2",
+          "raw_binder": "(drv : Driver \u03b1 \u03b2)"
+        },
+        {
+          "name": "inp",
+          "type": "StreamBuf \u03b1",
+          "raw_binder": "(inp : StreamBuf \u03b1)"
+        },
+        {
+          "name": "out",
+          "type": "StreamBuf \u03b2",
+          "raw_binder": "(out : StreamBuf \u03b2)"
+        },
+        {
+          "name": "pol",
+          "type": "FaultPolicy",
+          "raw_binder": "(pol : FaultPolicy)"
+        },
+        {
+          "name": "stepAll",
+          "type": "Driver \u03b1 \u03b2 \u2192 StreamBuf \u03b1 \u2192 StreamBuf \u03b2 \u2192 FaultPolicy \u2192 Status \u03b2 \u00d7 StreamBuf \u03b1 \u00d7 StreamBuf \u03b2",
+          "default": "runDriver",
+          "optional": true,
+          "raw_binder": "(stepAll : Driver \u03b1 \u03b2 \u2192 StreamBuf \u03b1 \u2192 StreamBuf \u03b2 \u2192 FaultPolicy \u2192 Status \u03b2 \u00d7 StreamBuf \u03b1 \u00d7 StreamBuf \u03b2 := runDriver)"
+        }
+      ],
+      "return_type": "Status \u03b2 \u00d7 StreamBuf \u03b1 \u00d7 StreamBuf \u03b2",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.pump",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-name": "SynthQueue.pump",
+        "data-lean-params": "{\u03b1 \u03b2 : Type} (drv : Driver \u03b1 \u03b2) (inp : StreamBuf \u03b1) (out : StreamBuf \u03b2) (pol : FaultPolicy) (stepAll : Driver \u03b1 \u03b2 \u2192 StreamBuf \u03b1 \u2192 StreamBuf \u03b2 \u2192 FaultPolicy \u2192 Status \u03b2 \u00d7 StreamBuf \u03b1 \u00d7 StreamBuf \u03b2 := runDriver)",
+        "data-lean-ret": "Status \u03b2 \u00d7 StreamBuf \u03b1 \u00d7 StreamBuf \u03b2"
+      }
+    },
+    "mode-a": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "mode-a",
+      "old_ids": [],
+      "link_texts": [
+        "1. Mode-A",
+        "Mode-A"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.ModeTag.modeA",
+      "local_name": "modeA",
+      "module": null,
+      "kind": "const",
+      "type": "ModeTag",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.ModeTag.modeA",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-name": "SynthQueue.ModeTag.modeA",
+        "data-lean-type": "ModeTag"
+      }
+    },
+    "mode-b": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "mode-b",
+      "old_ids": [],
+      "link_texts": [
+        "2. Mode-B",
+        "Mode-B"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.ModeTag.modeB",
+      "local_name": "modeB",
+      "module": null,
+      "kind": "const",
+      "type": "ModeTag",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.ModeTag.modeB",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-name": "SynthQueue.ModeTag.modeB",
+        "data-lean-type": "ModeTag"
+      }
+    },
+    "mode-c": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "mode-c",
+      "old_ids": [],
+      "link_texts": [
+        "3. Mode-C",
+        "Mode-C"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.ModeTag.modeC",
+      "local_name": "modeC",
+      "module": null,
+      "kind": "const",
+      "type": "ModeTag",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.ModeTag.modeC",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-name": "SynthQueue.ModeTag.modeC",
+        "data-lean-type": "ModeTag"
+      }
+    },
+    "mode-fallback": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "mode-fallback",
+      "old_ids": [],
+      "link_texts": [
+        "4. Fallback",
+        "Fallback"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.ModeTag.fallback",
+      "local_name": "fallback",
+      "module": null,
+      "kind": "const",
+      "type": "ModeTag",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.ModeTag.fallback",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "const",
+        "data-lean-name": "SynthQueue.ModeTag.fallback",
+        "data-lean-type": "ModeTag"
+      }
+    },
+    "wide-mode": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "wide-mode",
+      "old_ids": [],
+      "link_texts": [
+        "wide mode"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.isWideMode",
+      "local_name": "isWideMode",
+      "module": "SynthQueue.Generated",
+      "kind": "predicate",
+      "type": "ModeTag \u2192 Bool",
+      "params": [
+        {
+          "name": "m",
+          "type": "ModeTag",
+          "raw_binder": "(m : ModeTag)"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "predicate",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.isWideMode",
+        "data-lean-params": "(m : ModeTag)"
+      }
+    },
+    "normalize-mode": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "normalize-mode",
+      "old_ids": [],
+      "link_texts": [
+        "normalize mode"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.normalizeMode",
+      "local_name": "normalizeMode",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "ModeTag \u2192 ModeTag",
+      "params": [
+        {
+          "name": "m",
+          "type": "ModeTag",
+          "raw_binder": "(m : ModeTag)"
+        }
+      ],
+      "return_type": "ModeTag",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.normalizeMode",
+        "data-lean-params": "(m : ModeTag)",
+        "data-lean-ret": "ModeTag"
+      }
+    },
+    "require-writer": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "require-writer",
+      "old_ids": [],
+      "link_texts": [
+        "require a writer",
+        "requiring a writer"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.requireWriter",
+      "local_name": "requireWriter",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "(m : ModeTag) \u2192 (m \u2260 SynthQueue.ModeTag.fallback \u2227 isWideMode m = false) \u2192 Driver Char UInt8",
+      "params": [
+        {
+          "name": "m",
+          "type": "ModeTag",
+          "raw_binder": "(m : ModeTag)"
+        },
+        {
+          "name": "h_assert_1",
+          "type": "m \u2260 SynthQueue.ModeTag.fallback \u2227 isWideMode m = false"
+        }
+      ],
+      "return_type": "Driver Char UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.requireWriter",
+        "data-lean-params": "(m : ModeTag)",
+        "data-lean-ret": "Driver Char UInt8"
+      }
+    },
+    "decode-with-header": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "decode-with-header",
+      "old_ids": [],
+      "link_texts": [
+        "decode with header"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.decodeWithHeader",
+      "local_name": "decodeWithHeader",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "StreamBuf UInt8 \u2192 StreamBuf Char \u2192 StreamBuf Char",
+      "params": [
+        {
+          "name": "buf",
+          "type": "StreamBuf UInt8",
+          "raw_binder": "(buf : StreamBuf UInt8)"
+        },
+        {
+          "name": "output",
+          "type": "StreamBuf Char",
+          "default": "[]",
+          "optional": true,
+          "raw_binder": "(output : StreamBuf Char := [])"
+        }
+      ],
+      "return_type": "StreamBuf Char",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.decodeWithHeader",
+        "data-lean-params": "(buf : StreamBuf UInt8) (output : StreamBuf Char := [])",
+        "data-lean-ret": "StreamBuf Char"
+      }
+    },
+    "decode-or-fail": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "decode-or-fail",
+      "old_ids": [],
+      "link_texts": [
+        "decode or fail"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.decodeOrFail",
+      "local_name": "decodeOrFail",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "StreamBuf UInt8 \u2192 StreamBuf Char \u2192 Option (StreamBuf Char)",
+      "params": [
+        {
+          "name": "buf",
+          "type": "StreamBuf UInt8",
+          "raw_binder": "(buf : StreamBuf UInt8)"
+        },
+        {
+          "name": "output",
+          "type": "StreamBuf Char",
+          "default": "[]",
+          "optional": true,
+          "raw_binder": "(output : StreamBuf Char := [])"
+        }
+      ],
+      "return_type": "StreamBuf Char",
+      "effect": "option",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "option",
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.decodeOrFail",
+        "data-lean-params": "(buf : StreamBuf UInt8) (output : StreamBuf Char := [])",
+        "data-lean-ret": "StreamBuf Char"
+      }
+    },
+    "encode-stream": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "encode-stream",
+      "old_ids": [],
+      "link_texts": [
+        "encode stream",
+        "encoding stream"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.encodeStream",
+      "local_name": "encodeStream",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "StreamBuf Char \u2192 ModeTag \u2192 StreamBuf UInt8 \u2192 StreamBuf UInt8",
+      "params": [
+        {
+          "name": "buf",
+          "type": "StreamBuf Char",
+          "raw_binder": "(buf : StreamBuf Char)"
+        },
+        {
+          "name": "m",
+          "type": "ModeTag",
+          "raw_binder": "(m : ModeTag)"
+        },
+        {
+          "name": "output",
+          "type": "StreamBuf UInt8",
+          "default": "[]",
+          "optional": true,
+          "raw_binder": "(output : StreamBuf UInt8 := [])"
+        }
+      ],
+      "return_type": "StreamBuf UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.encodeStream",
+        "data-lean-params": "(buf : StreamBuf Char) (m : ModeTag) (output : StreamBuf UInt8 := [])",
+        "data-lean-ret": "StreamBuf UInt8"
+      }
+    },
+    "fast-encode": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "fast-encode",
+      "old_ids": [],
+      "link_texts": [
+        "fast encode"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.fastEncode",
+      "local_name": "fastEncode",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "StreamBuf Char \u2192 StreamBuf UInt8 \u2192 StreamBuf UInt8",
+      "params": [
+        {
+          "name": "buf",
+          "type": "StreamBuf Char",
+          "raw_binder": "(buf : StreamBuf Char)"
+        },
+        {
+          "name": "output",
+          "type": "StreamBuf UInt8",
+          "default": "[]",
+          "optional": true,
+          "raw_binder": "(output : StreamBuf UInt8 := [])"
+        }
+      ],
+      "return_type": "StreamBuf UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.fastEncode",
+        "data-lean-params": "(buf : StreamBuf Char) (output : StreamBuf UInt8 := [])",
+        "data-lean-ret": "StreamBuf UInt8"
+      }
+    },
+    "encode-chunk-or-fail": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "encode-chunk-or-fail",
+      "old_ids": [],
+      "link_texts": [
+        "encode chunk or fail"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.encodeChunkOrFail",
+      "local_name": "encodeChunkOrFail",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "StreamBuf Char \u2192 Driver Char UInt8 \u2192 StreamBuf UInt8 \u2192 Option Nat \u00d7 StreamBuf UInt8 \u00d7 StreamBuf Char",
+      "params": [
+        {
+          "name": "buf",
+          "type": "StreamBuf Char",
+          "raw_binder": "(buf : StreamBuf Char)"
+        },
+        {
+          "name": "w",
+          "type": "Driver Char UInt8",
+          "raw_binder": "(w : Driver Char UInt8)"
+        },
+        {
+          "name": "output",
+          "type": "StreamBuf UInt8",
+          "raw_binder": "(output : StreamBuf UInt8)"
+        }
+      ],
+      "return_type": "Option Nat \u00d7 StreamBuf UInt8 \u00d7 StreamBuf Char",
+      "effect": "mut-queue",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-effect": "mut-queue",
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.encodeChunkOrFail",
+        "data-lean-params": "(buf : StreamBuf Char) (w : Driver Char UInt8) (output : StreamBuf UInt8)",
+        "data-lean-ret": "Option Nat \u00d7 StreamBuf UInt8 \u00d7 StreamBuf Char"
+      }
+    },
+    "encode-text": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "encode-text",
+      "old_ids": [],
+      "link_texts": [
+        "encode text"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.encodeText",
+      "local_name": "encodeText",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "String \u2192 List UInt8",
+      "params": [
+        {
+          "name": "s",
+          "type": "String",
+          "raw_binder": "(s : String)"
+        }
+      ],
+      "return_type": "List UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.encodeText",
+        "data-lean-params": "(s : String)",
+        "data-lean-ret": "List UInt8"
+      }
+    },
+    "decode-text": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "decode-text",
+      "old_ids": [],
+      "link_texts": [
+        "decode text"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.decodeText",
+      "local_name": "decodeText",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "List UInt8 \u2192 String",
+      "params": [
+        {
+          "name": "bs",
+          "type": "List UInt8",
+          "raw_binder": "(bs : List UInt8)"
+        }
+      ],
+      "return_type": "String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.decodeText",
+        "data-lean-params": "(bs : List UInt8)",
+        "data-lean-ret": "String"
+      }
+    },
+    "byte-to-char": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "byte-to-char",
+      "old_ids": [],
+      "link_texts": [
+        "convert byte to char"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.byteToChar",
+      "local_name": "byteToChar",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "UInt8 \u2192 Char",
+      "params": [
+        {
+          "name": "b",
+          "type": "UInt8",
+          "raw_binder": "(b : UInt8)"
+        }
+      ],
+      "return_type": "Char",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.byteToChar",
+        "data-lean-params": "(b : UInt8)",
+        "data-lean-ret": "Char"
+      }
+    },
+    "char-to-byte": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "char-to-byte",
+      "old_ids": [],
+      "link_texts": [
+        "convert char to byte"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.charToByte",
+      "local_name": "charToByte",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "Char \u2192 UInt8",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char",
+          "raw_binder": "(c : Char)"
+        }
+      ],
+      "return_type": "UInt8",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.charToByte",
+        "data-lean-params": "(c : Char)",
+        "data-lean-ret": "UInt8"
+      }
+    },
+    "run-driver": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "run-driver",
+      "old_ids": [],
+      "link_texts": [
+        "run driver"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.runDriver",
+      "local_name": "runDriver",
+      "module": "SynthQueue.Generated",
+      "kind": "algorithm",
+      "type": "{\u03b1 : Type} \u2192 {\u03b2 : Type} \u2192 Driver \u03b1 \u03b2 \u2192 StreamBuf \u03b1 \u2192 StreamBuf \u03b2 \u2192 FaultPolicy \u2192 Status \u03b2 \u00d7 StreamBuf \u03b1 \u00d7 StreamBuf \u03b2",
+      "params": [
+        {
+          "name": "\u03b1",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "\u03b2",
+          "type": "Type",
+          "implicit": true
+        },
+        {
+          "name": "drv",
+          "type": "Driver \u03b1 \u03b2",
+          "raw_binder": "(drv : Driver \u03b1 \u03b2)"
+        },
+        {
+          "name": "inp",
+          "type": "StreamBuf \u03b1",
+          "raw_binder": "(inp : StreamBuf \u03b1)"
+        },
+        {
+          "name": "out",
+          "type": "StreamBuf \u03b2",
+          "raw_binder": "(out : StreamBuf \u03b2)"
+        },
+        {
+          "name": "pol",
+          "type": "FaultPolicy",
+          "raw_binder": "(pol : FaultPolicy)"
+        }
+      ],
+      "return_type": "Status \u03b2 \u00d7 StreamBuf \u03b1 \u00d7 StreamBuf \u03b2",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthQueue.Generated",
+        "data-lean-name": "SynthQueue.runDriver",
+        "data-lean-params": "{\u03b1 \u03b2 : Type} (drv : Driver \u03b1 \u03b2) (inp : StreamBuf \u03b1) (out : StreamBuf \u03b2) (pol : FaultPolicy)",
+        "data-lean-ret": "Status \u03b2 \u00d7 StreamBuf \u03b1 \u00d7 StreamBuf \u03b2"
+      }
+    }
+  }
+}

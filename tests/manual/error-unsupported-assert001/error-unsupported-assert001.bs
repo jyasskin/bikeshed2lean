@@ -1,0 +1,22 @@
+<pre class='metadata'>
+Title: Unsupported Assert Error Test
+Shortname: error-unsupported-assert001
+Level: none
+Status: LS
+ED: https://example.test/error-unsupported-assert001/
+Editor: Test Author
+Abstract: Negative golden test verifying fail-closed CompileError with line number on an unrecognized Assert statement.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthErrAssert
+</pre>
+
+<section lean>
+<h2>Unsupported Assert</h2>
+<div algorithm lean-name="badAssert" lean-params="(x : Nat)" lean-ret="Nat">
+<p>To <dfn export id="bad-assert">bad assert</dfn> given <var>x</var>:</p>
+<ol>
+  <li>Assert: the moon is made of green cheese.</li>
+  <li>Return <var>x</var>.</li>
+</ol>
+</div>
+</section>

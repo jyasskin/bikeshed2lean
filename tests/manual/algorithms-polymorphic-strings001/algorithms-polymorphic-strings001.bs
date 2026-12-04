@@ -1,0 +1,44 @@
+<pre class='metadata'>
+Title: Polymorphic Strings Dispatch Test
+Shortname: algorithms-polymorphic-strings001
+Level: none
+Status: LS
+ED: https://example.test/algorithms-polymorphic-strings001/
+Editor: Test Author
+Abstract: Focused golden test for polymorphic StringLike/CharLike dispatch across plain String and refined SmallStr arguments.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthPoly
+Lean-Import: PolyBase
+</pre>
+
+<pre class="anchors">
+urlPrefix: https://example.test/poly-base/; spec: poly-base; type: dfn;
+    text: small char; url: #small-char
+    text: small string; url: #small-str
+    text: split on; url: #split-on
+    text: lowercase; url: #to-lower
+</pre>
+
+<h2 id="poly-calls" lean>Polymorphic String Calls</h2>
+
+<div algorithm lean-name="splitPlain" lean-params="(input : String)" lean-ret="List String">
+<p>To <dfn export id="split-plain">split plain</dfn> given <var>input</var>:</p>
+<ol>
+  <li>Return the result of [=split on=] <var>input</var> on U+002E (.).</li>
+</ol>
+</div>
+
+<div algorithm lean-name="splitSmall" lean-params="(input : PolyBase.SmallStr)" lean-ret="List PolyBase.SmallStr">
+<p>To <dfn export id="split-small">split small</dfn> given <var>input</var>:</p>
+<ol>
+  <li>Return the result of [=split on=] <var>input</var> on U+002E (.).</li>
+</ol>
+</div>
+
+<div algorithm lean-name="lowerIfSmall" lean-params="(input : String)" lean-ret="Option PolyBase.SmallStr">
+<p>To <dfn export id="lower-if-small">lower if small</dfn> given <var>input</var>:</p>
+<ol>
+  <li>If <var>input</var> is a [=small string=], then return <var>input</var>, [=lowercase|lowercased=].</li>
+  <li>Return null.</li>
+</ol>
+</div>

@@ -1,0 +1,66 @@
+<pre class='metadata'>
+Title: HTML Reflection and Opt-In Test
+Shortname: html-reflection001
+Level: none
+Status: LS
+ED: https://example.test/html-reflection001/
+Editor: Test Author
+Abstract: Focused golden test for optional bare lean opt-in and public-only HTML data-lean-* reflection.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthHtml
+</pre>
+
+<h2 id="opted-heading" lean-kind="set" lean-type="Char">Heading Opt-In</h2>
+<p>An <dfn export id="alpha-rune">alpha rune</dfn> is U+0061 (a).</p>
+
+<h2 id="opted-out">Opted-Out Section</h2>
+<p>Unrecognized prose with <var lean-type="Nat">x</var> and <dfn><var lean-type="Nat">y</var></dfn> is ignored.</p>
+<p lean-ignore>Explicitly ignored prose stays ignored.</p>
+<p>A <dfn export id="direct-rune" lean-kind="set" lean-type="Char">direct rune</dfn> is U+0062 (b).</p>
+<p lean-kind="const" lean-type="Nat" lean-name="paraNum">The <dfn export id="para-num">para number</dfn> is 9.</p>
+
+<section lean-kind="const" lean-type="Nat">
+  <p>The <dfn export id="sec-num">section number</dfn> is 12.</p>
+</section>
+
+<div algorithm="named check" lean-name="checkAlpha" lean-params="(c : Char)" lean-ret="Bool">
+  <p>To <dfn export id="op-check-alpha">check alpha</dfn> given <var>c</var>:</p>
+  <ol>
+    <li>If <var>c</var> is an [=alpha rune=], then return true.</li>
+    <li>Return false.</li>
+  </ol>
+</div>
+
+<div id="anon-check" algorithm="anon check" lean-name="checkDirect" lean-params="(c : Char)" lean-ret="Bool">
+  <p>To check direct given <var>c</var>:</p>
+  <ol>
+    <li>If <var>c</var> is a [=direct rune=], then return true.</li>
+    <li>Return false.</li>
+  </ol>
+</div>
+
+<div algorithm lean-name="countdown" lean-params="(n : Nat)" lean-ret="Nat">
+  <p>To <dfn export id="op-countdown">countdown</dfn> given <var>n</var>:</p>
+  <ol>
+    <li>While <var>n</var> is greater than 0:
+      <p class="note">Termination: each iteration strictly decreases <var>n</var>.</p>
+      <ol>
+        <li>Decrement <var>n</var> by 1.</li>
+      </ol>
+    </li>
+    <li>Return <var>n</var>.</li>
+  </ol>
+</div>
+
+<table lean-kind="enum" lean-name="TblKind">
+  <tr><td><dfn export id="tk-one">one</dfn></td></tr>
+</table>
+
+<dl lean-kind="enum" lean-name="DlKind">
+  <dt><dfn export id="dk-two">two</dfn></dt>
+  <dd>Two.</dd>
+</dl>
+
+<ul lean-kind="enum" lean-name="UlKind">
+  <li><dfn export id="uk-three">three</dfn></li>
+</ul>

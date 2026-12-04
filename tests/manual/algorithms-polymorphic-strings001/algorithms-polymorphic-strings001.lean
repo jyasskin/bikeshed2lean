@@ -1,0 +1,28 @@
+import Bikeshed2Lean
+import PolyBase
+
+/-!
+AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
+Compiled mechanically by `bikeshed2lean.py` from `algorithms-polymorphic-strings001.bs`.
+-/
+
+namespace SynthPoly
+
+open Bikeshed2Lean
+
+/-- Compiled from `algorithms-polymorphic-strings001.bs`:L25 (`#split-plain`). -/
+def splitPlain (input : String) : List String :=
+  (PolyBase.splitOn input '.')
+
+/-- Compiled from `algorithms-polymorphic-strings001.bs`:L32 (`#split-small`). -/
+def splitSmall (input : PolyBase.SmallStr) : List PolyBase.SmallStr :=
+  (PolyBase.splitOn input (CharLike.ofChar '.'))
+
+/-- Compiled from `algorithms-polymorphic-strings001.bs`:L39 (`#lower-if-small`). -/
+def lowerIfSmall (input : String) : Option PolyBase.SmallStr :=
+  if _h_if_1 : (PolyBase.isSmallStr input) then
+    (some ((PolyBase.toLower (⟨input, _h_if_1⟩ : PolyBase.SmallStr))))
+  else
+    none
+
+end SynthPoly

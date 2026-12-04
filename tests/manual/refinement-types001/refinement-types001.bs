@@ -1,0 +1,36 @@
+<pre class='metadata'>
+Title: Refinement Types Test
+Shortname: refinement-types001
+Level: none
+Status: LS
+ED: https://example.test/refinement-types001/
+Editor: Test Author
+Abstract: Focused golden test for lean-refined-type, Kahn toposort, value-type, and call-site widening.
+Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
+Lean-Namespace: SynthRef
+</pre>
+
+<h2 id="prims" lean>Primitives and Codecs</h2>
+<p>A <dfn export id="r-byte" lean-kind="type" lean-manual="UInt8">byte</dfn> is an 8-bit integer.</p>
+<p>A <dfn export id="r-bytes" lean-kind="type" lean-manual="List UInt8">byte sequence</dfn> is a list of bytes.</p>
+<p>A <dfn export id="r-point" lean-kind="type" lean-manual="Char">code point</dfn> is a char.</p>
+<p>A <dfn export id="r-str" lean-kind="type" lean-manual="String">string</dfn> is a string.</p>
+
+<div algorithm>
+<p>To <dfn export id="r-decode-wide" lt="decode wide|wide decoding" lean-kind="algorithm" lean-name="decodeWide" lean-params="(input : List UInt8)" lean-ret="WideSeq">decode wide</dfn> a <a>byte sequence</a> <var>input</var>, return a <a>string</a> whose code point length is equal to <var>input</var>'s length and whose <a>code points</a> have the same values as the values of <var>input</var>'s <a>bytes</a>, in the same order.</p>
+</div>
+
+<h2 id="atoms" lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)">Atoms</h2>
+<p>A <dfn export id="r-narrow-atom" lean-name="isNarrowAtom">narrow atom</dfn> is a <a>code point</a> in the range U+0000 to U+007F, inclusive.</p>
+
+<h2 id="seqs" lean>Refined Sequences</h2>
+<p>A <dfn export id="r-narrow-seq" lean-kind="predicate" lean-name="isNarrowSeq" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-ret="Bool" lean-value-type="NarrowSeq" lean-refined-type="NarrowSeq">narrow seq</dfn> is a <a>string</a> whose <a>code points</a> are all <a>narrow atoms</a>.</p>
+<p>A <dfn export id="r-wide-seq" lean-kind="predicate" lean-name="isWideSeq" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-ret="Bool" lean-value-type="WideSeq" lean-refined-type="WideSeq">wide seq</dfn> is a <a>string</a> whose <a>code points</a> are all in the range U+0000 to U+00FF, inclusive.</p>
+
+<div algorithm>
+<p>To <dfn export id="r-encode-wide" lt="encode wide|wide encoding" lean-kind="algorithm" lean-name="encodeWide" lean-params="(input : WideSeq)" lean-ret="List UInt8">encode wide</dfn> a <a>wide seq</a> <var>input</var>: return a <a>byte sequence</a> whose length is equal to <var>input</var>'s code point length and whose <a>bytes</a> have the same values as the values of <var>input</var>'s <a>code points</a>, in the same order.</p>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="r-encode-narrow" lean-kind="algorithm" lean-name="encodeNarrow" lean-params="(input : NarrowSeq)" lean-ret="List UInt8">encode narrow</dfn> a <a>narrow seq</a> <var>input</var>: return the <a>wide encoding</a> of <var>input</var>.</p>
+</div>

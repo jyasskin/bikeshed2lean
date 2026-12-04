@@ -1,0 +1,780 @@
+"""Native Bikeshed DOM (`bikeshed.h.tree.Element`) loader, scope tracker, and inline tokenizer."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+import re
+from typing import Any
+
+import bikeshed
+import bikeshed.InputSource as BSInputSource
+from bikeshed import h as bs_h
+from bikeshed import lean as bs_lean
+from bikeshed import messages as bs_messages
+from bikeshed import retrieve as bs_retrieve
+from bikeshed.h.tree import Element
+
+
+class CompileError(Exception):
+    """Fail-closed compiler diagnostic citing source file and line number."""
+
+    def __init__(self, message: str, *, source: str = "", line: int = 0) -> None:
+        self.source = source
+        self.line = line
+        self.raw_message = message
+        prefix = ""
+        if source and line:
+            prefix = f"{source}:{line}: "
+        elif source:
+            prefix = f"{source}: "
+        elif line:
+            prefix = f"line {line}: "
+        super().__init__(f"{prefix}{message}")
+
+
+IGNORED_CLASSES: frozenset[str] = frozenset(
+    {"note", "warning", "xxx", "example", "metadata", "non-normative", "informative", "domintro"}
+)
+NON_INLINE_CONTAINER_TAGS: frozenset[str] = frozenset({"ol", "ul", "dl", "table", "hr", "div", "pre", "section"})
+HEX_CHARS: frozenset[str] = frozenset("0123456789abcdefABCDEF")
+HEADING_LEVELS: dict[str, int] = {"h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
+
+# Lean 4.36 reserved keywords that cannot be used as bare binder names.
+LEAN_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "abbrev", "axiom", "by", "class", "def", "deriving", "do", "else", "end",
+        "example", "extends", "for", "from", "fun", "have", "if", "import", "in",
+        "inductive", "instance", "lemma", "let", "match", "mut", "namespace", "opaque",
+        "open", "partial", "private", "protected", "return", "section", "set", "show",
+        "structure", "then", "theorem", "type", "universe", "variable", "where", "with",
+    }
+)
+
+
+def sanitize_ident(name: str, *, upper_first: bool = False) -> str:
+    """Convert a spec variable/identifier into a safe Lean 4 identifier, escaping keywords."""
+    raw = name.strip()
+    if not raw:
+        return "x"
+    # Preserve simple already-valid camelCase / snake_case identifiers while escaping keywords.
+    if re.match(r"^[A-Za-z_][A-Za-z0-9_']*$", raw):
+        ident = (raw[0].upper() + raw[1:]) if upper_first else raw
+        if ident in LEAN_KEYWORDS:
+            return ident + "_"
+        return ident
+    parts = [p for p in re.split(r"[^A-Za-z0-9_]+", raw) if p]
+    if not parts:
+        return "x"
+    res: list[str] = []
+    for idx, p in enumerate(parts):
+        if idx == 0 and not upper_first:
+            if p.isupper():
+                res.append(p.lower())
+            else:
+                res.append(p[0].lower() + p[1:])
+        else:
+            res.append(p if p[0].isupper() else p[0].upper() + p[1:])
+    ident = "".join(res)
+    if ident[0].isdigit():
+        ident = "v_" + ident
+    if ident in LEAN_KEYWORDS:
+        ident += "_"
+    return ident
+
+
+def el_line(el: Element | None) -> int:
+    if el is None:
+        return 0
+    raw = el.lineNumber or ""
+    if not raw:
+        cur = el.parent
+        while cur is not None and not raw:
+            raw = cur.lineNumber or ""
+            cur = cur.parent
+    head = raw.split(":", 1)[0].strip()
+    return int(head) if head.isdigit() else 0
+
+
+def el_classes(el: Element) -> set[str]:
+    if not el.classes:
+        return set()
+    return {c.lower() for c in el.classes}
+
+
+def _lean_attr_pair(key: str) -> tuple[str, str] | None:
+    """Return `(data-lean*, bs-lean*)` pair when `key` names a Lean attribute, else `None`."""
+    if key in ("data-lean", "bs-lean"):
+        return ("data-lean", "bs-lean")
+    if key.startswith("data-lean-"):
+        return (key, "bs-lean-" + key[10:])
+    if key.startswith("bs-lean-"):
+        return ("data-lean-" + key[8:], key)
+    return None
+
+
+def el_attr(el: Element, key: str, default: str | None = None) -> str | None:
+    pair = _lean_attr_pair(key)
+    if pair is not None:
+        data_key, bs_key = pair
+        val = el.get(data_key)
+        if val is not None:
+            return val
+        val = el.get(bs_key)
+        return default if val is None else val
+    val = el.get(key)
+    return default if val is None else val
+
+
+def el_has_attr(el: Element, key: str) -> bool:
+    pair = _lean_attr_pair(key)
+    if pair is not None:
+        data_key, bs_key = pair
+        return el.hasAttr(data_key) or el.hasAttr(bs_key)
+    return el.hasAttr(key)
+
+
+def el_has_lean_attr(el: Element) -> bool:
+    """Return True if `el` carries any Lean opt-in attribute in `rareBs` or `attrs`, excluding ignore."""
+    return bs_lean.elHasLeanOptInAttr(el)
+
+
+def is_ignored(el: Element, ignored_classes: frozenset[str] = IGNORED_CLASSES) -> bool:
+    if el.tag in ("script", "style", "pre"):
+        return True
+    if el.tag == "a" and el_attr(el, "data-link-type") == "biblio":
+        return True
+    if el_has_attr(el, "data-lean-ignore"):
+        return True
+    return bool(el_classes(el) & ignored_classes)
+
+
+def is_note_ignored(el: Element, ignored_classes: frozenset[str] = IGNORED_CLASSES) -> bool:
+    """Like `is_ignored`, used for skipping non-normative subtrees (not `data-lean-ignore`)."""
+    if el.tag in ("script", "style", "pre"):
+        return True
+    if el.tag == "a" and el_attr(el, "data-link-type") == "biblio":
+        return True
+    return bool(el_classes(el) & ignored_classes)
+
+
+def el_text(el: Element, ignored_classes: frozenset[str] = IGNORED_CLASSES) -> str:
+    """Extract visible text from a Bikeshed native `Element`, skipping ignored subtrees."""
+    parts: list[str] = []
+
+    def walk(node: Element) -> None:
+        for ch in node.children:
+            if isinstance(ch, str):
+                parts.append(ch)
+            elif not is_ignored(ch, ignored_classes):
+                walk(ch)
+
+    walk(el)
+    return "".join(parts)
+
+
+def el_raw_text(el: Element) -> str:
+    """Extract all text from `el` without skipping note/example classes."""
+    return el.textContent()
+
+
+def direct_children(
+    el: Element,
+    tag: str,
+    ignored_classes: frozenset[str] = IGNORED_CLASSES,
+    *,
+    include_lean_ignored: bool = False,
+) -> list[Element]:
+    out: list[Element] = []
+    for ch in el.children:
+        if not isinstance(ch, Element) or ch.tag != tag:
+            continue
+        if include_lean_ignored:
+            if is_note_ignored(ch, ignored_classes):
+                continue
+        else:
+            if is_ignored(ch, ignored_classes):
+                continue
+        out.append(ch)
+    return out
+
+
+def find_all(
+    el: Element,
+    tag: str,
+    ignored_classes: frozenset[str] = IGNORED_CLASSES,
+    *,
+    stop_tags: frozenset[str] = frozenset(),
+) -> list[Element]:
+    out: list[Element] = []
+    for ch in el.children:
+        if not isinstance(ch, Element) or is_ignored(ch, ignored_classes):
+            continue
+        if ch.tag == tag:
+            out.append(ch)
+        if ch.tag not in stop_tags:
+            out.extend(find_all(ch, tag, ignored_classes, stop_tags=stop_tags))
+    return out
+
+
+def normalize_prose_quotes(s: str) -> str:
+    """Normalize Bikeshed curly quotes/apostrophes and Unicode minus/dashes in prose."""
+    return (
+        s.replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u202f", " ")
+        .replace("\u00a0", " ")
+    )
+
+
+def clean_ws(s: str) -> str:
+    return re.sub(r"\s+", " ", normalize_prose_quotes(s)).strip()
+
+
+def clean_ws_keep_edges(s: str) -> str:
+    return re.sub(r"\s+", " ", normalize_prose_quotes(s))
+
+
+def dfn_names(d: Element, ignored_classes: frozenset[str] = IGNORED_CLASSES) -> list[str]:
+    """Return ordered deduplicated linking texts for a Bikeshed `<dfn>` element."""
+    seen: set[str] = set()
+    out: list[str] = []
+
+    def add(raw: str) -> None:
+        c = clean_ws(raw)
+        if c and c.lower() not in seen:
+            seen.add(c.lower())
+            out.append(c)
+
+    primary = clean_ws(el_text(d, ignored_classes))
+    if primary:
+        add(primary)
+    for attr in ("data-lt", "data-local-lt"):
+        raw = el_attr(d, attr) or ""
+        for item in raw.split("|"):
+            add(item)
+    return out
+
+
+def dfn_old_ids(d: Element) -> list[str]:
+    raw = d.get("bs-oldids") or ""
+    return [x.strip() for x in raw.split(",") if x.strip()]
+
+
+def lean_char(cp: int) -> str:
+    special = {
+        0x00: "'\\x00'",
+        0x09: "'\\t'",
+        0x0A: "'\\n'",
+        0x0D: "'\\r'",
+        0x27: "'\\''",
+        0x5C: "'\\\\'",
+    }
+    if cp in special:
+        return special[cp]
+    if 0x20 <= cp <= 0x7E:
+        return f"'{chr(cp)}'"
+    return f"Char.ofNat 0x{cp:04X}"
+
+
+def lean_str(s: str) -> str:
+    out = ['"']
+    for ch in s:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\x{ord(ch):02x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+@dataclass
+class LoadedSpec:
+    spec: bikeshed.Spec
+    root: Element
+    ignored_classes: frozenset[str]
+    source_name: str
+    shortname: str
+    base_urls: list[str]
+    href_to_spec: dict[str, str]
+    invariant_class: str = "invariant"
+
+
+def load_spec(
+    source_path: Path | None = None,
+    *,
+    content: str | None = None,
+    source_name: str = "<string>",
+    extra_text_macros: list[tuple[str, str]] | None = None,
+) -> LoadedSpec:
+    """Parse Bikeshed input using `bikeshed.Spec` and return native DOM + resolved link metadata."""
+    if not hasattr(bikeshed, "Spec"):
+        raise CompileError(
+            "Imported `bikeshed` lacks `Spec`; verify `--bikeshed-dir` points to the Bikeshed checkout."
+        )
+    if (source_path is None) == (content is None):
+        raise ValueError("Provide exactly one of `source_path` or `content`.")
+
+    import io as _io
+
+    buf = _io.StringIO()
+    prev_state = bs_messages.state
+    bs_messages.state = bs_messages.MessagesState(
+        silent=False,
+        dieOn="nothing",
+        printMode="plain",
+        fh=buf,
+    )
+    try:
+        if source_path is not None:
+            spec = bikeshed.Spec(
+                inputFilename=str(source_path),
+                fileRequester=bs_retrieve.defaultRequester,
+            )
+            sname = source_path.name
+        else:
+            src = BSInputSource.StringInputSource(content or "", source_name)
+            spec = bikeshed.Spec(
+                inputSource=src,
+                fileRequester=bs_retrieve.defaultRequester,
+            )
+            sname = source_name
+
+        if not spec.valid:
+            raise CompileError(f"Bikeshed failed to initialize spec:\n{buf.getvalue()}", source=sname)
+
+        assert spec.mdCommandLine is not None
+        for k, v in (extra_text_macros or []):
+            spec.mdCommandLine.addData("Text Macro", f"{k} {v}")
+
+        spec.assembleDocument()
+        spec.processDocument()
+
+        fatal_count = bs_messages.state.categoryCounts.get("fatal", 0)
+        if fatal_count:
+            fatal_lines = [
+                ln for ln in buf.getvalue().splitlines()
+                if "FATAL" in ln or "Unknown Lean attribute" in ln or "Invalid lean-" in ln or "Invalid Lean-" in ln
+            ]
+            if fatal_lines:
+                raise CompileError(
+                    "Bikeshed reported fatal errors:\n" + "\n".join(fatal_lines),
+                    source=sname,
+                )
+
+        if spec.body is None:
+            raise CompileError("Bikeshed produced an empty document body.", source=sname)
+
+        main_el = bs_h.findFirstByTag(spec.body, "main")
+        root = main_el if main_el is not None else spec.body
+        inf = frozenset(getattr(spec, "informativeClassSet", ()))
+        shortname = (spec.md.shortname or spec.md.displayShortname or Path(sname).stem).lower()
+
+        base_urls: list[str] = []
+        for candidate in (spec.md.canonicalURL, spec.md.ED, spec.md.TR):
+            if candidate and candidate.strip():
+                u = candidate.strip().split("#", 1)[0]
+                if u not in base_urls:
+                    base_urls.append(u)
+        if shortname in spec.refs.specs:
+            sp_meta = spec.refs.specs[shortname]
+            for key in ("current_url", "snapshot_url"):
+                u = (sp_meta.get(key) or "").strip().split("#", 1)[0]
+                if u and u not in base_urls:
+                    base_urls.append(u)
+
+        href_to_spec: dict[str, str] = {}
+        ref_hints = getattr(spec.extraJC, "refHints", None)
+        if isinstance(ref_hints, dict):
+            for href_key, ref_obj in ref_hints.items():
+                ref_url = getattr(ref_obj, "url", None) or href_key
+                ref_spec = getattr(ref_obj, "spec", None) or getattr(ref_obj, "shortname", None) or ""
+                if ref_url and ref_spec:
+                    href_to_spec[ref_url] = str(ref_spec).lower()
+
+        return LoadedSpec(
+            spec=spec,
+            root=root,
+            ignored_classes=IGNORED_CLASSES | inf,
+            source_name=sname,
+            shortname=shortname,
+            base_urls=base_urls,
+            href_to_spec=href_to_spec,
+            invariant_class=(getattr(spec.md, "invariantClass", None) or "invariant").lower(),
+        )
+    finally:
+        bs_messages.state = prev_state
+
+
+@dataclass
+class Tok:
+    kind: str  # var, dfn, ref, code, cp, byte, text
+    val: str
+    meta: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def lt(self) -> str:
+        return normalize_prose_quotes(self.meta.get("bs-lt") or self.meta.get("data-lt") or "").strip()
+
+    @property
+    def link_for(self) -> str:
+        return (self.meta.get("bs-link-for") or self.meta.get("data-dfn-for") or "").strip()
+
+    @property
+    def href(self) -> str:
+        return (self.meta.get("href") or "").strip()
+
+
+# Match U+HHHH optionally followed by (c) or uppercase ASCII character name(s).
+_U_RE = re.compile(
+    r"U\+([0-9A-Fa-f]{4,6})(?:\s+\(([^)]*)\)|(?:\s+(?:[A-Z][A-Z0-9-]{1,}|[A-Z](?=\s+[A-Z]))){1,5})?"
+)
+_BYTE_RE = re.compile(r"0x([0-9A-Fa-f]{2})(?:\s+\([^)]*\))?")
+
+
+def _element_meta(el: Element) -> dict[str, str]:
+    meta: dict[str, str] = {}
+    if el.attrs:
+        for k, v in el.attrs.items():
+            meta[k] = v
+    if el.bsLt is not None:
+        meta["bs-lt"] = el.bsLt
+    if el.bsLinkFor is not None:
+        meta["bs-link-for"] = el.bsLinkFor
+    if el.lineNumber is not None:
+        meta["bs-line-number"] = el.lineNumber
+    if el.rareBs:
+        for k, v in el.rareBs.items():
+            meta[k] = v
+            if k == "bs-lean" and "data-lean" not in meta:
+                meta["data-lean"] = v
+            elif k.startswith("bs-lean-"):
+                data_k = "data-lean-" + k[8:]
+                if data_k not in meta:
+                    meta[data_k] = v
+    return meta
+
+
+def _has_semantic_child(el: Element) -> bool:
+    for ch in el.children:
+        if isinstance(ch, Element):
+            if ch.tag in ("a", "dfn", "var", "code"):
+                return True
+            if _has_semantic_child(ch):
+                return True
+    return False
+
+
+def tokenize_inline(
+    node: Element,
+    ignored_classes: frozenset[str] = IGNORED_CLASSES,
+) -> list[Tok]:
+    """Flatten inline Bikeshed markup inside `<p>`, `<dt>`, `<li>`, etc. into typed `Tok`s."""
+    raw: list[Tok] = []
+
+    def walk_children(n: Element) -> None:
+        for ch in n.children:
+            if isinstance(ch, str):
+                raw.append(Tok("text", ch))
+            else:
+                walk_node(ch)
+
+    def walk_node(n: Element) -> None:
+        t = n.tag
+        if t in NON_INLINE_CONTAINER_TAGS or is_ignored(n, ignored_classes):
+            return
+        if t == "span" and n.classes and "marker" in n.classes:
+            return
+        if t == "var":
+            raw.append(Tok("var", clean_ws(el_text(n, ignored_classes)), _element_meta(n)))
+        elif t == "dfn":
+            # A `<dfn><var>x</var></dfn>` parameter definition acts as a `<var>` token in inline prose.
+            only = n.hasOnlyChild()
+            if only is not None and only.tag == "var" and not el_has_lean_attr(n):
+                meta = _element_meta(only)
+                meta["dfn-param"] = "1"
+                raw.append(Tok("var", clean_ws(el_text(only, ignored_classes)), meta))
+            else:
+                raw.append(Tok("dfn", clean_ws(el_text(n, ignored_classes)), _element_meta(n)))
+        elif t == "a":
+            if n.classes and "self-link" in n.classes:
+                return
+            raw.append(Tok("ref", clean_ws(el_text(n, ignored_classes)), _element_meta(n)))
+        elif t == "code":
+            if _has_semantic_child(n):
+                walk_children(n)
+            else:
+                raw.append(Tok("code", el_text(n, ignored_classes), _element_meta(n)))
+        elif t == "sup":
+            raw.append(Tok("text", "^("))
+            walk_children(n)
+            raw.append(Tok("text", ")"))
+        else:
+            walk_children(n)
+
+    walk_children(node)
+
+    # Coalesce adjacent text tokens
+    coalesced: list[Tok] = []
+    for tok in raw:
+        if tok.kind == "text" and coalesced and coalesced[-1].kind == "text":
+            coalesced[-1].val += tok.val
+        else:
+            coalesced.append(tok)
+
+    # Split out U+XXXX code point literals and 0xHH byte literals
+    out: list[Tok] = []
+    for tok in coalesced:
+        if tok.kind != "text":
+            out.append(tok)
+            continue
+        txt = clean_ws_keep_edges(tok.val)
+        pos = 0
+        while pos < len(txt):
+            mu = _U_RE.search(txt, pos)
+            mb = _BYTE_RE.search(txt, pos)
+            m = None
+            kind = ""
+            if mu and (not mb or mu.start() <= mb.start()):
+                m = mu
+                kind = "cp"
+            elif mb:
+                m = mb
+                kind = "byte"
+            if m is None:
+                rem = txt[pos:].strip()
+                if rem:
+                    out.append(Tok("text", txt[pos:]))
+                break
+            if m.start() > pos:
+                seg = txt[pos:m.start()]
+                if seg.strip():
+                    out.append(Tok("text", seg))
+            if kind == "cp":
+                cp_val = int(m.group(1), 16)
+                out.append(Tok("cp", f"0x{cp_val:04X}", {"int": str(cp_val)}))
+                pos = m.end()
+            else:
+                hex_part = m.group(1)
+                after_hex = m.start() + 2 + len(hex_part)
+                if after_hex < len(txt) and txt[after_hex] in HEX_CHARS:
+                    while after_hex < len(txt) and txt[after_hex] in HEX_CHARS:
+                        after_hex += 1
+                    out.append(Tok("text", txt[m.start():after_hex]))
+                    pos = after_hex
+                    continue
+                b_val = int(hex_part, 16)
+                out.append(Tok("byte", f"0x{b_val:02X}", {"int": str(b_val)}))
+                pos = m.end()
+
+    # Unwrap literal quotes (`"<code>...</code>"`) and backtick byte strings (`` `<code>...</code>` ``)
+    final: list[Tok] = []
+    i = 0
+    while i < len(out):
+        tok = out[i]
+        if (
+            tok.kind == "text"
+            and i + 1 < len(out)
+            and out[i + 1].kind == "code"
+            and (tok.val.rstrip().endswith('"') or tok.val.rstrip().endswith("`"))
+        ):
+            q = tok.val.rstrip()[-1]
+            pre = tok.val.rstrip()[:-1].strip()
+            if pre:
+                final.append(Tok("text", pre))
+            code_meta = dict(out[i + 1].meta)
+            code_meta["quoted"] = "backtick" if q == "`" else "1"
+            final.append(Tok("code", out[i + 1].val, code_meta))
+            if i + 2 < len(out) and out[i + 2].kind == "text" and out[i + 2].val.lstrip().startswith(q):
+                post = out[i + 2].val.lstrip()[1:]
+                out[i + 2] = Tok("text", post)
+                i += 2
+                if post.strip():
+                    continue
+                i += 1
+                continue
+            i += 2
+            continue
+        if tok.kind == "text":
+            s = tok.val.strip()
+            if s:
+                if (s.startswith('"') or s.startswith("`")) and final and final[-1].kind == "code":
+                    s = s[1:].strip()
+                if s:
+                    final.append(Tok("text", s))
+        else:
+            final.append(tok)
+        i += 1
+    return final
+
+
+def tok_str(toks: list[Tok]) -> str:
+    parts: list[str] = []
+    for t in toks:
+        if t.kind == "var":
+            parts.append(f"<{t.val}>")
+        elif t.kind == "code":
+            parts.append(f'"{t.val}"')
+        elif t.kind == "cp":
+            parts.append(f"cp({t.val})")
+        elif t.kind == "byte":
+            parts.append(f"byte({t.val})")
+        elif t.kind == "ref":
+            parts.append(f"[{t.val}->{t.href}]")
+        elif t.kind == "dfn":
+            parts.append(f"@{t.val}@")
+        else:
+            parts.append(t.val)
+    return " ".join(parts)
+
+
+@dataclass
+class ActiveScope:
+    opted_in: bool = False
+    ignored: bool = False
+    kind: str | None = None
+    effect: str | None = None
+    context_params: str | None = None
+    elem_type: str | None = None
+    params: str | None = None
+
+    def child_from(self, el: Element) -> ActiveScope:
+        if el_has_attr(el, "data-lean-ignore"):
+            return ActiveScope(opted_in=False, ignored=True)
+        has_lean = el_has_lean_attr(el)
+        kind_attr = el_attr(el, "data-lean-kind")
+        new_kind = kind_attr if kind_attr is not None else self.kind
+        new_params = el_attr(el, "data-lean-params")
+        if new_params is None and new_kind == self.kind:
+            new_params = self.params
+        eff_attr = el_attr(el, "data-lean-effect")
+        ctx_attr = el_attr(el, "data-lean-context-params")
+        ty_attr = el_attr(el, "data-lean-type")
+        return ActiveScope(
+            opted_in=self.opted_in or has_lean,
+            ignored=False,
+            kind=new_kind,
+            effect=eff_attr if eff_attr is not None else self.effect,
+            context_params=ctx_attr if ctx_attr is not None else self.context_params,
+            elem_type=ty_attr if ty_attr is not None else self.elem_type,
+            params=new_params,
+        )
+
+
+@dataclass
+class ScopedUnit:
+    """A top-level DOM node inside an opted-in scope paired with its active Lean scope and following siblings."""
+
+    el: Element
+    scope: ActiveScope
+    section_id: str
+    following: list[Element] = field(default_factory=list)
+
+
+def collect_opted_in_units(
+    root: Element,
+    ignored_classes: frozenset[str],
+    *,
+    invariant_class: str = "invariant",
+) -> list[ScopedUnit]:
+    """Walk `root` respecting `<section>` and flat `<h2>`..`<h6>` scopes and collect opted-in top-level units."""
+    units: list[ScopedUnit] = []
+    inv_cls = invariant_class.lower()
+
+    def walk_container(container: Element, base_scope: ActiveScope, cur_sec: str) -> None:
+        heading_stack: list[tuple[int, ActiveScope, str]] = []
+        children = [ch for ch in container.children if isinstance(ch, Element)]
+
+        def cur_state() -> tuple[ActiveScope, str]:
+            if heading_stack:
+                _, sc, sid = heading_stack[-1]
+                return sc, sid
+            return base_scope, cur_sec
+
+        for idx, ch in enumerate(children):
+            tag = ch.tag
+            if tag in HEADING_LEVELS:
+                lvl = HEADING_LEVELS[tag]
+                while heading_stack and heading_stack[-1][0] >= lvl:
+                    heading_stack.pop()
+                sc, _ = cur_state()
+                sid = el_attr(ch, "id") or cur_sec
+                if el_has_attr(ch, "data-lean-ignore"):
+                    heading_stack.append((lvl, ActiveScope(opted_in=False, ignored=True), sid))
+                elif el_has_attr(ch, "data-dfn-type"):
+                    # Heading-hosted `<hN dfn>` / `<hN dfn algorithm>`: emit the heading itself
+                    # as an opted-in unit without leaking its dfn attrs into section scope.
+                    heading_stack.append((lvl, sc, sid))
+                    if sc.opted_in or el_has_lean_attr(ch):
+                        heading_following: list[Element] = []
+                        if el_has_attr(ch, "data-algorithm"):
+                            for nxt in children[idx + 1:]:
+                                if nxt.tag in HEADING_LEVELS or nxt.tag in ("hr", "section"):
+                                    break
+                                if is_note_ignored(nxt, ignored_classes):
+                                    continue
+                                if el_has_attr(nxt, "data-lean-ignore"):
+                                    continue
+                                heading_following.append(nxt)
+                        units.append(ScopedUnit(el=ch, scope=sc.child_from(ch), section_id=sid, following=heading_following))
+                elif el_has_lean_attr(ch):
+                    heading_stack.append((lvl, sc.child_from(ch), sid))
+                else:
+                    heading_stack.append((lvl, sc, sid))
+                continue
+
+            if is_ignored(ch, ignored_classes):
+                continue
+            if tag in ("hr", "br", "figure", "figcaption", "details", "summary"):
+                continue
+
+            sc, sid = cur_state()
+            if tag == "section":
+                walk_container(ch, sc.child_from(ch), el_attr(ch, "id") or sid)
+                continue
+            if tag == "div" and not el_has_attr(ch, "data-algorithm") and inv_cls not in el_classes(ch):
+                walk_container(ch, sc.child_from(ch), el_attr(ch, "id") or sid)
+                continue
+
+            el_sc = sc.child_from(ch)
+            is_inv = inv_cls in el_classes(ch)
+            # Check whether this element itself OR any descendant dfn is opted in.
+            has_opted_dfn = any(
+                el_has_lean_attr(d)
+                for d in find_all(ch, "dfn", ignored_classes, stop_tags=frozenset({"ol", "ul", "dl", "table"}))
+            )
+            if not (el_sc.opted_in or has_opted_dfn or is_inv):
+                continue
+
+            # Collect following non-ignored sibling elements up to next heading/hr/div/section
+            following: list[Element] = []
+            for nxt in children[idx + 1:]:
+                if nxt.tag in HEADING_LEVELS or nxt.tag in ("hr", "section"):
+                    break
+                if is_note_ignored(nxt, ignored_classes):
+                    continue
+                if el_has_attr(nxt, "data-lean-ignore"):
+                    break
+                following.append(nxt)
+
+            units.append(ScopedUnit(el=ch, scope=el_sc, section_id=sid, following=following))
+
+    walk_container(root, ActiveScope(), "_top")
+    return units
+
+
+def extract_data_lean_attrs(el: Element) -> dict[str, str]:
+    """Single source of truth for normalized HTML `data-lean-*` attributes."""
+    return bs_lean.extractDataLeanAttrs(el)

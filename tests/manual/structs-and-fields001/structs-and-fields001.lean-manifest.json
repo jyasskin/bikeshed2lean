@@ -1,0 +1,262 @@
+{
+  "schema_version": 1,
+  "spec": "structs-and-fields001",
+  "base_urls": [
+    "https://example.test/structs-and-fields001/"
+  ],
+  "module": "SynthStructs.Generated",
+  "namespace": "SynthStructs",
+  "imports": [
+    "Bikeshed2Lean"
+  ],
+  "symbols": {
+    "gadget": {
+      "spec": "structs-and-fields001",
+      "id": "gadget",
+      "old_ids": [],
+      "link_texts": [
+        "gadget"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthStructs.Gadget",
+      "local_name": "Gadget",
+      "module": "SynthStructs.Generated",
+      "kind": "struct",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": [
+        {
+          "spec_id": "gadget-label",
+          "name": "label",
+          "lean_name": "Gadget.label",
+          "type": "String",
+          "default": "\"\""
+        },
+        {
+          "spec_id": "gadget-count",
+          "name": "count",
+          "lean_name": "Gadget.count",
+          "type": "Nat",
+          "default": "0"
+        },
+        {
+          "spec_id": "gadget-tag",
+          "name": "tag",
+          "lean_name": "Gadget.tag",
+          "type": "Option String",
+          "default": "none"
+        },
+        {
+          "spec_id": "gadget-items",
+          "name": "items",
+          "lean_name": "Gadget.items",
+          "type": "List Char",
+          "default": "[]"
+        }
+      ],
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "struct",
+        "data-lean-module": "SynthStructs.Generated",
+        "data-lean-name": "SynthStructs.Gadget"
+      }
+    },
+    "gadget-label": {
+      "spec": "structs-and-fields001",
+      "id": "gadget-label",
+      "old_ids": [],
+      "link_texts": [
+        "label"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "gadget"
+      ],
+      "lean_name": "SynthStructs.Gadget.label",
+      "local_name": "Gadget.label",
+      "module": "SynthStructs.Generated",
+      "kind": "struct",
+      "type": "String",
+      "params": [],
+      "return_type": "String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "Gadget",
+      "ctor": null,
+      "field_name": "label",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "label",
+        "data-lean-member-of": "Gadget",
+        "data-lean-module": "SynthStructs.Generated",
+        "data-lean-name": "SynthStructs.Gadget.label"
+      }
+    },
+    "gadget-count": {
+      "spec": "structs-and-fields001",
+      "id": "gadget-count",
+      "old_ids": [],
+      "link_texts": [
+        "count"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "gadget"
+      ],
+      "lean_name": "SynthStructs.Gadget.count",
+      "local_name": "Gadget.count",
+      "module": "SynthStructs.Generated",
+      "kind": "struct",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "Gadget",
+      "ctor": null,
+      "field_name": "count",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "count",
+        "data-lean-member-of": "Gadget",
+        "data-lean-module": "SynthStructs.Generated",
+        "data-lean-name": "SynthStructs.Gadget.count"
+      }
+    },
+    "gadget-tag": {
+      "spec": "structs-and-fields001",
+      "id": "gadget-tag",
+      "old_ids": [],
+      "link_texts": [
+        "tag"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "gadget"
+      ],
+      "lean_name": "SynthStructs.Gadget.tag",
+      "local_name": "Gadget.tag",
+      "module": "SynthStructs.Generated",
+      "kind": "struct",
+      "type": "Option String",
+      "params": [],
+      "return_type": "Option String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "Gadget",
+      "ctor": null,
+      "field_name": "tag",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "tag",
+        "data-lean-member-of": "Gadget",
+        "data-lean-module": "SynthStructs.Generated",
+        "data-lean-name": "SynthStructs.Gadget.tag"
+      }
+    },
+    "gadget-items": {
+      "spec": "structs-and-fields001",
+      "id": "gadget-items",
+      "old_ids": [],
+      "link_texts": [
+        "items"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "gadget"
+      ],
+      "lean_name": "SynthStructs.Gadget.items",
+      "local_name": "Gadget.items",
+      "module": "SynthStructs.Generated",
+      "kind": "struct",
+      "type": "List Char",
+      "params": [],
+      "return_type": "List Char",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "Gadget",
+      "ctor": null,
+      "field_name": "items",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "items",
+        "data-lean-member-of": "Gadget",
+        "data-lean-module": "SynthStructs.Generated",
+        "data-lean-name": "SynthStructs.Gadget.items",
+        "data-lean-type": "List Char"
+      }
+    },
+    "make-gadget": {
+      "spec": "structs-and-fields001",
+      "id": "make-gadget",
+      "old_ids": [],
+      "link_texts": [
+        "make gadget"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthStructs.makeGadget",
+      "local_name": "makeGadget",
+      "module": "SynthStructs.Generated",
+      "kind": "algorithm",
+      "type": "String \u2192 Gadget",
+      "params": [
+        {
+          "name": "lbl",
+          "type": "String",
+          "raw_binder": "(lbl : String)"
+        }
+      ],
+      "return_type": "Gadget",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthStructs.Generated",
+        "data-lean-name": "SynthStructs.makeGadget",
+        "data-lean-params": "(lbl : String)",
+        "data-lean-ret": "Gadget"
+      }
+    }
+  }
+}

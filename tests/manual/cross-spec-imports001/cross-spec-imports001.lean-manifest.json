@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "spec": "cross-spec-imports001",
+  "base_urls": [
+    "https://example.test/cross-spec-imports001/"
+  ],
+  "module": "SynthCross.Generated",
+  "namespace": "SynthCross",
+  "imports": [
+    "Bikeshed2Lean",
+    "UpstreamCore",
+    "ExtCodec"
+  ],
+  "symbols": {
+    "hex-or-dash": {
+      "spec": "cross-spec-imports001",
+      "id": "hex-or-dash",
+      "old_ids": [],
+      "link_texts": [
+        "hex or dash"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthCross.isHexOrDash",
+      "local_name": "isHexOrDash",
+      "module": "SynthCross.Generated",
+      "kind": "set",
+      "type": "Char \u2192 Bool",
+      "params": [
+        {
+          "name": "c",
+          "type": "Char"
+        }
+      ],
+      "return_type": "Bool",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "set",
+        "data-lean-module": "SynthCross.Generated",
+        "data-lean-name": "SynthCross.isHexOrDash",
+        "data-lean-type": "Char"
+      }
+    },
+    "clip-record": {
+      "spec": "cross-spec-imports001",
+      "id": "clip-record",
+      "old_ids": [],
+      "link_texts": [
+        "clip record"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthCross.clipRecord",
+      "local_name": "clipRecord",
+      "module": "SynthCross.Generated",
+      "kind": "algorithm",
+      "type": "UpstreamCore.UpRecord \u2192 String",
+      "params": [
+        {
+          "name": "rec",
+          "type": "UpstreamCore.UpRecord",
+          "raw_binder": "(rec : UpstreamCore.UpRecord)"
+        }
+      ],
+      "return_type": "String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "algorithm",
+        "data-lean-module": "SynthCross.Generated",
+        "data-lean-name": "SynthCross.clipRecord",
+        "data-lean-params": "(rec : UpstreamCore.UpRecord)",
+        "data-lean-ret": "String"
+      }
+    }
+  },
+  "pred_deps": {
+    "SynthCross.isHexOrDash": [
+      "UpstreamCore.isHexCp"
+    ]
+  }
+}
