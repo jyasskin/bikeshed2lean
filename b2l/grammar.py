@@ -1095,7 +1095,7 @@ class GrammarCompiler:
             raise CompileError(f"Empty character class in grammar: {tok_str(toks)}", source=self.source, line=line)
         return preds
 
-    def emit_all(self) -> list[str]:
+    def emit_blocks(self) -> list[list[str]]:
         if not self.order_added:
             return []
         self._parse_all()
@@ -1117,7 +1117,7 @@ class GrammarCompiler:
         for sid in self.order_added:
             visit(sid)
 
-        lines: list[str] = []
+        blocks: list[list[str]] = []
         for sid in ordered:
             e = self.entries[sid]
             assert e.ast is not None
@@ -1130,9 +1130,19 @@ class GrammarCompiler:
             binders = " ".join(p.to_lean_binder() for p in all_params)
             local_var = e.local_params[0].name if e.local_params else None
             prop_str = self._compile_gexpr(e.ast, "s", e, local_var=local_var)
-            lines.append(f"/-- Compiled from `{self.source}`:L{e.line} (`#{e.sym.id}`). -/")
-            lines.append(f"def {e.sym.local_name} {binders} : Prop :=")
-            lines.append(f"  {prop_str}")
+            blocks.append(
+                [
+                    f"/-- Compiled from `{self.source}`:L{e.line} (`#{e.sym.id}`). -/",
+                    f"def {e.sym.local_name} {binders} : Prop :=",
+                    f"  {prop_str}",
+                ]
+            )
+        return blocks
+
+    def emit_all(self) -> list[str]:
+        lines: list[str] = []
+        for blk in self.emit_blocks():
+            lines.extend(blk)
             lines.append("")
         return lines
 

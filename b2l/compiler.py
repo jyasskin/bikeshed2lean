@@ -69,11 +69,11 @@ from .sets import (
     compile_set,
     compile_set_family,
     compile_struct,
-    compile_struct_invariant,
     compile_sum,
+    compile_type_invariant,
     compile_unit,
     emit_refinement_struct,
-    find_invariant_subject_struct,
+    find_invariant_subject,
     infer_field_spec,
     infer_lookup_table_meta,
     parse_sum_ctors,
@@ -215,7 +215,9 @@ class SpecCompiler:
         self._struct_els: dict[str, tuple[Element, Element, Symbol]] = {}
         self._sum_els: dict[str, tuple[Element, Element, Symbol]] = {}  # sum_name -> (p_el, dfn_el, sym)
         self._invariant_units: list[ScopedUnit] = []
-        self._struct_invariants: dict[str, list[Element]] = {}  # struct_name -> [inv_el]
+        self._type_invariants: dict[str, tuple[Symbol, list[Element]]] = {}  # type_local_name -> (sym, [inv_el])
+        self._all_dfn_p_map: dict[str, tuple[Element, Element]] = {}  # dfn_id -> (dfn_el, p_el)
+        self._manual_sum_candidates: list[tuple[Symbol, Element, Element]] = []
         self._set_families: dict[str, list[tuple[Symbol, str, str]]] = {}  # family -> [(sym, ctor, elem_ty)]
         self._set_family_decls: dict[str, Symbol] = {}  # family -> family-declaration <dfn> Symbol
         self._set_family_deriving: dict[str, str] = {}
@@ -272,7 +274,7 @@ class SpecCompiler:
             if not is_trackable:
                 idx += 1
                 continue
-            # Collect RHS body text strictly AFTER `:=` (so parameter types never pollute body deps)
+            # Collect RHS body text strictly AFTER `:=` (or after `=>` for pattern-matching `def`s)
             body_parts: list[str] = []
             seen_assign = ":=" in lines[idx]
             if seen_assign:
@@ -284,6 +286,8 @@ class SpecCompiler:
                 elif ":=" in lines[j]:
                     seen_assign = True
                     body_parts.append(lines[j].split(":=", 1)[1])
+                elif lines[j].lstrip().startswith("|") and "=>" in lines[j]:
+                    body_parts.append(lines[j].split("=>", 1)[1])
                 j += 1
             body_text = "\n".join(body_parts)
             exact_deps: list[str] = []
@@ -515,6 +519,13 @@ class SpecCompiler:
         return bool(el.classes and self.loaded.invariant_class in el.classes)
 
     def _pass1_discover(self) -> None:
+        # Index all `<dfn id=...>` inside `<p>` blocks (including non-Lean intermediate union concepts)
+        for p_all in find_all(self.loaded.root, "p", self.ignored):
+            for d_all in _dfn_list(p_all, self.ignored):
+                fid = (d_all.get("id") or "").strip()
+                if fid and fid not in self._all_dfn_p_map:
+                    self._all_dfn_p_map[fid] = (d_all, p_all)
+
         prev_p: Element | None = None
         for unit in self.units:
             el = unit.el
@@ -580,6 +591,9 @@ class SpecCompiler:
         for wsym, wp_el, wd_el in self._wrapper_type_els:
             self._infer_wrapper_refined_base(wsym, wp_el, wd_el)
 
+        # Pass 1a0a: Infer constructors for manual sum types (`A <T> is a <V1>, ..., or a <Vk>.`)
+        self._infer_manual_sum_ctors()
+
         # Pass 1a0b: Fallback set-family membership resolution (`is a(n) <set-family-ref>`) for forward/cross links
         for msym, mp_el, md_el, munit in self._deferred_set_family_members:
             if msym.member_of:
@@ -641,15 +655,19 @@ class SpecCompiler:
         for p_el, d_el, ssym in self._sum_els.values():
             parse_sum_ctors(p_el, d_el, ssym, self.reg, self.ignored, self.source_name)
 
-        # Pass 1a2: Resolve `.invariant` blocks to their subject `struct`s (fail-closed if opted in)
+        # Pass 1a2: Resolve `.invariant` blocks to their subject `struct` or `sum` (compiled or manual)
         for inv_unit in self._invariant_units:
-            subj = find_invariant_subject_struct(inv_unit.el, self.reg, self.ignored)
+            subj = find_invariant_subject(inv_unit.el, self.reg, self.ignored)
             if subj is not None:
-                self._struct_invariants.setdefault(subj.local_name, []).append(inv_unit.el)
+                entry = self._type_invariants.get(subj.local_name)
+                if entry is None:
+                    self._type_invariants[subj.local_name] = (subj, [inv_unit.el])
+                else:
+                    entry[1].append(inv_unit.el)
                 subj.invariant_fn = f"{subj.local_name}.Invariant"
             elif inv_unit.scope.opted_in:
                 raise CompileError(
-                    f"Opted-in `.{self.loaded.invariant_class}` block does not reference a local `lean-kind=struct`: "
+                    f"Opted-in `.{self.loaded.invariant_class}` block does not reference a local `struct` or `sum` type: "
                     f"{clean_ws(el_text(inv_unit.el, self.ignored))[:100]!r}",
                     source=self.source_name,
                     line=el_line(inv_unit.el),
@@ -1077,8 +1095,13 @@ class SpecCompiler:
                 sym.refined_base = exp_p[-1].type
             else:
                 sym.refined_base = "String"
+        if manual is not None and kind == "type" and sym.member_of and sym.member_of == self.namespace:
+            # Bikeshed derives `data-lean-member-of` from `Ns.Type` when `lean-ctor` is set; drop namespace-only parent.
+            sym.member_of = None
         if manual is not None and kind == "type" and not sym.refined_type:
             self._wrapper_type_els.append((sym, p_el, d))
+        if manual is not None and kind in ("type", "sum") and not sym.refined_type and p_el.tag == "p":
+            self._manual_sum_candidates.append((sym, p_el, d))
         if manual is None and kind in ("set", "predicate"):
             self._pred_dep_els.append((sym, p_el))
         st_ty = (
@@ -1247,6 +1270,110 @@ class SpecCompiler:
                     sym.refined_base = cand_ty
                     self.reg.register_wrapper_type(sym)
                 break
+
+    def _extract_union_refs(self, p_el: Element, dfn_id: str) -> list[Tok] | None:
+        """Extract variant `<ref>` tokens from first-sentence disjoint-union prose `is [either] a(n) <R1>, ..., or a(n) <Rk>.`."""
+        toks = tokenize_inline(p_el, self.ignored)
+        dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == dfn_id), -1)
+        if dfn_idx < 0:
+            return None
+        after = toks[dfn_idx + 1 :]
+        # Slice to first sentence boundary
+        sent1: list[Tok] = []
+        for t in after:
+            if t.kind == "text" and re.search(r"\.(?:\s|$)", t.val):
+                pre = re.split(r"\.(?:\s+|$)", t.val, maxsplit=1)[0].strip()
+                if pre:
+                    sent1.append(Tok("text", pre))
+                break
+            sent1.append(t)
+        if not sent1:
+            return None
+        if not (sent1[0].kind == "text" and re.match(r"^is\b", sent1[0].val.strip(), flags=re.I)):
+            return None
+        if any(t.kind in ("var", "code", "cp", "byte", "dfn") for t in sent1):
+            return None
+        refs: list[Tok] = []
+        for idx, t in enumerate(sent1):
+            if t.kind == "ref":
+                refs.append(t)
+            elif t.kind == "text":
+                # Allow only copula/articles/disjunction punctuation between variant refs
+                pat = r"^(?:is|either|an?|or|,|\s)*$" if idx == 0 else r"^(?:either|an?|or|,|\s)*$"
+                if not re.match(pat, t.val.strip(), flags=re.I):
+                    return None
+        # Must contain `or` and at least 2 variant refs
+        has_or = any(t.kind == "text" and re.search(r"\bor\b", t.val, flags=re.I) for t in sent1)
+        if len(refs) < 2 or not has_or:
+            return None
+        return refs
+
+    def _infer_manual_sum_ctors(self) -> None:
+        """Infer `CtorSpec` list and variant mapping for manual sum types defined by disjoint-union prose."""
+        for msym, mp_el, _ in self._manual_sum_candidates:
+            if msym.ctors:
+                continue
+            top_refs = self._extract_union_refs(mp_el, msym.id)
+            if not top_refs:
+                continue
+            parent_primary = msym.link_texts[0] if msym.link_texts else msym.local_name
+            line = el_line(mp_el)
+
+            leaves: list[tuple[Symbol, str]] = []
+            visited: set[str] = {msym.id}
+            ok = True
+
+            def expand(ref_toks: list[Tok], cur_parent_primary: str) -> None:
+                nonlocal ok
+                for rt in ref_toks:
+                    if not ok:
+                        return
+                    rsym = self.reg.resolve_tok(rt, line, required=False)
+                    if rsym is not None and rsym.id != msym.id and rsym.kind in ("type", "const", "struct", "sum", "enum"):
+                        leaves.append((rsym, cur_parent_primary))
+                        continue
+                    href = str(rt.meta.get("href") or "").strip()
+                    if href.startswith("#"):
+                        tid = href[1:]
+                        if tid in visited:
+                            ok = False
+                            return
+                        hit = self._all_dfn_p_map.get(tid)
+                        if hit is not None:
+                            sub_d, sub_p = hit
+                            sub_refs = self._extract_union_refs(sub_p, tid)
+                            if sub_refs:
+                                visited.add(tid)
+                                sub_names = dfn_names(sub_d, self.ignored)
+                                sub_primary = sub_names[0] if sub_names else clean_ws(el_text(sub_d, self.ignored))
+                                expand(sub_refs, sub_primary)
+                                continue
+                    ok = False
+                    return
+
+            expand(top_refs, parent_primary)
+            if not ok or len(leaves) < 2:
+                continue
+
+            ctors: list[CtorSpec] = []
+            for vsym, par_primary in leaves:
+                leaf_primary = vsym.link_texts[0] if vsym.link_texts else vsym.local_name
+                if vsym.ctor:
+                    ctor_nm = vsym.ctor
+                elif (
+                    vsym.kind == "const"
+                    and vsym.manual
+                    and "." in vsym.manual
+                    and vsym.manual.rsplit(".", 1)[0].split(".")[-1] == msym.local_name
+                ):
+                    ctor_nm = vsym.manual.rsplit(".", 1)[1]
+                else:
+                    ctor_nm = bs_lean.deriveSumCtorName(leaf_primary, par_primary)
+                payload_ty: str | None = None if vsym.kind == "const" else self.reg.ref_for_lean(vsym)
+                cspec = CtorSpec(spec_id=vsym.id, text=leaf_primary, ctor=ctor_nm, payload_type=payload_ty)
+                ctors.append(cspec)
+                self.reg.manual_sum_variants[vsym.id] = (msym, cspec)
+            msym.ctors = ctors
 
     def _infer_set_family_member_of(self, p_el: Element, dfn_el: Element) -> str | None:
         """Infer set-family parent local name from `is a(n) <set-family-ref>` prose."""
@@ -2213,6 +2340,25 @@ class SpecCompiler:
             if ssym_pre is not None:
                 ssym_pre.fields = fspecs
 
+        # Compile and queue all `<Type>.Invariant` blocks (both `sum` and `struct`) up front so
+        # `reg.pred_deps` / `reg.inv_clause_deps` are populated before state machines and algorithms compile;
+        # `_flush_blocks_topologically()` orders them AFTER all referenced helpers/grammars and BEFORE callers.
+        # Emit sum invariants before struct invariants so nested `<Sum>.Invariant` refs resolve cleanly.
+        ordered_invs = sorted(
+            self._type_invariants.values(),
+            key=lambda pair: (0 if pair[0].kind != "struct" else 1),
+        )
+        for inv_sym, inv_els in ordered_invs:
+            self._emit_block(
+                compile_type_invariant(
+                    inv_els,
+                    inv_sym,
+                    self.reg,
+                    self.ignored,
+                    self.source_name,
+                )
+            )
+
         for unit in self.units:
             el = unit.el
             if id(el) in self._consumed_elements:
@@ -2350,16 +2496,6 @@ class SpecCompiler:
                             default_der = "DecidableEq, Repr, Inhabited" if all_have_defaults else "DecidableEq, Repr"
                             der = el_attr(d, "data-lean-deriving") or el_attr(el, "data-lean-deriving") or default_der
                             self._emit_block(compile_struct(d, sym.local_name, field_specs, der, self.source_name))
-                            if sym.local_name in self._struct_invariants:
-                                self._emit_block(
-                                    compile_struct_invariant(
-                                        self._struct_invariants[sym.local_name],
-                                        sym,
-                                        self.reg,
-                                        self.ignored,
-                                        self.source_name,
-                                    )
-                                )
                     elif sym.kind == "unit":
                         self._emit_block(compile_unit(el, d, sym, self.reg, self.ignored, self.source_name))
                     elif sym.kind == "alias":
@@ -2392,10 +2528,11 @@ class SpecCompiler:
                     line=el_line(el),
                 )
 
-        # Emit grammar rules AFTER all `lean-kind=unit` definitions have populated `sym.unit_meta`
-        # (topological flushing orders blocks cleanly).
+        # Emit grammar rules individually AFTER all `lean-kind=unit` definitions have populated `sym.unit_meta`
+        # so `_flush_blocks_topologically()` can schedule leaf rules (e.g. referenced by `.Invariant`) independently.
         if emitted_grammar:
-            self._emit_block(self._grammar_comp.emit_all())
+            for gblock in self._grammar_comp.emit_blocks():
+                self._emit_block(gblock)
 
     def _emit_heading_dfn(self, unit: ScopedUnit) -> None:
         h_el = unit.el

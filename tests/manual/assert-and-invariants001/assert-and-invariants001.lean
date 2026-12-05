@@ -102,7 +102,7 @@ def ItemRec.hasRaw (x : ItemRec) : Bool :=
 /-- Compiled from `assert-and-invariants001.bs`:L40 (`#item-trim`). -/
 def ItemRec.trimPayload (rec : ItemRec) (_h_assert_1 : ItemRec.hasRaw rec = false) : ItemRec :=
   match _h_sum_1 : rec.payload with
-  | .raw _ => False.elim (by first | (simp_all +zetaDelta; done) | (simp_all +zetaDelta [ItemRec.hasRaw]; done) | (simp_all +zetaDelta [ItemRec.Invariant, ItemRec.isTagged]; done) | (dup_prop_hyps; (try simp +zetaDelta [ItemRec.Invariant, ItemRec.isTagged] at *); simp_all +zetaDelta; done) | (simp_all +zetaDelta [ItemRec.hasRaw, ItemRec.Invariant, ItemRec.isTagged]; done) | (dup_prop_hyps; (try simp +zetaDelta [ItemRec.hasRaw, ItemRec.Invariant, ItemRec.isTagged] at *); simp_all +zetaDelta; done))
+  | .raw _ => False.elim (by first | (simp_all +zetaDelta; done) | (dup_prop_hyps; (try simp +zetaDelta at *); simp_all +zetaDelta; done) | (simp_all +zetaDelta [ItemRec.hasRaw]; done) | (dup_prop_hyps; (try simp +zetaDelta [ItemRec.hasRaw] at *); simp_all +zetaDelta; done) | (dup_prop_hyps; (try simp +zetaDelta [ItemRec.Invariant, ItemRec.isTagged] at *); simp_all +zetaDelta; done) | (dup_prop_hyps; (try simp +zetaDelta [ItemRec.hasRaw, ItemRec.Invariant, ItemRec.isTagged] at *); simp_all +zetaDelta; done))
   | .list items =>
     let items_2 := items.dropLast
     let rec_3 := { rec with payload := .list items_2 }

@@ -3043,7 +3043,9 @@ class ImperativeCompiler:
             inv_sa_fn: str = str(umeta.get("inv_sa_fn") or (sa_simp_defs[0] if sa_simp_defs else ""))
             inv_struct_preds: list[str] = list(umeta.get("inv_struct_preds") or [])
             inv_struct_fn: str = str(umeta.get("inv_struct_fn") or "")
+            inv_direct_preds: list[str] = list(umeta.get("inv_direct_preds") or [])
             inv_struct_deps: list[str] = list(umeta.get("inv_struct_deps") or [])
+            inv_hyps: list[str] = [v for k, v in env.items() if k.startswith("_inv_hyp_")]
 
             def _entry_proof() -> str:
                 e_arms: list[str] = []
@@ -3057,12 +3059,16 @@ class ImperativeCompiler:
                 return f"(by first | {' | '.join(e_arms)})"
 
             def _inv_proof() -> str:
+                anchor = "".join(f"have _ := {h}; " for h in inv_hyps)
                 i_arms: list[str] = ["(simp_all +zetaDelta; done)"]
                 if inv_struct_fn:
                     i_arms.append(f"(simp_all +zetaDelta [{inv_struct_fn}]; done)")
+                    if inv_direct_preds:
+                        direct_list = [inv_struct_fn] + [d for d in inv_direct_preds if d != inv_struct_fn]
+                        i_arms.append(f"(simp_all +zetaDelta [{', '.join(direct_list)}]; done)")
                 if inv_struct_deps and inv_struct_deps != [inv_struct_fn]:
                     i_arms.append(f"(simp_all +zetaDelta [{', '.join(inv_struct_deps)}]; done)")
-                return f"(by first | {' | '.join(i_arms)})"
+                return f"(by {anchor}first | {' | '.join(i_arms)})"
 
             for pp in pre_ps:
                 goal = pp.type
@@ -6323,29 +6329,40 @@ def compile_state_machine_algorithm(
             sa_ro = []
             sa_ro_args = ""
 
-        # 2. Emit `<driver>_inv` (`StepInv`)
+        # 2. Emit `<driver>_inv` (`StepInv`: read-only struct inputs + per-state `stateAssert`;
+        #    mutating parser `env.<primary>` is NOT constrained by post-parse `<Struct>.Invariant` mid-parse)
         inv_fn = f"{driver_base}_inv"
         inv_conjuncts: list[tuple[str, str, Any]] = []  # (prop, kind, meta)
-        if primary_inv_fn and primary_env_field:
-            inv_conjuncts.append((f"{primary_inv_fn} env.{primary_env_field}", "primary_struct", None))
         for op in opt_struct_ro:
             inv_conjuncts.append((f"Option.elim {op.name} True {primary_inv_fn}", "opt_struct", op.name))
         if has_state_asserts:
             inv_conjuncts.append((f"{sa_fn}{sa_ro_args} st env", "state_assert", None))
         inv_body = " ∧ ".join(c[0] for c in inv_conjuncts) if inv_conjuncts else "True"
-        lines.append(f"def {inv_fn}{inv_ro_binders} (st : {state_type}) (env : {env_type}) : Prop :=")
+        inv_st_b = f"(st : {state_type})" if re.search(r"\bst\b", inv_body) else f"(_st : {state_type})"
+        inv_env_b = f"(env : {env_type})" if re.search(r"\benv\b", inv_body) else f"(_env : {env_type})"
+        lines.append(f"def {inv_fn}{inv_ro_binders} {inv_st_b} {inv_env_b} : Prop :=")
         lines.append(f"  {inv_body}")
         lines.append("")
 
-        # 3. Emit `<driver>_initPre` (`InitPre`)
+        # 3. Emit `<driver>_initPre` (`InitPre`: `<driver>_inv` + initial struct input invariants + leading `Assert:` + init eqs)
         param_names = {p.name for p in params if not p.implicit and not p.instance}
+        init_struct_invs: list[str] = []
+        if primary_inv_fn and primary_struct_sym is not None:
+            ro_inv_names = {op.name for op in opt_struct_ro}
+            for p in params:
+                if p.implicit or p.instance or p.name in ro_inv_names:
+                    continue
+                if p.type.startswith("Option ") and p.type[len("Option ") :].strip().split(".")[-1] == primary_struct_sym.local_name:
+                    init_struct_invs.append(f"Option.elim {p.name} True {primary_inv_fn}")
+                elif p.type.split(".")[-1] == primary_struct_sym.local_name:
+                    init_struct_invs.append(f"{primary_inv_fn} {p.name}")
         init_eq_props: list[str] = [f"st = {init_state_expr}"]
         for fld, fty, def_e in env_fields:
             if fld in opt_init_params:
                 init_eq_props.append(f"env.{fld} = {fld}.getD ({{}} : {fty})")
             elif fld not in param_names and not re.search(rf"\b{re.escape(input_p_name)}\b", def_e):
                 init_eq_props.append(f"env.{fld} = {def_e}")
-        init_body_parts = [f"{inv_fn}{inv_ro_args} st env"] + [ta.prop for ta in top_assert_infos] + init_eq_props
+        init_body_parts = [f"{inv_fn}{inv_ro_args} st env"] + init_struct_invs + [ta.prop for ta in top_assert_infos] + init_eq_props
         init_body_text = " ∧ ".join(f"({p})" if "→" in p or "∨" in p else p for p in init_body_parts)
         init_ro: list[ParamSpec] = []
         seen_init_ro: set[str] = set()
@@ -6431,6 +6448,8 @@ def compile_state_machine_algorithm(
                     unpack_lines.append(f"have _h_ro_inv_{cmeta} : Option.elim {cmeta} True {primary_inv_fn} := {proj}")
                     prev_ro = ctor_env.get("_opt_struct_ro", "")
                     ctor_env["_opt_struct_ro"] = f"{prev_ro},{cmeta}" if prev_ro else str(cmeta)
+                    if primary_inv_fn:
+                        ctor_env["_h_struct_inv"] = primary_inv_fn
                 elif ckind == "state_assert" and ais:
                     n_a = len(ais)
                     for idx_a, ai in enumerate(ais):
@@ -6574,7 +6593,8 @@ def compile_state_machine_algorithm(
         lines.append("")
 
         # 6. `InvBundle` abbrev (outer: injectable + context params; inner `∀`: per-call params in `disp_ro ∪ init_ro`)
-        post_inv_expr = f"(fun _env => {primary_inv_fn} _env.{primary_env_field})" if (primary_inv_fn and primary_env_field) else "(fun _ => True)"
+        #    `PostInv` is `fun _ => True` so post-parse `<Struct>.Invariant` proofs remain cleanly decoupled from mid-parse step invariants.
+        post_inv_expr = "(fun _ => True)"
         bundle_outer_ro = [p for p in disp_ro if p.name == inj_pname or p.name in ctx_names]
         bundle_outer_names = {p.name for p in bundle_outer_ro}
         bundle_inner_ro: list[ParamSpec] = []
@@ -6702,27 +6722,37 @@ def compile_state_machine_algorithm(
         if has_state_asserts:
             h_init_base_defs.append(sa_fn)
             sa_simp_defs.append(sa_fn)
-        if primary_inv_fn:
-            h_init_base_defs.append(primary_inv_fn)
-        h_init_extra_defs: list[str] = []
+        h_init_sa_extra_defs: list[str] = []
         # Include any refinement predicate referenced in `stateAssert` (outer defs only: `""` closes via `List.all_nil`)
         for rsym in reg.refined_types.values():
             rfn = reg.ref_for_lean(rsym)
             if rfn in all_sa_text:
                 r_outer, _ = _refinement_simp_items(reg, [rfn])
                 for rf in r_outer:
-                    if rf not in h_init_base_defs and rf not in h_init_extra_defs:
-                        h_init_extra_defs.append(rf)
+                    if rf not in h_init_base_defs and rf not in h_init_sa_extra_defs:
+                        h_init_sa_extra_defs.append(rf)
                     if rf not in sa_simp_defs:
                         sa_simp_defs.append(rf)
         inv_struct_deps: list[str] = reg.collect_transitive_pred_deps([primary_inv_fn]) if primary_inv_fn else []
-        for idp in inv_struct_deps:
-            if idp not in h_init_base_defs and idp not in h_init_extra_defs:
-                h_init_extra_defs.append(idp)
+        inv_direct_preds: list[str] = [
+            idp
+            for idp in inv_struct_deps
+            if idp != primary_inv_fn
+            and (dsym := reg.by_local_name.get(idp) or reg.by_lean_name.get(idp)) is not None
+            and dsym.kind in ("predicate", "alias")
+        ]
+        h_init_inv_extra_defs: list[str] = [
+            idp
+            for idp in inv_struct_deps
+            if idp not in h_init_base_defs and idp not in h_init_sa_extra_defs
+        ]
 
         init_close_arms: list[str] = [f"(simp_all +zetaDelta [{', '.join(h_init_base_defs)}]; done)"]
-        if h_init_extra_defs:
-            full_defs = h_init_base_defs + h_init_extra_defs
+        if h_init_sa_extra_defs:
+            sa_full_defs = h_init_base_defs + h_init_sa_extra_defs
+            init_close_arms.append(f"(simp_all +zetaDelta [{', '.join(sa_full_defs)}]; done)")
+        if h_init_inv_extra_defs:
+            full_defs = h_init_base_defs + h_init_sa_extra_defs + h_init_inv_extra_defs
             init_close_arms.append(f"(simp_all +zetaDelta [{', '.join(full_defs)}]; done)")
         init_close_arms.append("decide")
         init_close = f"(first | {' | '.join(init_close_arms)})"
@@ -6791,6 +6821,7 @@ def compile_state_machine_algorithm(
         sym.unit_meta["inv_inj_pname"] = inj_pname
         sym.unit_meta["inv_struct_name"] = primary_struct_sym.local_name if primary_struct_sym is not None else None
         sym.unit_meta["inv_struct_fn"] = primary_inv_fn
+        sym.unit_meta["inv_direct_preds"] = inv_direct_preds
         sym.unit_meta["inv_struct_deps"] = inv_struct_deps
         sym.unit_meta["inv_struct_preds"] = inv_struct_preds
         sym.unit_meta["inv_pre_params"] = inv_pre_params

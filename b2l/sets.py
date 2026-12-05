@@ -1327,19 +1327,905 @@ def compile_sum(
     return lines
 
 
-def find_invariant_subject_struct(
+def _strip_inv_gloss_and_split_sentences(raw_toks: list[Tok]) -> list[list[Tok]]:
+    """Split an `.invariant` token stream into sentences and strip `, i.e., ...` explanatory glosses."""
+    sentences: list[list[Tok]] = []
+    cur: list[Tok] = []
+    for t in raw_toks:
+        if t.kind != "text":
+            cur.append(t)
+            continue
+        # Split on sentence-ending periods (ignoring `i.e.` / `e.g.`)
+        txt = t.val
+        pos = 0
+        for m in re.finditer(r"(?<!i\.e)(?<!e\.g)\.(?:\s+|$)", txt, flags=re.I):
+            seg = txt[pos : m.start()].strip()
+            if seg:
+                cur.append(Tok("text", seg))
+            if cur:
+                sentences.append(cur)
+                cur = []
+            pos = m.end()
+        tail = txt[pos:]
+        if tail.strip():
+            cur.append(Tok("text", tail))
+    if cur:
+        sentences.append(cur)
+
+    cleaned: list[list[Tok]] = []
+    for sent in sentences:
+        out: list[Tok] = []
+        for t in sent:
+            if t.kind == "text":
+                m_ie = re.search(r"[,;]\s*i\.e\.,?.*$", t.val, flags=re.I)
+                if m_ie:
+                    pre = t.val[: m_ie.start()].strip()
+                    if pre:
+                        out.append(Tok("text", pre))
+                    break
+            out.append(t)
+        if out and out[-1].kind == "text":
+            tl = re.sub(r"\.\s*$", "", out[-1].val).strip()
+            out = out[:-1] + ([Tok("text", tl)] if tl else [])
+        if out:
+            cleaned.append(out)
+    return cleaned
+
+
+def _inv_str_val_expr(expr: str, ty: str, reg: SymbolRegistry) -> str | None:
+    """Return a `String`-typed projection for `expr : ty` (unwrapping wrapper and refined types)."""
+    if reg.find_wrapper_type(ty) is not None:
+        return f"{expr}.val.val"
+    if reg.find_refined_type(ty) is not None:
+        return f"{expr}.val"
+    if ty == "String":
+        return expr
+    return None
+
+
+def _inv_chars_expr(expr: str, ty: str, reg: SymbolRegistry) -> str | None:
+    """Return a `List Char`-typed projection for `expr : ty`."""
+    if ty == "List Char":
+        return expr
+    sv = _inv_str_val_expr(expr, ty, reg)
+    if sv is not None:
+        return f"{sv}.toList"
+    return None
+
+
+def _inv_type_ref_name(sym: Symbol, reg: SymbolRegistry) -> str:
+    """Render a local type symbol name inside the current namespace."""
+    if sym.manual is None:
+        return sym.local_name
+    if reg.namespace and sym.manual == f"{reg.namespace}.{sym.local_name}":
+        return sym.local_name
+    return reg.ref_for_lean(sym)
+
+
+def _is_unary_endomorphism(sym: Symbol) -> bool:
+    """Return True if `sym` is a unary transformation `S -> S` (e.g. a string normalizer)."""
+    if sym.kind != "algorithm":
+        return False
+    exp_ps = explicit_params(sym.params)
+    if len(exp_ps) != 1:
+        return False
+    if sym.elem_fn:
+        return True
+    p_ty = exp_ps[0].type
+    return bool(p_ty and sym.return_type == p_ty)
+
+
+def _record_invariant_deps(
+    inv_name: str,
+    clauses_with_text: list[str],
+    reg: SymbolRegistry,
+) -> None:
+    """Record full and per-clause local predicate dependencies for `inv_name`."""
+    trackable = [
+        lsym.local_name
+        for lsym in reg.local_symbols.values()
+        if lsym.kind in ("set", "predicate", "alias", "lookup-table") and lsym.local_name != inv_name
+    ]
+    all_deps: list[str] = []
+    clause_entries: list[tuple[str, list[str]]] = []
+    for cl in clauses_with_text:
+        c_deps: list[str] = []
+        for lnm in trackable:
+            if re.search(rf"\b{re.escape(lnm)}\b", cl):
+                if lnm not in c_deps:
+                    c_deps.append(lnm)
+                if lnm not in all_deps:
+                    all_deps.append(lnm)
+        clause_entries.append((cl, c_deps))
+    if all_deps:
+        reg.record_pred_deps(inv_name, all_deps)
+    if clause_entries:
+        reg.inv_clause_deps[inv_name] = clause_entries
+
+
+def find_invariant_subject(
     inv_el: Element,
     reg: SymbolRegistry,
     ignored_classes: frozenset[str],
 ) -> Symbol | None:
-    """Identify the local `struct` `Symbol` referenced as the subject of a `.invariant` block."""
+    """Identify the local `struct` or `sum` (including manual sum) `Symbol` referenced as the subject of a `.invariant` block."""
     toks = tokenize_inline(inv_el, ignored_classes)
+    line = el_line(inv_el)
+    for t in toks:
+        if t.kind != "ref":
+            continue
+        rsym = reg.resolve_tok(t, line, required=False)
+        if rsym is None:
+            continue
+        if rsym.spec == reg.current_spec and rsym.kind == "struct" and rsym.field_name is None:
+            return rsym
+        if rsym.spec == reg.current_spec and rsym.kind in ("sum", "type") and rsym.ctors:
+            return rsym
+        par = reg.find_sum_parent_for_variant(rsym)
+        if par is not None and par[0].spec == reg.current_spec:
+            return par[0]
+    return None
+
+
+find_invariant_subject_struct = find_invariant_subject
+
+
+def _compile_inv_rhs_pred_or_transform(
+    lhs_e: str,
+    lhs_ty: str,
+    rhs_toks: list[Tok],
+    neg: bool,
+    reg: SymbolRegistry,
+    line: int,
+) -> str | None:
+    """Compile `[a(n)] [<transform-ref>] <grammar-or-pred-ref>` (or standalone `<transform-ref>` / `<grammar-ref>` / `<pred-ref>`)."""
+    rhs_refs = [t for t in rhs_toks if t.kind == "ref"]
+    if not rhs_refs or any(t.kind in ("var", "code", "cp", "byte") for t in rhs_toks):
+        return None
+    # Verify non-ref text contains only articles/connectors (no unparsed qualifiers)
+    for t in rhs_toks:
+        if t.kind == "text":
+            if not re.match(r"^(?:a|an|the|string|that|is|and|\s)*$", t.val.strip(), flags=re.I):
+                return None
+
+    transforms: list[Symbol] = []
+    grammars: list[Symbol] = []
+    preds: list[Symbol] = []
+    for r in rhs_refs:
+        rs = reg.resolve_tok(r, line, required=False)
+        if rs is None:
+            return None
+        if rs.kind == "grammar":
+            grammars.append(rs)
+        elif rs.kind in ("predicate", "alias", "set"):
+            preds.append(rs)
+        elif _is_unary_endomorphism(rs):
+            transforms.append(rs)
+        else:
+            return None
+
+    parts: list[str] = []
+    sv = _inv_str_val_expr(lhs_e, lhs_ty, reg)
+    for gs in grammars:
+        gfn = reg.ref_for_lean(gs)
+        arg = sv if sv is not None else lhs_e
+        parts.append(f"¬ {gfn} {arg}" if neg else f"{gfn} {arg}")
+    for ps in preds:
+        pfn = reg.ref_for_lean(ps)
+        exp_ps = explicit_params(ps.params)
+        p_ty = exp_ps[-1].type if exp_ps else ""
+        if p_ty == "String" and sv is not None:
+            arg = sv
+        else:
+            arg = lhs_e
+        parts.append(f"{pfn} {arg} = {'false' if neg else 'true'}")
+    for ts in transforms:
+        tfn = reg.ref_for_lean(ts)
+        arg = sv if sv is not None else lhs_e
+        op = "≠" if (neg and not grammars and not preds) else "="
+        # Emit `f x = x` (not `x = f x`) so `simp_all` never loops rewriting `x ↦ f x ↦ f (f x) ...`!
+        parts.append(f"{tfn} {arg} {op} {arg}")
+    if not parts:
+        return None
+    return " ∧ ".join(parts)
+
+
+def _split_sum_variant_clauses(toks: list[Tok]) -> list[list[Tok]]:
+    """Split conjoined predicate clauses on a sum-type variant (`... and does not ...` / `..., and has ...`)."""
+    starter_re = re.compile(r"^(?:does\s+not|do\s+not|never|contains?|only\s+contains|consists?|has|is|'s)\b", flags=re.I)
+    clauses: list[list[Tok]] = []
+    cur: list[Tok] = []
+    for idx, t in enumerate(toks):
+        if t.kind == "text":
+            m = re.search(r"(?:,\s*and\s+|,\s+|\s+and\s+)", t.val, flags=re.I)
+            if m:
+                pre = t.val[: m.start()].strip()
+                post = t.val[m.end() :].strip()
+                next_txt = post or (
+                    toks[idx + 1].val.strip() if idx + 1 < len(toks) and toks[idx + 1].kind == "text" else ""
+                )
+                if starter_re.match(next_txt):
+                    if pre:
+                        cur.append(Tok("text", pre))
+                    if cur:
+                        clauses.append(cur)
+                        cur = []
+                    if post:
+                        cur.append(Tok("text", post))
+                    continue
+        cur.append(t)
+    if cur:
+        clauses.append(cur)
+    return clauses
+
+
+def compile_sum_invariant(
+    inv_els: list[Element],
+    sum_sym: Symbol,
+    reg: SymbolRegistry,
+    ignored_classes: frozenset[str],
+    source: str,
+) -> list[str]:
+    """Compile one or more normative `.invariant` blocks for a sum type into `def <Sum>.Invariant : <Sum> → Prop`."""
+    first_line = el_line(inv_els[0])
+    ctors = sum_sym.ctors or []
+    ctor_clauses: dict[str, list[str]] = {}
+    all_clause_strs: list[str] = []
+
+    for inv_el in inv_els:
+        line = el_line(inv_el)
+        raw_toks = tokenize_inline(inv_el, ignored_classes)
+        for sent in _strip_inv_gloss_and_split_sentences(raw_toks):
+            # Locate the variant `<ref>` belonging to `sum_sym`
+            var_idx: int | None = None
+            matched_ctor: CtorSpec | None = None
+            for idx, t in enumerate(sent):
+                if t.kind != "ref":
+                    continue
+                rs = reg.resolve_tok(t, line, required=False)
+                if rs is None:
+                    continue
+                par = reg.find_sum_parent_for_variant(rs)
+                if par is not None and par[0].id == sum_sym.id:
+                    var_idx = idx
+                    matched_ctor = par[1]
+                    break
+            if var_idx is None or matched_ctor is None:
+                raise CompileError(
+                    f"Sum invariant block does not reference a variant of '{sum_sym.local_name}': {tok_str(sent)}",
+                    source=source,
+                    line=line,
+                )
+
+            payload_ty = matched_ctor.payload_type or ""
+            var_nm = "_x"
+            after_var = sent[var_idx + 1 :]
+            for cl_toks in _split_sum_variant_clauses(after_var):
+                cl_prop = _compile_sum_variant_clause(cl_toks, var_nm, payload_ty, reg, line, source, sum_sym.local_name)
+                ctor_clauses.setdefault(matched_ctor.ctor, []).append(cl_prop)
+                all_clause_strs.append(cl_prop)
+
+    inv_name = f"{sum_sym.local_name}.Invariant"
+    sum_sym.invariant_fn = inv_name
+    sum_ty = _inv_type_ref_name(sum_sym, reg)
+    _record_invariant_deps(inv_name, all_clause_strs, reg)
+
+    out = [
+        f"/-- Invariant compiled from `{source}`:L{first_line}. -/",
+        f"def {inv_name} : {sum_ty} → Prop",
+    ]
+    if ctors:
+        for c in ctors:
+            cls = ctor_clauses.get(c.ctor)
+            if cls:
+                pat = f".{c.ctor} _x" if c.payload_type else f".{c.ctor}"
+                out.append(f"  | {pat} => {' ∧ '.join(cls)}")
+            else:
+                pat = f".{c.ctor} _" if c.payload_type else f".{c.ctor}"
+                out.append(f"  | {pat} => True")
+    else:
+        for cnm, cls in ctor_clauses.items():
+            out.append(f"  | .{cnm} _x => {' ∧ '.join(cls)}")
+        out.append("  | _ => True")
+    return out
+
+
+def _compile_sum_variant_clause(
+    cl_toks: list[Tok],
+    var_nm: str,
+    payload_ty: str,
+    reg: SymbolRegistry,
+    line: int,
+    source: str,
+    sum_name: str,
+) -> str:
+    """Compile one invariant clause about a sum variant payload `_x : payload_ty`."""
+    cl_txt = " ".join(t.val.lower() for t in cl_toks if t.kind == "text").strip()
+    cl_refs = [t for t in cl_toks if t.kind == "ref"]
+
+    # 1. Negative element membership: `does not contain [any|a|an] <pred-ref>` / `never contains ...` / `contains no <pred-ref>`
+    if re.search(r"\b(?:does\s+not\s+contain|do\s+not\s+contain|never\s+contains?|contains?\s+no)\b", cl_txt):
+        pred_syms = [
+            rs
+            for r in cl_refs
+            if (rs := reg.resolve_tok(r, line, required=False)) is not None and rs.kind in ("set", "predicate", "alias")
+        ]
+        if len(pred_syms) == 1:
+            pfn = reg.ref_for_lean(pred_syms[0])
+            chars_e = _inv_chars_expr(var_nm, payload_ty, reg)
+            if chars_e is not None:
+                return f"∀ _c ∈ {chars_e}, {pfn} _c = false"
+            if payload_ty.startswith("List "):
+                return f"∀ _c ∈ {var_nm}, {pfn} _c = false"
+
+    # 2. Positive universal element membership: `contains only <pred-ref>` / `only contains <pred-ref>` / `consists [only] of <pred-ref>`
+    if re.search(r"\b(?:contains?\s+only|only\s+contains?|consists?\s+(?:only\s+)?of)\b", cl_txt):
+        pred_syms = [
+            rs
+            for r in cl_refs
+            if (rs := reg.resolve_tok(r, line, required=False)) is not None and rs.kind in ("set", "predicate", "alias")
+        ]
+        if len(pred_syms) == 1:
+            pfn = reg.ref_for_lean(pred_syms[0])
+            chars_e = _inv_chars_expr(var_nm, payload_ty, reg)
+            if chars_e is not None:
+                return f"∀ _c ∈ {chars_e}, {pfn} _c = true"
+            if payload_ty.startswith("List "):
+                return f"∀ _c ∈ {var_nm}, {pfn} _c = true"
+
+    # 3. Exact length / element count: `has <N> <noun/ref>` / `'s size is <N>` / `has length <N>`
+    m_len = re.search(r"\b(?:has\s+(?:a\s+)?(?:(?:size|length)\s+(?:of\s+)?)?|'s\s+(?:size|length)\s+is\s+)(\d+)\b", cl_txt)
+    if m_len:
+        n_val = int(m_len.group(1))
+        if payload_ty.startswith("List "):
+            return f"{var_nm}.length = {n_val}"
+        chars_e = _inv_chars_expr(var_nm, payload_ty, reg)
+        if chars_e is not None:
+            return f"{chars_e}.length = {n_val}"
+
+    # 4. Non-empty / empty check
+    if re.match(r"^is\s+(?:non-empty|not\s+(?:the\s+)?empty(?:\s+string)?)$", cl_txt) and not cl_refs:
+        if payload_ty.startswith("List "):
+            return f"{var_nm} ≠ []"
+        sv = _inv_str_val_expr(var_nm, payload_ty, reg)
+        if sv is not None:
+            return f'{sv} ≠ ""'
+
+    # 5. Copula predicate / grammar / transform check (`is [not] [a(n)] [<transform>] <grammar/pred>`)
+    for i, t in enumerate(cl_toks):
+        if t.kind == "text":
+            m_v = re.search(r"\b(?:is\s+not|is\s+never|is\s+always|is)\b", t.val, flags=re.I)
+            if m_v:
+                v_str = m_v.group(0).lower()
+                neg = ("not" in v_str) or ("never" in v_str)
+                tail_txt = t.val[m_v.end() :].strip()
+                rhs_toks = ([Tok("text", tail_txt)] if tail_txt else []) + cl_toks[i + 1 :]
+                pt = _compile_inv_rhs_pred_or_transform(var_nm, payload_ty, rhs_toks, neg, reg, line)
+                if pt is not None:
+                    return pt
+                break
+
+    raise CompileError(
+        f"Unrecognized sum-variant invariant clause for '{sum_name}': {tok_str(cl_toks)}",
+        source=source,
+        line=line,
+    )
+
+
+_INV_CLAUSE_STARTER_RE = re.compile(
+    r"^(?:its|it|is|are|does|do|has|have|never|always|satisfies|satisfy)\b",
+    flags=re.I,
+)
+
+
+def _starts_inv_clause(toks: list[Tok], struct_sym: Symbol, reg: SymbolRegistry, line: int) -> bool:
+    """Return True if `toks` begins a standalone/conjoined invariant clause (not an Oxford-comma list item)."""
+    if not toks:
+        return False
+    first = toks[0]
+    if first.kind == "text":
+        t = first.val.lstrip()
+        if _INV_CLAUSE_STARTER_RE.match(t):
+            return True
+        if re.match(r"^(?:a|an|the)$", t.strip(), flags=re.I) and len(toks) >= 2 and toks[1].kind == "ref":
+            rs = reg.resolve_tok(toks[1], line, required=False)
+            if rs is not None and rs.id == struct_sym.id:
+                return True
+    elif first.kind == "ref":
+        rs = reg.resolve_tok(first, line, required=False)
+        if rs is not None and rs.kind in ("predicate", "alias"):
+            return True
+    return False
+
+
+def _split_inv_conjuncts(toks: list[Tok], struct_sym: Symbol, reg: SymbolRegistry, line: int) -> list[list[Tok]]:
+    """Split a compound invariant predicate list into individual clauses while preserving Oxford lists and compound subjects."""
+    # Pass 1: split on commas (with optional trailing `and`) only when the right side starts a new clause.
+    comma_parts: list[list[Tok]] = []
+    cur: list[Tok] = []
+    for idx, t in enumerate(toks):
+        if t.kind != "text" or "," not in t.val:
+            cur.append(t)
+            continue
+        # Iterate through commas inside this text token
+        rem = t.val
+        while "," in rem:
+            c_pos = rem.find(",")
+            before = rem[:c_pos].strip()
+            after = rem[c_pos + 1 :].lstrip()
+            after_no_and = re.sub(r"^and\s+", "", after, flags=re.I)
+            probe: list[Tok] = ([Tok("text", after_no_and)] if after_no_and else []) + toks[idx + 1 :]
+            if _starts_inv_clause(probe, struct_sym, reg, line):
+                if before:
+                    cur.append(Tok("text", before))
+                if cur:
+                    comma_parts.append(cur)
+                    cur = []
+                rem = after_no_and
+            else:
+                # Keep this comma inside the current clause (e.g. Oxford list `a X, a Y, or a Z`)
+                cur.append(Tok("text", rem[: c_pos + 1]))
+                rem = rem[c_pos + 1 :]
+        if rem.strip():
+            cur.append(Tok("text", rem))
+    if cur:
+        comma_parts.append(cur)
+
+    # Pass 2: split any remaining un-comma'd ` and ` that introduces a new clause starter
+    out: list[list[Tok]] = []
+    for part in comma_parts:
+        sub_cur: list[Tok] = []
+        for idx, t in enumerate(part):
+            if t.kind != "text":
+                sub_cur.append(t)
+                continue
+            rem = t.val
+            while True:
+                m_and = re.search(r"\band\b", rem, flags=re.I)
+                if not m_and:
+                    break
+                before = rem[: m_and.start()].strip()
+                after = rem[m_and.end() :].lstrip()
+                probe = ([Tok("text", after)] if after else []) + part[idx + 1 :]
+                if _starts_inv_clause(probe, struct_sym, reg, line):
+                    if before:
+                        sub_cur.append(Tok("text", before))
+                    if sub_cur:
+                        out.append(sub_cur)
+                        sub_cur = []
+                    rem = after
+                else:
+                    sub_cur.append(Tok("text", rem[: m_and.end()]))
+                    rem = rem[m_and.end() :]
+            if rem.strip():
+                sub_cur.append(Tok("text", rem))
+        if sub_cur:
+            out.append(sub_cur)
+    return out
+
+
+def _negate_inv_prop(prop: str) -> str:
+    """Negate a compiled invariant `Prop` cleanly (`= true` <-> `= false`, `=` <-> `≠`, or `¬ (...)`)."""
+    p = prop.strip()
+    if p.endswith(" = true"):
+        return p[: -len(" = true")] + " = false"
+    if p.endswith(" = false"):
+        return p[: -len(" = false")] + " = true"
+    return f"¬ ({p})"
+
+
+def _match_sum_variants(
+    toks: list[Tok],
+    sum_sym: Symbol,
+    reg: SymbolRegistry,
+    line: int,
+) -> list[CtorSpec] | None:
+    """Match one or more `or`-separated variant refs (or `list`) for `sum_sym`; return None if `toks` contains other content."""
+    ctors = sum_sym.ctors or []
+    if not ctors:
+        return None
+    if any(t.kind in ("var", "code", "cp", "byte") for t in toks):
+        return None
+    for t in toks:
+        if t.kind == "text":
+            if not re.match(r"^(?:a|an|the|or|either|list|,|\s)*$", t.val.strip(), flags=re.I):
+                return None
+
+    matched: list[CtorSpec] = []
     for t in toks:
         if t.kind == "ref":
-            rsym = reg.resolve_tok(t, el_line(inv_el), required=False)
-            if rsym is not None and rsym.spec == reg.current_spec and rsym.kind == "struct" and rsym.field_name is None:
-                return rsym
-    return None
+            rs = reg.resolve_tok(t, line, required=False)
+            c_hit: CtorSpec | None = None
+            if rs is not None:
+                par = reg.find_sum_parent_for_variant(rs)
+                if par is not None and par[0].id == sum_sym.id:
+                    c_hit = par[1]
+                elif rs.member_of == sum_sym.local_name and rs.ctor:
+                    c_hit = next((c for c in ctors if c.ctor == rs.ctor), None)
+            if c_hit is None and ((t.lt or t.val).lower().strip() == "list" or (rs is not None and rs.lean_name == "List")):
+                c_hit = next((c for c in ctors if c.is_list), None)
+            if c_hit is None:
+                return None
+            if c_hit not in matched:
+                matched.append(c_hit)
+        elif t.kind == "text" and re.search(r"\blist\b", t.val, flags=re.I):
+            list_c = next((c for c in ctors if c.is_list), None)
+            if list_c is not None and list_c not in matched:
+                matched.append(list_c)
+    return matched if matched else None
+
+
+def _emit_sum_variant_prop(
+    lhs_e: str,
+    is_opt: bool,
+    sum_sym: Symbol,
+    matched: list[CtorSpec],
+    neg: bool,
+) -> str:
+    """Emit a Lean `Prop` testing whether `lhs_e` (of type `sum_sym` or `Option sum_sym`) is / is not in `matched`."""
+    parts: list[str] = []
+    is_manual = sum_sym.manual is not None
+    for c in matched:
+        if not is_manual:
+            cap = c.ctor[0].upper() + c.ctor[1:]
+            want = "false" if neg else "true"
+            if is_opt:
+                parts.append(f"(∀ _v, {lhs_e} = some _v → {sum_sym.local_name}.is{cap} _v = {want})")
+            else:
+                parts.append(f"{sum_sym.local_name}.is{cap} {lhs_e} = {want}")
+        else:
+            if neg:
+                if c.payload_type is None:
+                    parts.append(f"{lhs_e} ≠ some .{c.ctor}" if is_opt else f"{lhs_e} ≠ .{c.ctor}")
+                else:
+                    parts.append(
+                        f"(∀ _v, {lhs_e} ≠ some (.{c.ctor} _v))" if is_opt else f"(∀ _v, {lhs_e} ≠ .{c.ctor} _v)"
+                    )
+            else:
+                if c.payload_type is None:
+                    parts.append(f"{lhs_e} = some .{c.ctor}" if is_opt else f"{lhs_e} = .{c.ctor}")
+                else:
+                    parts.append(
+                        f"(∃ _v, {lhs_e} = some (.{c.ctor} _v))" if is_opt else f"(∃ _v, {lhs_e} = .{c.ctor} _v)"
+                    )
+    joiner = " ∧ " if neg else " ∨ "
+    return joiner.join(parts)
+
+
+def _extract_leading_fields(
+    toks: list[Tok],
+    struct_sym: Symbol,
+    field_by_name: dict[str, FieldSpec],
+    reg: SymbolRegistry,
+    line: int,
+) -> tuple[list[tuple[str, str]], list[Tok]] | None:
+    """Extract leading `its <f1> [and <f2>...]` or `(?:a|an|the) <Struct>'s <f1> [and <f2>...]` subjects."""
+    if not toks:
+        return None
+    idx = 0
+    # Form A: `its <field-ref> ...`
+    if toks[0].kind == "text" and re.match(r"^its$", toks[0].val.strip(), flags=re.I):
+        idx = 1
+    # Form B: `[a|an|the] <Struct>'s <field-ref> ...`
+    else:
+        s_pos = 0
+        if toks[0].kind == "text" and re.match(r"^(?:a|an|the)$", toks[0].val.strip(), flags=re.I):
+            s_pos = 1
+        if (
+            s_pos + 1 < len(toks)
+            and toks[s_pos].kind == "ref"
+            and toks[s_pos + 1].kind == "text"
+            and toks[s_pos + 1].val.lstrip().startswith("'s")
+        ):
+            rs = reg.resolve_tok(toks[s_pos], line, required=False)
+            if rs is not None and rs.id == struct_sym.id:
+                rem_s = toks[s_pos + 1].val.lstrip()[2:].strip()
+                if rem_s:
+                    return None
+                idx = s_pos + 2
+            else:
+                return None
+        else:
+            return None
+
+    subjects: list[tuple[str, str]] = []
+    while idx < len(toks):
+        if toks[idx].kind != "ref":
+            break
+        fsym = reg.resolve_tok(toks[idx], line, required=False)
+        if fsym is None or not fsym.field_name or fsym.member_of != struct_sym.local_name:
+            break
+        fspec = field_by_name.get(fsym.field_name)
+        fty = fspec.type if fspec is not None else (fsym.type or "")
+        subjects.append((f"u.{fsym.field_name}", fty))
+        idx += 1
+        # Check for compound subject connector (`and`, `, and`, `,`, `and its`) followed by another field ref
+        if (
+            idx + 1 < len(toks)
+            and toks[idx].kind == "text"
+            and re.match(r"^(?:,?\s*and(?:\s+its)?|,)$", toks[idx].val.strip(), flags=re.I)
+            and toks[idx + 1].kind == "ref"
+        ):
+            nxt_sym = reg.resolve_tok(toks[idx + 1], line, required=False)
+            if nxt_sym is not None and nxt_sym.field_name and nxt_sym.member_of == struct_sym.local_name:
+                idx += 1
+                continue
+        break
+    if not subjects:
+        return None
+    return subjects, toks[idx:]
+
+
+def _compile_struct_inv_clause(
+    clause_toks: list[Tok],
+    default_subjects: list[tuple[str, str]],
+    struct_sym: Symbol,
+    field_by_name: dict[str, FieldSpec],
+    reg: SymbolRegistry,
+    ec: Any,
+    env: dict[str, str],
+    line: int,
+    source: str,
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Compile one atomic struct invariant clause, returning `(props, resolved_subjects)`."""
+    toks = list(clause_toks)
+    if not toks:
+        return [], default_subjects
+
+    # Check explicit `is not the case that <subclause>` / `it is not the case that <subclause>`
+    if toks[0].kind == "text":
+        m_nc = re.match(r"^(?:it\s+)?is\s+not\s+the\s+case\s+that\b", toks[0].val.strip(), flags=re.I)
+        if m_nc:
+            rem_nc = toks[0].val.strip()[m_nc.end() :].strip()
+            sub_toks = ([Tok("text", rem_nc)] if rem_nc else []) + toks[1:]
+            sub_props, sub_subjs = _compile_struct_inv_clause(
+                sub_toks, [("u", struct_sym.local_name)], struct_sym, field_by_name, reg, ec, env, line, source
+            )
+            return [_negate_inv_prop(" ∧ ".join(sub_props))], sub_subjs
+
+    # 1. Check explicit leading subject override (`its <field>`, `the <Struct>'s <field>`, `the <Struct>`, `it`)
+    subjects = list(default_subjects)
+    saw_it = False
+    fld_ext = _extract_leading_fields(toks, struct_sym, field_by_name, reg, line)
+    if fld_ext is not None:
+        subjects, rest = fld_ext
+    else:
+        s_pos = 0
+        if toks[0].kind == "text" and re.match(r"^(?:a|an|the)$", toks[0].val.strip(), flags=re.I):
+            s_pos = 1
+        if s_pos < len(toks) and toks[s_pos].kind == "ref":
+            rs0 = reg.resolve_tok(toks[s_pos], line, required=False)
+            if rs0 is not None and rs0.id == struct_sym.id:
+                subjects = [("u", struct_sym.local_name)]
+                rest = toks[s_pos + 1 :]
+            else:
+                rest = toks
+        elif toks[0].kind == "text" and re.match(r"^it\b", toks[0].val.strip(), flags=re.I):
+            saw_it = True
+            rem_it = re.sub(r"^it\b", "", toks[0].val.strip(), count=1, flags=re.I).strip()
+            rest = ([Tok("text", rem_it)] if rem_it else []) + toks[1:]
+        else:
+            rest = toks
+
+    if not rest:
+        raise CompileError(
+            f"Empty predicate in invariant clause for '{struct_sym.local_name}': {tok_str(clause_toks)}",
+            source=source,
+            line=line,
+        )
+
+    rest_txt = " ".join(t.val.lower() for t in rest if t.kind == "text").strip()
+    rest_refs = [t for t in rest if t.kind == "ref"]
+
+    # 2. Form V1: `satisfies [the] <Type-ref>['s] invariant(s)`
+    if re.search(r"\bsatisfies\b", rest_txt) and re.search(r"\binvariants?\b", rest_txt) and len(rest_refs) == 1:
+        tsym = reg.resolve_tok(rest_refs[0], line, required=False)
+        if tsym is not None and tsym.invariant_fn:
+            # Resolve `it` to the subject whose type (or Option inner type) matches `tsym`
+            eff_subjects = subjects
+            if saw_it:
+                matching = [
+                    (e, ty)
+                    for e, ty in subjects
+                    if (ty[7:].strip() if ty.startswith("Option ") else ty).split(".")[-1] == tsym.local_name
+                ]
+                if matching:
+                    eff_subjects = matching
+            out_props: list[str] = []
+            for lhs_e, lhs_ty in eff_subjects:
+                if lhs_ty.startswith("Option "):
+                    out_props.append(f"Option.elim {lhs_e} True {tsym.invariant_fn}")
+                else:
+                    out_props.append(f"{tsym.invariant_fn} {lhs_e}")
+            return out_props, eff_subjects
+
+    # 3. Form V2: `[does not | never] (satisfy|satisfies|have|has) [a|an] <pred-ref>` OR bare verb-phrase `<pred-ref>`
+    if len(rest_refs) == 1 and not any(t.kind in ("var", "code", "cp", "byte") for t in rest):
+        if re.match(
+            r"^(?:(?:does\s+not\s+|do\s+not\s+|never\s+|always\s+)?(?:satisfy|satisfies|have|has)(?:\s+an?)?|\s*)$",
+            rest_txt,
+        ):
+            psym = reg.resolve_tok(rest_refs[0], line, required=False)
+            if psym is not None and psym.kind in ("predicate", "alias", "set"):
+                neg = bool(re.search(r"\b(?:not|never)\b", rest_txt))
+                pfn = reg.ref_for_lean(psym)
+                exp_ps = explicit_params(psym.params)
+                p_ty = exp_ps[-1].type if exp_ps else ""
+                if p_ty.split(".")[-1] == struct_sym.local_name:
+                    return [f"{pfn} u = {'false' if neg else 'true'}"], [("u", struct_sym.local_name)]
+                out_props = []
+                for lhs_e, lhs_ty in subjects:
+                    sv = _inv_str_val_expr(lhs_e, lhs_ty, reg)
+                    arg = sv if (p_ty == "String" and sv is not None) else lhs_e
+                    out_props.append(f"{pfn} {arg} = {'false' if neg else 'true'}")
+                return out_props, subjects
+
+    # 4. Copula `is` / `are` forms
+    neg = False
+    rhs_toks: list[Tok] = []
+    found_verb = False
+    for i, t in enumerate(rest):
+        if t.kind == "text":
+            m_v = re.search(
+                r"\b(?:(?:is|are)\s+always\s+not|(?:is|are)\s+never|(?:is|are)\s+always|never\s+has|always\s+has|(?:is|are)\s+not|is|are)\b",
+                t.val,
+                flags=re.I,
+            )
+            if m_v:
+                v_str = m_v.group(0).lower()
+                neg = ("not" in v_str) or ("never" in v_str)
+                tail_txt = t.val[m_v.end() :].strip()
+                rhs_toks = ([Tok("text", tail_txt)] if tail_txt else []) + rest[i + 1 :]
+                found_verb = True
+                break
+    if not found_verb:
+        raise CompileError(
+            f"Unrecognized invariant predicate phrasing for '{struct_sym.local_name}': {tok_str(clause_toks)}",
+            source=source,
+            line=line,
+        )
+
+    out_props = []
+    for lhs_e, lhs_ty in subjects:
+        concl = _compile_struct_inv_copula_rhs(
+            lhs_e, lhs_ty, rhs_toks, neg, struct_sym, field_by_name, reg, ec, env, line, source
+        )
+        out_props.append(concl)
+    return out_props, subjects
+
+
+def _compile_struct_inv_copula_rhs(
+    lhs_e: str,
+    lhs_ty: str,
+    rhs_toks: list[Tok],
+    neg: bool,
+    struct_sym: Symbol,
+    field_by_name: dict[str, FieldSpec],
+    reg: SymbolRegistry,
+    ec: Any,
+    env: dict[str, str],
+    line: int,
+    source: str,
+) -> str:
+    """Compile the RHS of `<lhs> is/are [not] <rhs_toks>` for a single struct/field subject."""
+    rhs_refs = [t for t in rhs_toks if t.kind == "ref"]
+    rhs_txt = " ".join(t.val.lower() for t in rhs_toks if t.kind == "text").strip()
+
+    # 4a. `only when <cond>` / `only if <cond>` (e.g. `is an empty value only when the record's kind is "local"`)
+    ow_split: tuple[list[Tok], list[Tok]] | None = None
+    for idx, t in enumerate(rhs_toks):
+        if t.kind == "text":
+            m_ow = re.search(r"\bonly\s+(?:when|if)\b", t.val, flags=re.I)
+            if m_ow:
+                pre = t.val[: m_ow.start()].strip()
+                post = t.val[m_ow.end() :].strip()
+                lhs_part = rhs_toks[:idx] + ([Tok("text", pre)] if pre else [])
+                cond_part = ([Tok("text", post)] if post else []) + rhs_toks[idx + 1 :]
+                ow_split = (lhs_part, cond_part)
+                break
+    if ow_split is not None and not neg:
+        var_part, cond_part = ow_split
+        is_opt = lhs_ty.startswith("Option ")
+        inner_ty = lhs_ty[7:].strip() if is_opt else lhs_ty
+        sum_sym = reg.find_sum_type(inner_ty)
+        if sum_sym is not None:
+            matched_v = _match_sum_variants(var_part, sum_sym, reg, line)
+            if matched_v is not None and len(matched_v) == 1:
+                c = matched_v[0]
+                cond_props, _ = _compile_struct_inv_clause(
+                    cond_part, [("u", struct_sym.local_name)], struct_sym, field_by_name, reg, ec, env, line, source
+                )
+                cond_s = " ∧ ".join(cond_props)
+                if sum_sym.manual is None:
+                    cap = c.ctor[0].upper() + c.ctor[1:]
+                    if is_opt:
+                        return f"(∀ _v, {lhs_e} = some _v → {sum_sym.local_name}.is{cap} _v = true → {cond_s})"
+                    return f"({sum_sym.local_name}.is{cap} {lhs_e} = true → {cond_s})"
+                if c.payload_type is None:
+                    ant = f"{lhs_e} = some .{c.ctor}" if is_opt else f"{lhs_e} = .{c.ctor}"
+                    return f"({ant} → {cond_s})"
+                ant = f"{lhs_e} = some (.{c.ctor} _v)" if is_opt else f"{lhs_e} = .{c.ctor} _v"
+                return f"(∀ _v, {ant} → {cond_s})"
+
+    # 4b. `null` / `non-null`
+    if not rhs_refs and not any(t.kind in ("var", "code", "cp", "byte") for t in rhs_toks):
+        if rhs_txt == "null":
+            return f"{lhs_e}.isSome = true" if neg else f"{lhs_e} = none"
+        if rhs_txt == "non-null":
+            return f"{lhs_e} = none" if neg else f"{lhs_e}.isSome = true"
+        if rhs_txt in ("the empty string", "empty string"):
+            val_e = _inv_str_val_expr(lhs_e, lhs_ty, reg) or lhs_e
+            return f'{val_e} ≠ ""' if neg else f'{val_e} = ""'
+
+    # 4c. String literal: `"<code>lit</code>"`
+    codes = [t for t in rhs_toks if t.kind == "code"]
+    if len(codes) == 1 and not rhs_refs and re.match(r'^[""\u201c\u201d\s]*$', rhs_txt):
+        val_e = _inv_str_val_expr(lhs_e, lhs_ty, reg) or lhs_e
+        lit = lean_str(codes[0].val)
+        return f"{val_e} ≠ {lit}" if neg else f"{val_e} = {lit}"
+
+    # 4d. Function/table equality: `[the] <fn-ref> (?:for|of) <arg-toks>`
+    for idx, t in enumerate(rhs_toks):
+        if t.kind == "text":
+            m_fo = re.search(r"\b(?:for|of)\b", t.val, flags=re.I)
+            if m_fo:
+                pre_t = t.val[: m_fo.start()].strip()
+                post_t = t.val[m_fo.end() :].strip()
+                fn_part = rhs_toks[:idx] + ([Tok("text", pre_t)] if pre_t else [])
+                arg_part = ([Tok("text", post_t)] if post_t else []) + rhs_toks[idx + 1 :]
+                fn_refs = [r for r in fn_part if r.kind == "ref"]
+                fn_txt = " ".join(x.val.lower() for x in fn_part if x.kind == "text").strip()
+                if len(fn_refs) == 1 and re.match(r"^(?:the|a|an)?$", fn_txt):
+                    fsym = reg.resolve_tok(fn_refs[0], line, required=False)
+                    if fsym is not None and fsym.kind in ("lookup-table", "algorithm", "predicate", "alias"):
+                        arg_ext = _extract_leading_fields(arg_part, struct_sym, field_by_name, reg, line)
+                        arg_e: str | None = None
+                        arg_ty = ""
+                        if arg_ext is not None and len(arg_ext[0]) == 1 and not arg_ext[1]:
+                            arg_e, arg_ty = arg_ext[0][0]
+                        elif len(arg_part) == 1 and arg_part[0].kind == "text" and arg_part[0].val.strip().lower() == "it":
+                            arg_e, arg_ty = "u", struct_sym.local_name
+                        if arg_e is not None:
+                            exp_ps = explicit_params(fsym.params)
+                            want_arg_ty = exp_ps[-1].type if exp_ps else ""
+                            if want_arg_ty == "String":
+                                arg_e = _inv_str_val_expr(arg_e, arg_ty, reg) or arg_e
+                            call_e = f"{reg.ref_for_lean(fsym)} {arg_e}"
+                            ret_ty = fsym.return_type or ""
+                            lhs_cmp = lhs_e
+                            rhs_cmp = call_e
+                            if lhs_ty.startswith("Option ") and ret_ty and not ret_ty.startswith("Option "):
+                                rhs_cmp = f"some ({call_e})"
+                            elif ret_ty == "String" and _inv_str_val_expr(lhs_e, lhs_ty, reg) is not None:
+                                lhs_cmp = _inv_str_val_expr(lhs_e, lhs_ty, reg) or lhs_e
+                            return f"{lhs_cmp} ≠ {rhs_cmp}" if neg else f"{lhs_cmp} = {rhs_cmp}"
+                break
+
+    # 4e. Sum-variant membership (`Option <Sum>` or `<Sum>`)
+    is_opt = lhs_ty.startswith("Option ")
+    inner_ty = lhs_ty[7:].strip() if is_opt else lhs_ty
+    sum_sym = reg.find_sum_type(inner_ty)
+    if sum_sym is not None:
+        matched_vs = _match_sum_variants(rhs_toks, sum_sym, reg, line)
+        if matched_vs is not None:
+            return _emit_sum_variant_prop(lhs_e, is_opt, sum_sym, matched_vs, neg)
+
+    # 4f. `[a(n)] [<transform-ref>] <grammar-or-pred-ref>`
+    pt = _compile_inv_rhs_pred_or_transform(lhs_e, lhs_ty, rhs_toks, neg, reg, line)
+    if pt is not None:
+        return pt
+
+    # 4g. General fallback: synthesize `<u/u.field> is [not] <rhs_toks>` and compile as Bool condition
+    synth: list[Tok] = [Tok("var", "u")]
+    if lhs_e.startswith("u."):
+        fld_nm = lhs_e[2:]
+        fspec = field_by_name.get(fld_nm)
+        if fspec is not None and fspec.spec_id:
+            synth = [Tok("var", "u"), Tok("text", "'s"), Tok("ref", fld_nm, {"href": f"#{fspec.spec_id}"})]
+    synth.append(Tok("text", "is not" if neg else "is"))
+    synth.extend(rhs_toks)
+    bcond = ec.compile_cond_toks(synth, env, line)
+    return f"{bcond} = true"
 
 
 def compile_struct_invariant(
@@ -1361,143 +2247,135 @@ def compile_struct_invariant(
     for inv_el in inv_els:
         line = el_line(inv_el)
         raw_toks = tokenize_inline(inv_el, ignored_classes)
-        # Drop `, i.e., ...` / `; i.e., ...` explanatory gloss and trailing period
-        toks: list[Tok] = []
-        for t in raw_toks:
-            if t.kind == "text":
-                m_ie = re.search(r"[,;]\s*i\.e\.,?.*$", t.val, flags=re.I)
-                if m_ie:
-                    pre = t.val[: m_ie.start()].strip()
-                    if pre:
-                        toks.append(Tok("text", pre))
-                    break
-            toks.append(t)
-        if toks and toks[-1].kind == "text":
-            tl = re.sub(r"\.\s*$", "", toks[-1].val).strip()
-            toks = toks[:-1] + ([Tok("text", tl)] if tl else [])
+        for toks in _strip_inv_gloss_and_split_sentences(raw_toks):
+            # Form 1: Conditional `If <antecedent>, [then] <consequent>`
+            if toks[0].kind == "text" and re.match(r"^if\b", toks[0].val.strip(), flags=re.I):
+                rem0 = re.sub(r"^if\b", "", toks[0].val.strip(), count=1, flags=re.I).strip()
+                body_toks = ([Tok("text", rem0)] if rem0 else []) + toks[1:]
+                # Split at the first comma separating antecedent and consequent
+                comma_split: tuple[list[Tok], list[Tok]] | None = None
+                for idx, t in enumerate(body_toks):
+                    if t.kind == "text" and "," in t.val:
+                        c_pos = t.val.find(",")
+                        pre = t.val[:c_pos].strip()
+                        post = re.sub(r"^then\b", "", t.val[c_pos + 1 :].strip(), count=1, flags=re.I).strip()
+                        ant_part = body_toks[:idx] + ([Tok("text", pre)] if pre else [])
+                        cons_part = ([Tok("text", post)] if post else []) + body_toks[idx + 1 :]
+                        comma_split = (ant_part, cons_part)
+                        break
+                if comma_split is None:
+                    raise CompileError(
+                        f"Conditional invariant missing comma between antecedent and consequent: {tok_str(toks)}",
+                        source=source,
+                        line=line,
+                    )
+                ant_part, cons_part = comma_split
+                ant_props, ant_subjs = _compile_struct_inv_clause(
+                    ant_part, [("u", struct_sym.local_name)], struct_sym, field_by_name, reg, ec, env, line, source
+                )
+                cons_parts = _split_inv_conjuncts(cons_part, struct_sym, reg, line)
+                # Idiomatic collapse: `If a S's f is non-null, it satisfies the T invariants` -> `Option.elim u.f True T.Invariant`
+                if (
+                    len(ant_props) == 1
+                    and ant_props[0].endswith(".isSome = true")
+                    and len(ant_subjs) == 1
+                    and ant_subjs[0][1].startswith("Option ")
+                    and len(cons_parts) == 1
+                ):
+                    c_props, _ = _compile_struct_inv_clause(
+                        cons_parts[0], ant_subjs, struct_sym, field_by_name, reg, ec, env, line, source
+                    )
+                    if len(c_props) == 1 and c_props[0].startswith(f"Option.elim {ant_subjs[0][0]} True "):
+                        clauses.append(c_props[0])
+                        continue
+                cons_props: list[str] = []
+                cur_subjs = ant_subjs
+                for cp in cons_parts:
+                    cp_props, cur_subjs = _compile_struct_inv_clause(
+                        cp, cur_subjs, struct_sym, field_by_name, reg, ec, env, line, source
+                    )
+                    cons_props.extend(cp_props)
+                hyp_s = " ∧ ".join(ant_props)
+                concl_s = " ∧ ".join(cons_props)
+                clauses.append(f"({hyp_s} → {concl_s})")
+                continue
 
-        # Locate subject struct `<a href="#...">Struct</a>`
-        subj_idx = next(
-            (
-                i
-                for i, t in enumerate(toks)
-                if t.kind == "ref"
-                and (rs := reg.resolve_tok(t, line, required=False)) is not None
-                and rs.id == struct_sym.id
-            ),
-            None,
-        )
-        if subj_idx is None:
-            raise CompileError(
-                f"Invariant block does not reference subject struct '{struct_sym.local_name}': {tok_str(toks)}",
-                source=source,
-                line=line,
+            # Form 2: Declarative `[A|An|The] [<mod-pred>...] <Struct>['s <field>...] <predicate-list>`
+            subj_idx = next(
+                (
+                    i
+                    for i, t in enumerate(toks)
+                    if t.kind == "ref"
+                    and (rs := reg.resolve_tok(t, line, required=False)) is not None
+                    and rs.id == struct_sym.id
+                ),
+                None,
             )
+            if subj_idx is None:
+                raise CompileError(
+                    f"Invariant block does not reference subject struct '{struct_sym.local_name}': {tok_str(toks)}",
+                    source=source,
+                    line=line,
+                )
 
-        # Optional leading hypothesis predicate before the struct ref (`A <pred-ref> <Struct>...`)
-        hyp_conds: list[str] = []
-        for t in toks[:subj_idx]:
-            if t.kind == "ref":
-                psym = reg.resolve_tok(t, line, required=False)
-                if psym is not None and psym.kind in ("predicate", "alias", "set"):
-                    pfn = reg.ref_for_lean(psym)
-                    hyp_conds.append(f"{pfn} u = true")
+            hyp_conds: list[str] = []
+            for idx_p, t in enumerate(toks[:subj_idx]):
+                if t.kind == "ref":
+                    psym = reg.resolve_tok(t, line, required=False)
+                    if psym is not None and psym.kind in ("predicate", "alias", "set"):
+                        pfn = reg.ref_for_lean(psym)
+                        neg_mod = (
+                            idx_p > 0
+                            and toks[idx_p - 1].kind == "text"
+                            and bool(re.search(r"(?:\bnot\s*$|\bnon-\s*$)", toks[idx_p - 1].val, flags=re.I))
+                        )
+                        hyp_conds.append(f"{pfn} u = {'false' if neg_mod else 'true'}")
 
-        after_subj = toks[subj_idx + 1 :]
-        # Check possessive field access: `'s <field-ref> ...`
-        lhs_expr = "u"
-        lhs_ty = struct_sym.local_name
-        rhs_start = 0
-        if (
-            len(after_subj) >= 2
-            and after_subj[0].kind == "text"
-            and after_subj[0].val.lstrip().startswith("'s")
-            and after_subj[1].kind == "ref"
-        ):
-            fsym = reg.resolve_tok(after_subj[1], line, required=False)
-            if fsym is not None and fsym.field_name:
-                lhs_expr = f"u.{fsym.field_name}"
-                fspec = field_by_name.get(fsym.field_name)
-                lhs_ty = fspec.type if fspec is not None else (fsym.type or "")
-                rhs_start = 2
+            # Extract optional possessive field(s) right after `<Struct>`
+            fld_ext = _extract_leading_fields(toks[subj_idx:], struct_sym, field_by_name, reg, line)
+            if fld_ext is not None:
+                init_subjs, pred_toks = fld_ext
+            else:
+                init_subjs = [("u", struct_sym.local_name)]
+                pred_toks = toks[subj_idx + 1 :]
 
-        rest = after_subj[rhs_start:]
-        rest_txt = " ".join(t.val.lower() for t in rest if t.kind == "text").strip()
-        neg = False
-        rhs_toks: list[Tok] = []
-        found_verb = False
-        for i, t in enumerate(rest):
-            if t.kind == "text":
-                m_v = re.search(r"\b(?:is\s+always\s+not|is\s+never|is\s+always|never\s+has|always\s+has|is\s+not|is)\b", t.val, flags=re.I)
-                if m_v:
-                    v_str = m_v.group(0).lower()
-                    neg = ("not" in v_str) or ("never" in v_str)
-                    tail_txt = t.val[m_v.end() :].strip()
-                    rhs_toks = ([Tok("text", tail_txt)] if tail_txt else []) + rest[i + 1 :]
-                    found_verb = True
-                    break
-        if not found_verb:
-            raise CompileError(
-                f"Unrecognized invariant predicate phrasing for '{struct_sym.local_name}': {tok_str(toks)}",
-                source=source,
-                line=line,
-            )
+            pred_parts = _split_inv_conjuncts(pred_toks, struct_sym, reg, line)
+            concl_props: list[str] = []
+            cur_subjs = init_subjs
+            for pp in pred_parts:
+                pp_props, cur_subjs = _compile_struct_inv_clause(
+                    pp, cur_subjs, struct_sym, field_by_name, reg, ec, env, line, source
+                )
+                concl_props.extend(pp_props)
 
-        concl: str | None = None
-        sum_sym = reg.find_sum_type(lhs_ty)
-        rhs_refs = [t for t in rhs_toks if t.kind == "ref"]
-        rhs_low = " ".join(t.val.lower() for t in rhs_toks if t.kind in ("text", "ref")).strip()
-
-        if sum_sym is not None and sum_sym.ctors:
-            # Check variant ref or `list`
-            matched_c: CtorSpec | None = None
-            for r in rhs_refs:
-                rs = reg.resolve_tok(r, line, required=False)
-                if rs is not None and rs.member_of == sum_sym.local_name and rs.ctor:
-                    matched_c = next((c for c in sum_sym.ctors if c.ctor == rs.ctor), None)
-                    break
-                if (r.lt or r.val).lower().strip() == "list" or (rs is not None and rs.lean_name == "List"):
-                    matched_c = next((c for c in sum_sym.ctors if c.is_list), None)
-                    break
-            if matched_c is None and re.search(r"\blist\b", rhs_low):
-                matched_c = next((c for c in sum_sym.ctors if c.is_list), None)
-            if matched_c is not None:
-                cap = matched_c.ctor[0].upper() + matched_c.ctor[1:]
-                want = "false" if neg else "true"
-                concl = f"{sum_sym.local_name}.is{cap} {lhs_expr} = {want}"
-
-        if concl is None:
-            # General fallback: synthesize `<u/u.field> is [not] <rhs_toks>` and compile as Bool condition
-            synth: list[Tok] = [Tok("var", "u")]
-            if lhs_expr != "u":
-                # Keep possessive ref so ExprCompiler compiles `u.field`
-                synth = [Tok("var", "u"), after_subj[0], after_subj[1]]
-            synth.append(Tok("text", "is not" if neg else "is"))
-            synth.extend(rhs_toks)
-            bcond = ec.compile_cond_toks(synth, env, line)
-            concl = f"{bcond} = true"
-
-        if hyp_conds:
-            clauses.append(f"({' ∧ '.join(hyp_conds)} → {concl})")
-        else:
-            clauses.append(concl)
+            concl_s = " ∧ ".join(concl_props)
+            if hyp_conds:
+                clauses.append(f"({' ∧ '.join(hyp_conds)} → {concl_s})")
+            else:
+                clauses.append(concl_s)
 
     inv_name = f"{struct_sym.local_name}.Invariant"
     struct_sym.invariant_fn = inv_name
     body = " ∧ ".join(clauses)
-    inv_deps: list[str] = []
-    for lsym in reg.local_symbols.values():
-        if lsym.kind in ("set", "predicate", "alias", "lookup-table") and lsym.local_name != inv_name:
-            if re.search(rf"\b{re.escape(lsym.local_name)}\b", body):
-                if lsym.local_name not in inv_deps:
-                    inv_deps.append(lsym.local_name)
-    if inv_deps:
-        reg.record_pred_deps(inv_name, inv_deps)
+    _record_invariant_deps(inv_name, clauses, reg)
     return [
         f"/-- Invariant compiled from `{source}`:L{first_line}. -/",
         f"def {inv_name} (u : {struct_sym.local_name}) : Prop :=",
         f"  {body}",
     ]
+
+
+def compile_type_invariant(
+    inv_els: list[Element],
+    type_sym: Symbol,
+    reg: SymbolRegistry,
+    ignored_classes: frozenset[str],
+    source: str,
+) -> list[str]:
+    """Dispatch `.invariant` compilation for either a `struct` or a `sum` (compiled or manual) type."""
+    if type_sym.kind == "struct":
+        return compile_struct_invariant(inv_els, type_sym, reg, ignored_classes, source)
+    return compile_sum_invariant(inv_els, type_sym, reg, ignored_classes, source)
 
 
 def compile_unit(

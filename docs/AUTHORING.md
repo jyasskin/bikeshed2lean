@@ -964,7 +964,7 @@ def parseWidgetWith_stateAssert : WidgetState → WidgetEnv → Prop
   | _, _ => True
 
 def parseWidgetWith_inv (st : WidgetState) (env : WidgetEnv) : Prop :=
-  Gadget.Invariant env.gadget ∧ parseWidgetWith_stateAssert st env
+  parseWidgetWith_stateAssert st env
 
 def parseWidgetWith_step_tag (env : WidgetEnv) (_hinv : parseWidgetWith_inv .tag env) :
     Bikeshed2Lean.StepM WidgetState ParseErr WidgetEnv Unit := do ...
@@ -977,7 +977,7 @@ theorem parseWidgetWith_step_tag_progress :
   spec_advances
 
 abbrev parseWidgetWith_InvBundle : Type :=
-  Bikeshed2Lean.InvWitness parseWidgetWith_initPre parseWidgetWith_inv (fun _env => Gadget.Invariant _env.gadget) parseWidgetWith_dispatch
+  Bikeshed2Lean.InvWitness parseWidgetWith_initPre parseWidgetWith_inv (fun _ => True) parseWidgetWith_dispatch
 
 def parseWidgetWith (w : parseWidgetWith_InvBundle) (input : String) :
     Bikeshed2Lean.StateMachineResult ParseErr WidgetEnv := ...
@@ -1104,21 +1104,21 @@ All **6** recognized `Termination:` forms (parsed in `b2l/stmt.py`):
 
 ### 3.2 Normative `Invariant:` Blocks and `Assert:` Steps
 
-#### Struct Invariants (`Invariant:` / `.invariant`)
+#### Type Invariants (`Invariant:` / `.invariant`)
 
 Patched Bikeshed adds a dedicated `.invariant` block (leaving `<assert>` and inline `Assert:` untouched).
-Inside an opted-in section, write either the markdown shorthand or HTML:
+Inside an opted-in section (or with explicit `lean` on the `<p class="invariant">`), write either the markdown shorthand or HTML:
 
 ```markdown
 Invariant: A [=is reserved|reserved=] [=gadget=]'s [=gadget/payload=] is always a list, i.e., it is never a [=widget payload/raw payload=].
 ```
 
 ```html
-<p class="invariant">A [=is reserved|reserved=] [=gadget=]'s [=gadget/payload=] is always a list, i.e., it is never a [=widget payload/raw payload=].</p>
+<p class="invariant" lean>A [=is reserved|reserved=] [=gadget=]'s [=gadget/payload=] is always a list, i.e., it is never a [=widget payload/raw payload=].</p>
 ```
 
 Bikeshed renders `.invariant` with conditional `stylescript/invariant.css` (customizable via `Invariant Class` metadata).
-`bikeshed2lean` resolves the subject local `struct` and compiles every opted-in `.invariant` block for that struct into `<Struct>.Invariant`:
+`bikeshed2lean` resolves the subject local `struct` or `sum` (including manual sum types defined by disjoint-union prose such as `A <dfn>T</dfn> is a <V1>, ..., or a <Vk>.`, with optional `lean-ctor` overrides) and compiles every opted-in `.invariant` block for that type into `<Type>.Invariant`, scheduled topologically after all helper predicates and grammar rules it references and before state-machine/setter callers:
 
 ```lean
 /-- Invariant compiled from `widget.bs`:L81. -/
@@ -1126,8 +1126,27 @@ def Gadget.Invariant (u : Gadget) : Prop :=
   (Gadget.isReserved u = true → Payload.isList u.payload = true)
 ```
 
+Supported invariant prose shapes include:
+
+- **Sum-type variant clauses** (compiled into pattern-matching `def <Sum>.Invariant : <Sum> → Prop`):
+  negative/positive element membership (`does not contain any <pred>`, `contains only <pred>`),
+  exact list/string lengths (`has <N> <items>` / `'s size is <N>`),
+  non-empty checks, and predicate/grammar/normalizer checks.
+- **Struct clauses** (compiled into `def <Struct>.Invariant (u : <Struct>) : Prop`):
+  normalizer + grammar/predicate checks (`<field> is a <normalizer> <grammar>`),
+  `Option` propagation (`If a <S>'s <field> is non-null, it satisfies the <T> invariants` → `Option.elim u.<field> True <T>.Invariant`),
+  conditionals with conjoined clauses (`If <cond>, <c1>, <c2>, and <c3>`),
+  compound possessive subjects (`its <f1> and <f2> are the empty string`),
+  variant guards (`is not a <v1> or a <v2>`, `is a <v> only when <cond>`),
+  predicate negations (`does not have a <pred>`, `does not satisfy <pred>`, `is not the case that ...`),
+  and function/table inequalities (`its <f1> is not the <fn> for its <f2>`).
+
+For state-machine drivers, read-only `Option <Struct>` inputs (e.g. a base record) carry `Option.elim <ro> True <Struct>.Invariant` in `<driver>_inv`,
+and initial `Option <Struct>` inputs carry `Option.elim <init> True <Struct>.Invariant` in `<driver>_initPre`,
+while the mutating parser environment field is **not** constrained by post-parse `<Struct>.Invariant` mid-parse (`PostInv := fun _ => True`).
+
 Opted-in `.invariant` blocks are fail-closed:
-if an opted-in `.invariant` does not reference a local `struct` (or contains unrecognized prose), compilation fails with a `CompileError` unless you mark the block `lean-ignore`.
+if an opted-in `.invariant` does not reference a local `struct` or `sum` type (or contains unrecognized prose), compilation fails with a `CompileError` unless you mark the block `lean-ignore`.
 
 #### Algorithm `Assert:` Steps
 

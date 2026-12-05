@@ -2041,7 +2041,7 @@ Lean-Namespace: ToyApp
             self.assertIn("def resetDocWith (w : parseDocWith_InvBundle) (_u0 : DocRec)", app_lean)
             self.assertNotIn("hinv_u0", [ln for ln in app_lean.splitlines() if ln.startswith("def resetDocWith")][0])
             self.assertIn("def updateBodyWith (w : parseDocWith_InvBundle) (u0 : DocRec) (newValue : String) (hinv_u0 : DocRec.Invariant u0)", app_lean)
-            self.assertIn("def updateNoteWith (w : parseDocWith_InvBundle) (u0 : DocRec) (newValue : String) (_hinv_u0 : DocRec.Invariant u0)", app_lean)
+            self.assertIn("def updateNoteWith (w : parseDocWith_InvBundle) (u0 : DocRec) (newValue : String) (hinv_u0 : DocRec.Invariant u0)", app_lean)
             self.assertIn("def DotSegGrammar (s : String) : Prop :=", app_lean)
             self.assertIn("def CtxGrammar (base : Option DocRec) (s : String) : Prop :=", app_lean)
             # Verify polymorphic `[StringLike S C]` / `[CharLike C]` dispatch directly on `ToyCore.SmallStr` (zero overload tables!)
@@ -2172,8 +2172,8 @@ private theorem parseDoc_step_preserves
     (hrun : (parseDocWith_dispatch st env hstrong.1).run.run s = res) :
     match res with
     | (.ok (), s') => docStrongInv s'.state s'.env
-    | (.error .done, s') => DocRec.Invariant s'.env.doc
-    | (.error .fail, s') => DocRec.Invariant s'.env.doc := by
+    | (.error .done, _) => True
+    | (.error .fail, _) => True := by
   cases st
   · -- .scan
     unfold parseDocWith_dispatch parseDocWith_step_scan at hrun
@@ -2184,30 +2184,22 @@ private theorem parseDoc_step_preserves
     cases ch with
     | none =>
       simp only [Option.isNone_none, ↓reduceDIte] at hrun
-      subst hrun; dsimp only; rw [henv]; exact ⟨⟨hstrong.1.1, trivial⟩, by simp⟩
+      subst hrun; dsimp only; exact ⟨trivial, by simp⟩
     | some ch =>
       simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceDIte] at hrun
       split at hrun
       · split at hrun
         · subst hrun; dsimp only
           have hno : DocRec.hasOpaque env.doc = false := hstrong.2 rfl
-          refine ⟨⟨?_, ?_, ?_⟩, by simp⟩
-          · intro _
-            simp only [DocRec.hasOpaque, DocPath.isList_eq_not_isOpaque] at hno ⊢
-            simp [hno]
-          · exact hno
-          · rfl
-        · rename_i hsp
-          subst hrun; dsimp only
-          refine ⟨⟨?_, rfl⟩, by simp⟩
-          intro hsp2
-          exact False.elim (hsp hsp2)
+          exact ⟨⟨hno, rfl⟩, by simp⟩
+        · subst hrun; dsimp only
+          exact ⟨rfl, by simp⟩
       · split at hrun
         · rename_i _ ha
           subst hrun; dsimp only; rw [hst]
           have hca : ch = 'a' := by simpa using ha
           subst hca
-          exact ⟨⟨hstrong.1.1, isSmallString_push_char env.buffer 'a' hstrong.1.2 (by decide)⟩, fun _ => hstrong.2 rfl⟩
+          exact ⟨isSmallString_push_char env.buffer 'a' hstrong.1 (by decide), fun _ => hstrong.2 rfl⟩
         · subst hrun; dsimp only; rw [hst, henv]; exact hstrong
   · -- .body
     unfold parseDocWith_dispatch parseDocWith_step_body at hrun
@@ -2220,8 +2212,8 @@ private theorem parseDoc_step_preserves
       simp only [Option.isNone_none, ↓reduceDIte] at hrun
       split at hrun <;> split at hrun <;>
         (subst hrun; dsimp only; first
-          | exact ⟨⟨fun _ => rfl, trivial⟩, by simp⟩
-          | (exfalso; have hp := DocRec.shorten_preserves_hasOpaque env.doc hstrong.1.2.1; simp_all [DocRec.hasOpaque]))
+          | exact ⟨trivial, by simp⟩
+          | (exfalso; have hp := DocRec.shorten_preserves_hasOpaque env.doc hstrong.1.1; simp_all [DocRec.hasOpaque]))
     | some ch =>
       simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceDIte] at hrun
       split at hrun
@@ -2229,9 +2221,9 @@ private theorem parseDoc_step_preserves
         subst hrun; dsimp only; rw [hst]
         have hcb : ch = 'b' := by simpa using hb
         subst hcb
-        exact ⟨⟨hstrong.1.1, hstrong.1.2.1, isSmallString_push_char env.buffer 'b' hstrong.1.2.2 (by decide)⟩, by simp⟩
+        exact ⟨⟨hstrong.1.1, isSmallString_push_char env.buffer 'b' hstrong.1.2 (by decide)⟩, by simp⟩
       · subst hrun; dsimp only; rw [hst]
-        exact ⟨⟨hstrong.1.1, hstrong.1.2.1, rfl⟩, by simp⟩
+        exact ⟨⟨hstrong.1.1, rfl⟩, by simp⟩
   · -- .bodyAlt
     unfold parseDocWith_dispatch parseDocWith_step_bodyAlt parseDocWith_step_body at hrun
     simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_currentChar,
@@ -2243,8 +2235,8 @@ private theorem parseDoc_step_preserves
       simp only [Option.isNone_none, ↓reduceDIte] at hrun
       split at hrun <;> split at hrun <;>
         (subst hrun; dsimp only; first
-          | exact ⟨⟨fun _ => rfl, trivial⟩, by simp⟩
-          | (exfalso; have hp := DocRec.shorten_preserves_hasOpaque env.doc hstrong.1.2.1; simp_all [DocRec.hasOpaque]))
+          | exact ⟨trivial, by simp⟩
+          | (exfalso; have hp := DocRec.shorten_preserves_hasOpaque env.doc hstrong.1.1; simp_all [DocRec.hasOpaque]))
     | some ch =>
       simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceDIte] at hrun
       split at hrun
@@ -2252,9 +2244,9 @@ private theorem parseDoc_step_preserves
         subst hrun; dsimp only; rw [hst]
         have hcb : ch = 'b' := by simpa using hb
         subst hcb
-        exact ⟨⟨hstrong.1.1, hstrong.1.2.1, isSmallString_push_char env.buffer 'b' hstrong.1.2.2 (by decide)⟩, by simp⟩
+        exact ⟨⟨hstrong.1.1, isSmallString_push_char env.buffer 'b' hstrong.1.2 (by decide)⟩, by simp⟩
       · subst hrun; dsimp only; rw [hst]
-        exact ⟨⟨hstrong.1.1, hstrong.1.2.1, rfl⟩, by simp⟩
+        exact ⟨⟨hstrong.1.1, rfl⟩, by simp⟩
   · -- .opaque
     unfold parseDocWith_dispatch parseDocWith_step_opaque at hrun
     simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_currentChar,
@@ -2264,25 +2256,21 @@ private theorem parseDoc_step_preserves
     cases ch with
     | none =>
       simp only [Option.isNone_none, ↓reduceDIte] at hrun
-      subst hrun; dsimp only; rw [henv]; exact ⟨⟨hstrong.1.1, trivial⟩, by simp⟩
+      subst hrun; dsimp only; exact ⟨trivial, by simp⟩
     | some _ =>
       simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceDIte] at hrun
       split at hrun <;> (
         subst hrun; dsimp only; rw [hst]
         split
-        · refine ⟨⟨?_, rfl⟩, by simp⟩
-          intro hsp
-          have hlist := hstrong.1.1 hsp
-          have hopq := hstrong.1.2
-          simp_all
+        · exact ⟨rfl, by simp⟩
         · rename_i heq
-          have hopq : DocRec.hasOpaque env.doc = true := hstrong.1.2
+          have hopq : DocRec.hasOpaque env.doc = true := hstrong.1
           simp [DocRec.hasOpaque, heq] at hopq)
   · -- .tail
     unfold parseDocWith_dispatch parseDocWith_step_tail at hrun
     simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_dite,
       Bikeshed2Lean.StepM.run_setEnv, Bikeshed2Lean.StepM.run_pure, Bikeshed2Lean.StepM.run_finish] at hrun
-    split at hrun <;> (subst hrun; dsimp only; exact hstrong.1.1)
+    split at hrun <;> (subst hrun; trivial)
 
 private def parseDoc_invBundle : parseDocWith_InvBundle :=
   fun doc stateOverride =>
@@ -2291,7 +2279,7 @@ private def parseDoc_invBundle : parseDocWith_InvBundle :=
         intro st env hinit
         refine ⟨hinit.1, ?_⟩
         intro hst
-        rcases hinit with ⟨_, hso, hnone, hsteq, hdoceq, _⟩
+        rcases hinit with ⟨_, _, hso, hnone, hsteq, hdoceq, _⟩
         rcases hso with rfl | rfl | rfl
         · have hd := hnone rfl
           subst hd
@@ -2300,7 +2288,7 @@ private def parseDoc_invBundle : parseDocWith_InvBundle :=
         · simp at hsteq; rw [hsteq] at hst; cases hst
         · simp at hsteq; rw [hsteq] at hst; cases hst
       weaken := fun _ _ h => h.1
-      post := fun _ _ h => h.1.1
+      post := fun _ _ _ => trivial
       preserve_ok := fun s hstrong s' hrun =>
         parseDoc_step_preserves s.state s.env hstrong s rfl rfl (.ok (), s') hrun
       preserve_done := fun s hstrong s' hrun =>
@@ -2308,12 +2296,6 @@ private def parseDoc_invBundle : parseDocWith_InvBundle :=
       preserve_fail := fun s hstrong s' hrun =>
         parseDoc_step_preserves s.state s.env hstrong s rfl rfl (.error .fail, s') hrun
     }
-
-theorem parseDocWith_post_invariant (input : String) (mode : AppMode := AppMode.modeA) :
-    DocRec.Invariant (parseDocWith parseDoc_invBundle input mode).env.doc := by
-  unfold parseDocWith
-  exact Bikeshed2Lean.runStateMachineInv_post DocState.rank parseDocWith_progress
-    (parseDoc_invBundle none none) _ _
 
 #guard (parseDocWith parseDoc_invBundle "a:xy").env.doc.path == DocPath.opaque ⟨"aa", by decide⟩
 #guard (resetDocWith parseDoc_invBundle ({} : DocRec) "a:x").isSome
@@ -3614,6 +3596,325 @@ urlPrefix: https://example.test/ext-oracle/; spec: ext-oracle; type: dfn;
             )
             self.assertIn("UpPkg.isUpDigit", lean_via_ov)
             self.assertIn("ExtOracle.check c", lean_via_ov)
+
+
+class TestPass22SumAndFullStructInvariants(unittest.TestCase):
+    """Verify sum-type & multi-clause struct invariants, topological ordering, and decoupled mid-parse invariants."""
+
+    def test_sum_and_full_struct_invariants_with_non_default_invariant_and_setters(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            core_bs = make_spec(
+                """
+<h2 id="core-sets" lean>Core Sets</h2>
+<p>A <dfn export id="core-alpha" lean-kind="set" lean-type="Char">core alpha</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive, or in the range U+0041 (A) to U+005A (Z), inclusive.</p>
+<p>A <dfn export id="core-alnum" lean-kind="set" lean-type="Char">core alnum</dfn> is a [=core alpha=] or a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+<p>A <dfn export id="core-char" lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)">core char</dfn> is a code point in the range U+0000 NULL to U+007F DELETE, inclusive.</p>
+<p>A <dfn export id="core-text" lean-kind="predicate" lean-refined-type="CoreText" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)">core text</dfn> is a string whose code points are all [=core char=].</p>
+<p>A <dfn export id="core-u16" lean-kind="type" lean-manual="UInt16">16-bit uint</dfn> is a 16-bit unsigned integer.</p>
+<p>To <dfn export id="core-lower" lean-kind="algorithm" lean-manual="CoreLib.toLower" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-ret="S">core lowercase</dfn> a string, lowercase its letters.</p>
+<p>A <dfn export id="this-ref" lean-kind="const" lean-manual="this">this</dfn> receiver.</p>
+""",
+                shortname="corelib",
+                extra_meta="Lean-Namespace: CoreLib\n",
+            )
+            core_lean, core_manifest, _ = compile_spec_text(core_bs)
+            core_man_path = tdp / "corelib.lean-manifest.json"
+            core_man_path.write_text(json.dumps(core_manifest, indent=2), encoding="utf-8")
+
+            app_bs = make_spec(
+                """
+<pre class="biblio">
+{
+  "corelib": {"title": "Core Lib", "href": "https://example.test/corelib/"}
+}
+</pre>
+<pre class="anchors">
+urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
+    text: core alpha; url: #core-alpha
+    text: core alnum; url: #core-alnum
+    text: core text; url: #core-text
+    text: 16-bit uint; url: #core-u16
+    text: core lowercase; url: #core-lower
+    text: this; url: #this-ref
+</pre>
+<p>Depends on [[!corelib]].</p>
+
+<h2 id="endpoint-rep">Endpoint representation</h2>
+<p>An <dfn export id="ep-kind" lean-kind="type" lean-manual="Proto.Endpoint">endpoint</dfn> is a <a>named endpoint</a>, a <a>numeric address</a>, a <a>raw endpoint</a>, or a <a>blank endpoint</a>.</p>
+<p>A <dfn export id="ep-named" lean-kind="type" lean-manual="Proto.NamedEp">named endpoint</dfn> is a non-empty <a>core text</a>.</p>
+<p>A <dfn export id="ep-num">numeric address</dfn> is a <a>short addr</a> or a <a>quad addr</a>.</p>
+<p>A <dfn export id="ep-short" lean-kind="type" lean-manual="UInt32" lean-ctor="shortAddr">short addr</dfn> is a 32-bit unsigned integer.</p>
+<p>A <dfn export id="ep-quad" lean-kind="type" lean-manual="List UInt16" lean-ctor="quadAddr">quad addr</dfn> is a list of 4 16-bit unsigned integers, also known as a <a>quad addr</a>'s <dfn export for="quad addr" id="ep-quad-slots">slots</dfn>.</p>
+<p>A <dfn export id="ep-raw" lean-kind="type" lean-manual="Proto.RawEp">raw endpoint</dfn> is a non-empty <a>core text</a>.</p>
+<p>A <dfn export id="ep-blank" lean-kind="const" lean-manual="Proto.Endpoint.blank">blank endpoint</dfn> is the empty string.</p>
+
+<p class="invariant" lean>A <a>named endpoint</a> does not contain any <a>banned named char</a>.</p>
+<p class="invariant" lean>A <a>quad addr</a> has 4 <a for="quad addr">slots</a>.</p>
+<p class="invariant" lean>A <a>raw endpoint</a> does not contain any <a>banned raw char</a>.</p>
+
+<h2 id="ep-misc" lean>Endpoint miscellaneous</h2>
+<p>A <dfn export id="banned-raw" lean-name="isBannedRaw">banned raw char</dfn> is U+0020 SPACE or U+002F (/).</p>
+<p>A <dfn export id="banned-named" lean-name="isBannedNamed">banned named char</dfn> is a <a>banned raw char</a> or U+0025 (%).</p>
+
+<h2 id="err-codes" lean>Error codes</h2>
+<table lean-kind="enum" lean-name="ProtoErr">
+  <tr><th>Code</th></tr>
+  <tr><td><dfn export id="err-bad">bad-input</dfn></td></tr>
+</table>
+
+<h2 id="packet-rep">Packet representation</h2>
+<p>A <dfn export id="pkt-rec" lean lean-kind="struct" lean-name="PacketRec" lean-deriving="DecidableEq, Repr, Inhabited">packet</dfn> is a struct.</p>
+<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-tag" lean>tag</dfn> is a <a>core text</a>. It is initially the empty string.</p>
+<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-user" lean>user</dfn> is a <a>core text</a>. It is initially the empty string.</p>
+<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-pass" lean>pass</dfn> is a <a>core text</a>. It is initially the empty string.</p>
+<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-ep" lean>endpoint</dfn> is null or an <a for=/>endpoint</a>. It is initially null.</p>
+<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-chan" lean>channel</dfn> is either null or a <a>16-bit uint</a>. It is initially null.</p>
+<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-body" lean>body</dfn> is a <a>packet body</a>. It is initially « ».</p>
+<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-note" lean>note</dfn> is either null or a <a>core text</a>. It is initially null.</p>
+
+<p class="invariant" lean>A <a for=/>packet</a>'s <a for=packet>tag</a> is a <a>core lowercase</a> <a>valid tag string</a>.</p>
+<p class="invariant" lean>If a <a for=/>packet</a>'s <a for=packet>endpoint</a> is non-null, it satisfies the <a for=/>endpoint</a> invariants.</p>
+<p class="invariant" lean>A <a lt="is routed">routed</a> <a for=/>packet</a>'s <a for=packet>endpoint</a> is non-null, is not a <a>raw endpoint</a>, and is a <a>blank endpoint</a> only when the <a for=/>packet</a>'s <a for=packet>tag</a> is "<code>local</code>".</p>
+<p class="invariant" lean>A <a lt="is not routed">non-routed</a> <a for=/>packet</a>'s <a for=packet>endpoint</a> is not a <a>named endpoint</a> or a <a>short addr</a>.</p>
+<p class="invariant" lean>If a <a for=/>packet</a> <a>cannot carry auth</a>, its <a for=packet>user</a> and <a for=packet>pass</a> are the empty string.</p>
+<p class="invariant" lean>If a <a for=/>packet</a>'s <a for=packet>channel</a> is non-null, it does not have an <a for=packet>opaque body</a>, does not satisfy <a>cannot carry auth</a>, and its <a for=packet>channel</a> is not the <a>default channel</a> for its <a for=packet>tag</a>.</p>
+<p class="invariant" lean>A <a lt="is routed">routed</a> <a for=/>packet</a>'s <a for=packet>body</a> is always a list, i.e., it is never <a for=packet lt="opaque body">opaque</a>.</p>
+<p class="invariant" lean>If a <a for=/>packet</a> has an <a for=packet>opaque body</a>, its <a for=packet>endpoint</a> is null, its <a for=packet>user</a> and <a for=packet>pass</a> are the empty string, and its <a for=packet>channel</a> is null.</p>
+
+<p>A <dfn export id="pkt-body-ty" lean>packet body</dfn> is either an <dfn export for="packet body" id="pkt-body-opaque">opaque body</dfn> (a <a>core text</a>) or a list of zero or more <a>core text</a>.</p>
+
+<h2 id="pkt-misc" lean>Packet miscellaneous</h2>
+<p>A <dfn export id="routed-tag" lean-name="isRoutedTag">routed tag</dfn> is a <a>core text</a> that is listed in the first column of the following table. The <dfn export id="def-chan">default channel</dfn> (null or a <a>16-bit uint</a>) for a <a>routed tag</a> is listed in the second column on the same row. The <a>default channel</a> for any other <a>core text</a> is null.</p>
+<table>
+  <tr><th><a>Routed tag</a></th><th><a>Default channel</a></th></tr>
+  <tr><td>"<code>local</code>"</td><td>null</td></tr>
+  <tr><td>"<code>net</code>"</td><td>80</td></tr>
+</table>
+<p>A <a for=/>packet</a> <dfn export id="pkt-is-routed" lean-name="PacketRec.isRouted">is routed</dfn> if its <a for=packet>tag</a> is a <a>routed tag</a>.</p>
+<p>A <a for=/>packet</a> <dfn export id="pkt-is-not-routed" lean-kind="alias" lean-name="PacketRec.isNotRouted">is not routed</dfn> if it is not <a lt="is routed">routed</a>.</p>
+<p>A <a for=/>packet</a> has an <dfn export for=packet id="pkt-has-opaque" lean-name="PacketRec.opaqueBody">opaque body</dfn> if its <a for=packet>body</a> is an <a for="packet body">opaque body</a>.</p>
+<p>A <a for=/>packet</a> <dfn export id="pkt-no-auth" lean-name="PacketRec.cannotCarryAuth">cannot carry auth</dfn> if its <a for=packet>endpoint</a> is null or a <a>blank endpoint</a>, or its <a for=packet>tag</a> is "<code>local</code>".</p>
+
+<div algorithm>
+<p>To <dfn export id="pkt-trim" lean-name="PacketRec.trimBody" lean-effect="mut-self">trim a packet's body</dfn>, given a <a for=/>packet</a> <var>pkt</var>:</p>
+<ol>
+  <li>Assert: <var>pkt</var> does not have an <a for=packet>opaque body</a>.</li>
+  <li>Let <var>body</var> be <var>pkt</var>'s <a for=packet>body</a>.</li>
+  <li>If <var>body</var> is empty, then return.</li>
+  <li>Remove <var>body</var>'s last item.</li>
+</ol>
+</div>
+
+<h2 id="pkt-grammar" lean-kind="grammar">Packet writing</h2>
+<p>A <dfn export id="valid-tag-str" lean-name="ValidTagString">valid tag string</dfn> must be one <a>core alpha</a>, followed by zero or more of <a>core alnum</a> and U+002D (-).</p>
+
+<h2 id="pkt-parser" lean>Packet parser</h2>
+<div algorithm lean-kind="state-machine" lean-name="parsePacket" lean-state-type="PktState">
+<p>The <dfn export id="parse-pkt">packet parser</dfn> takes a string <var>input</var>, with an optional null or <a for=/>packet</a> <var>base</var> (default null), an optional <a for=/>packet</a> <var>pkt</var>, and an optional <var>state override</var>:</p>
+<ol>
+  <li>Assert: <var>state override</var> is not given, or <var>state override</var> is <a>start state</a>, <a>body state</a>, or <a>note state</a>.</li>
+  <li>Assert: if <var>state override</var> is not given, then <var>pkt</var> is not given.</li>
+  <li>If <var>pkt</var> is not given, then set <var>pkt</var> to a new <a for=/>packet</a>.</li>
+  <li>Let <var>state</var> be <var>state override</var> if given, or <a>start state</a> otherwise.</li>
+  <li>Let <var>buffer</var> be the empty string.</li>
+  <li>Let <var>pointer</var> be a pointer for <var>input</var>.</li>
+  <li>Keep running the following state machine by switching on <var>state</var>.
+    <dl class="switch">
+      <dt><dfn id="st-start">start state</dfn></dt>
+      <dd>
+        <ol>
+          <li>If <var>c</var> is U+002F (/) and <var>base</var> is non-null and <var>base</var>'s <a for=packet>tag</a> is "<code>local</code>", then:
+            <ol>
+              <li>Set <var>pkt</var>'s <a for=packet>tag</a> to "<code>local</code>".</li>
+              <li>Set <var>pkt</var>'s <a for=packet>body</a> to <var>base</var>'s <a for=packet>body</a>.</li>
+              <li>Run <a>trim a packet's body</a> with <var>pkt</var>.</li>
+              <li>Set <var>state</var> to <a>body state</a>.</li>
+            </ol>
+          </li>
+          <li>Otherwise, <a>bad-input</a> error, and set <var>state</var> to <a>note state</a>.</li>
+        </ol>
+      </dd>
+      <dt><dfn id="st-body">body state</dfn></dt>
+      <dd>
+        <ol>
+          <li>Assert: <var>pkt</var> does not have an <a for=packet>opaque body</a>.</li>
+          <li>If <var>c</var> is the EOF code point, then return.</li>
+          <li>Append the empty string to <var>pkt</var>'s <a for=packet>body</a>.</li>
+          <li>Set <var>state</var> to <a>note state</a>.</li>
+        </ol>
+      </dd>
+      <dt><dfn id="st-note">note state</dfn></dt>
+      <dd>
+        <ol>
+          <li>Return.</li>
+        </ol>
+      </dd>
+    </dl>
+    <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: start state = 3, body state = 2, note state = 1.</p>
+  </li>
+  <li>Return <var>pkt</var>.</li>
+</ol>
+</div>
+
+<h2 id="pkt-api">Packet API</h2>
+<ul>
+  <li><dfn export for=PacketObj id="slot-pkt" lean-kind="const" lean-manual="u0">packet</dfn>: a <a for=/>packet</a>.</li>
+</ul>
+<div algorithm="body setter" lean lean-name="setBody">
+<p>The <code>body</code> setter steps are:</p>
+<ol>
+  <li>If <a>this</a>'s <a for=PacketObj>packet</a> has an <a for=packet>opaque body</a>, then return.</li>
+  <li>Set <a>this</a>'s <a for=PacketObj>packet</a>'s <a for=packet>body</a> to « ».</li>
+  <li>Run the <a>packet parser</a> on the given value with <a>this</a>'s <a for=PacketObj>packet</a> as <var>pkt</var> and <a>body state</a> as <var>state override</var>.</li>
+</ol>
+</div>
+
+<div algorithm="note setter" lean lean-name="setNote">
+<p>The <code>note</code> setter steps are:</p>
+<ol>
+  <li>Set <a>this</a>'s <a for=PacketObj>packet</a>'s <a for=packet>note</a> to the empty string.</li>
+  <li>Run the <a>packet parser</a> on the given value with <a>this</a>'s <a for=PacketObj>packet</a> as <var>pkt</var> and <a>note state</a> as <var>state override</var>.</li>
+</ol>
+</div>
+""",
+                shortname="proto",
+                extra_meta="Lean-Namespace: Proto\n",
+            )
+            app_lean, app_manifest, _ = compile_spec_text(app_bs, import_manifests=[core_man_path])
+
+            # 1. Verify sum-type invariant (`Endpoint.Invariant`), topological ordering, and full struct invariant (`PacketRec.Invariant`)
+            self.assertIn("def Endpoint.Invariant : Endpoint → Prop", app_lean)
+            self.assertIn("| .named _x => ∀ _c ∈ _x.val.val.toList, isBannedNamed _c = false", app_lean)
+            self.assertIn("| .shortAddr _ => True", app_lean)
+            self.assertIn("| .quadAddr _x => _x.length = 4", app_lean)
+            self.assertIn("| .raw _x => ∀ _c ∈ _x.val.val.toList, isBannedRaw _c = false", app_lean)
+            self.assertIn("| .blank => True", app_lean)
+
+            self.assertIn("def PacketRec.Invariant (u : PacketRec) : Prop :=", app_lean)
+            self.assertIn("ValidTagString u.tag.val ∧ CoreLib.toLower u.tag.val = u.tag.val", app_lean)
+            self.assertIn("Option.elim u.endpoint True Endpoint.Invariant", app_lean)
+            self.assertIn("PacketRec.isRouted u = true → u.endpoint.isSome = true ∧ (∀ _v, u.endpoint ≠ some (.raw _v)) ∧ (u.endpoint = some .blank → u.tag.val = \"local\")", app_lean)
+            self.assertIn("PacketRec.isNotRouted u = true → (∀ _v, u.endpoint ≠ some (.named _v)) ∧ (∀ _v, u.endpoint ≠ some (.shortAddr _v))", app_lean)
+            self.assertIn("PacketRec.cannotCarryAuth u = true → u.user.val = \"\" ∧ u.pass.val = \"\"", app_lean)
+            self.assertIn("u.channel.isSome = true → PacketRec.opaqueBody u = false ∧ PacketRec.cannotCarryAuth u = false ∧ u.channel ≠ defaultChannel u.tag", app_lean)
+            self.assertIn("PacketRec.isRouted u = true → PacketBody.isList u.body = true", app_lean)
+            self.assertIn("PacketRec.opaqueBody u = true → u.endpoint = none ∧ u.user.val = \"\" ∧ u.pass.val = \"\" ∧ u.channel = none", app_lean)
+
+            # Topological order: ValidTagString, Endpoint.Invariant, and helper predicates all precede PacketRec.Invariant, which precedes parsePacketWith
+            self.assertLess(app_lean.index("def Endpoint.Invariant"), app_lean.index("def PacketRec.Invariant"))
+            self.assertLess(app_lean.index("def ValidTagString"), app_lean.index("def PacketRec.Invariant"))
+            self.assertLess(app_lean.index("def PacketRec.cannotCarryAuth"), app_lean.index("def PacketRec.Invariant"))
+            self.assertLess(app_lean.index("def PacketRec.Invariant"), app_lean.index("def parsePacketWith_inv"))
+
+            # 2. Mid-parse `parsePacketWith_inv` omits `PacketRec.Invariant env.pkt`, keeps `Option.elim base True PacketRec.Invariant`,
+            #    `initPre` keeps `Option.elim pkt True PacketRec.Invariant`, and `PostInv` is `(fun _ => True)`.
+            inv_ln = [ln for ln in app_lean.splitlines() if "Option.elim base True PacketRec.Invariant" in ln and "parsePacketWith_stateAssert" in ln]
+            self.assertTrue(inv_ln, app_lean)
+            self.assertNotIn("PacketRec.Invariant env.pkt", inv_ln[0])
+            self.assertIn("Option.elim pkt True PacketRec.Invariant", app_lean)
+            self.assertIn("(fun _ => True)", app_lean)
+
+            # 3. Setters keep `hinv_u0 : PacketRec.Invariant u0` (not `_hinv_u0`)!
+            self.assertIn("def setBodyWith (w : parsePacketWith_InvBundle) (u0 : PacketRec) (newValue : String) (hinv_u0 : PacketRec.Invariant u0)", app_lean)
+            self.assertIn("def setNoteWith (w : parsePacketWith_InvBundle) (u0 : PacketRec) (newValue : String) (hinv_u0 : PacketRec.Invariant u0)", app_lean)
+
+            # 4. Typecheck end-to-end with `-DwarningAsError=true` (including proving `¬ PacketRec.Invariant ({} : PacketRec)`!)
+            prelude_manual = """
+namespace CoreLib
+def toLower {S C : Type} [Bikeshed2Lean.StringLike S C] [Bikeshed2Lean.CharLike C] (s : S) : S := s
+end CoreLib
+"""
+            core_extras = """
+namespace CoreLib
+structure CoreChar where
+  val : Char
+  valid : isCoreChar val = true := by decide
+  deriving DecidableEq, Repr
+
+instance : Inhabited CoreChar := ⟨⟨'\\x00', by decide⟩⟩
+
+instance : Bikeshed2Lean.CharLike CoreChar where
+  toNat c := c.val.toNat
+  ofNat n := if h : isCoreChar (Char.ofNat n) = true then ⟨Char.ofNat n, h⟩ else default
+  ofChar c := if h : isCoreChar c = true then ⟨c, h⟩ else default
+
+def CoreText.empty : CoreText := ⟨"", by decide⟩
+instance : Inhabited CoreText := ⟨CoreText.empty⟩
+end CoreLib
+
+namespace Proto
+structure NamedEp where
+  val : CoreLib.CoreText
+  nonEmpty : val.val ≠ ""
+  deriving DecidableEq, Repr
+
+structure RawEp where
+  val : CoreLib.CoreText
+  nonEmpty : val.val ≠ ""
+  deriving DecidableEq, Repr
+
+inductive Endpoint where
+  | named (value : NamedEp)
+  | shortAddr (value : UInt32)
+  | quadAddr (slots : List UInt16)
+  | raw (value : RawEp)
+  | blank
+  deriving DecidableEq, Repr, Inhabited
+end Proto
+"""
+            combined = (
+                "module\n\n"
+                "public import Bikeshed2Lean\n\n"
+                "@[expose] public section\n"
+                + prelude_manual
+                + "\nend\n\n"
+                + _strip_module_header(core_lean)
+                + "\n@[expose] public section\n"
+                + core_extras
+                + "\nend\n\n"
+                + _strip_module_header(app_lean)
+            )
+            checks = r"""
+namespace Proto
+-- Verify default empty struct does NOT satisfy `PacketRec.Invariant`, yet `parsePacketWith` still typechecks!
+example : ¬ PacketRec.Invariant ({} : PacketRec) := by
+  intro h
+  rcases h.1 with ⟨s1, s2, ⟨ch, rfl, _⟩, _, heq⟩
+  have hlen := congrArg String.length heq
+  simp [CoreLib.CoreText.empty, String.length_append, String.length_singleton] at hlen
+  omega
+
+example : Endpoint.Invariant (.quadAddr [1, 2, 3, 4]) := rfl
+example : ¬ Endpoint.Invariant (.quadAddr [1, 2]) := by
+  intro h
+  simp [Endpoint.Invariant] at h
+example : Endpoint.Invariant .blank := trivial
+end Proto
+"""
+            typecheck_lean(combined, checks=checks)
+
+    def test_fail_closed_unrecognized_sum_and_struct_invariants(self) -> None:
+        bad_sum_inv = make_spec(
+            """
+<h2 id="s1" lean>Bad Sum Invariant</h2>
+<p>A <dfn export id="t-val" lean-kind="sum">token val</dfn> is either a <dfn export for="token val" id="t-text">text val</dfn> (a string) or a <dfn export for="token val" id="t-none">empty val</dfn>.</p>
+<p class="invariant">A <a>text val</a> dances merrily in the rain.</p>
+"""
+        )
+        with self.assertRaises(CompileError):
+            compile_spec_text(bad_sum_inv)
+
+        bad_struct_inv = make_spec(
+            """
+<h2 id="s1" lean>Bad Struct Invariant</h2>
+<p>A <dfn export id="box-s" lean-kind="struct" lean-name="BoxRec">box</dfn> is a struct.</p>
+<p>A <a for=/>box</a>'s <dfn export for=box id="box-lbl">label</dfn> is a string. It is initially the empty string.</p>
+<p class="invariant">If a <a for=/>box</a>'s <a for=box>label</a> is non-empty without a comma then it sparkles.</p>
+"""
+        )
+        with self.assertRaises(CompileError):
+            compile_spec_text(bad_struct_inv)
 
 
 if __name__ == "__main__":

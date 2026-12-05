@@ -668,8 +668,12 @@ class SymbolRegistry:
         self.refined_types: dict[str, Symbol] = {}
         # Manual wrapper types wrapping a refined type (inferred from prose or imported from manifest)
         self.wrapper_types: dict[str, Symbol] = {}
+        # Manual sum-type variant symbols (`variant_sym.id` -> `(parent_sum_sym, CtorSpec)`)
+        self.manual_sum_variants: dict[str, tuple[Symbol, CtorSpec]] = {}
         # Direct local set/predicate dependencies (`local_name` -> referenced local set/predicate names)
         self.pred_deps: dict[str, list[str]] = {}
+        # Per-clause dependencies for compiled `.Invariant` defs (`inv_name` -> `[(clause_lean, [dep_names])]`)
+        self.inv_clause_deps: dict[str, list[tuple[str, list[str]]]] = {}
 
     def set_loaded_spec(self, loaded: LoadedSpec) -> None:
         self.href_to_spec.update(loaded.href_to_spec)
@@ -741,9 +745,44 @@ class SymbolRegistry:
         sym = self.find_by_type_name(key)
         if sym is None and self.namespace and key.startswith(self.namespace + "."):
             sym = self.find_by_type_name(key[len(self.namespace) + 1 :])
-        if sym is not None and sym.kind == "sum" and sym.ctors:
+        if sym is not None and sym.kind in ("sum", "type") and sym.ctors:
             return sym
         return None
+
+    def find_sum_parent_for_variant(self, sym: Symbol) -> tuple[Symbol, CtorSpec] | None:
+        """If `sym` is a variant of a compiled or manual sum type, return `(parent_sum_sym, CtorSpec)`."""
+        manual_hit = self.manual_sum_variants.get(sym.id)
+        if manual_hit is not None:
+            return manual_hit
+        if sym.kind == "sum" and sym.member_of and sym.ctor:
+            parent = self.find_sum_type(sym.member_of)
+            if parent is not None and parent.ctors:
+                cspec = next((c for c in parent.ctors if c.ctor == sym.ctor), None)
+                if cspec is not None:
+                    return (parent, cspec)
+        return None
+
+    def collect_focused_inv_deps(self, inv_roots: list[str], markers: list[str]) -> list[str]:
+        """Collect transitive deps only from `.Invariant` clauses matching `markers`, falling back to full deps if none match."""
+        focused_seeds: list[str] = []
+        matched_any = False
+        for root in inv_roots:
+            clauses = self.inv_clause_deps.get(root)
+            if not clauses:
+                continue
+            for c_str, c_deps in clauses:
+                if any(m and m in c_str for m in markers):
+                    matched_any = True
+                    for d in c_deps:
+                        if d not in focused_seeds:
+                            focused_seeds.append(d)
+        if not matched_any:
+            return self.collect_transitive_pred_deps(inv_roots)
+        out: list[str] = list(inv_roots)
+        for d in self.collect_transitive_pred_deps(focused_seeds):
+            if d not in out:
+                out.append(d)
+        return out
 
     def record_pred_deps(self, pred_name: str, deps: list[str]) -> None:
         cur = self.pred_deps.setdefault(pred_name, [])

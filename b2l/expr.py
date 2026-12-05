@@ -1008,23 +1008,42 @@ class ExprCompiler:
                         if any(p.type.split(".")[-1] == sym.local_name for p in ps.params):
                             if not active_hints or ps.local_name in active_hints:
                                 pred_defs.append(ps.local_name)
+        sum_only_inv_defs = (
+            self.reg.collect_focused_inv_deps(inv_roots, [sum_sym.local_name])
+            if inv_roots
+            else []
+        )
+        focused_inv_defs = (
+            self.reg.collect_focused_inv_deps(inv_roots, [sum_sym.local_name] + pred_defs)
+            if inv_roots
+            else []
+        )
         inv_defs = self.reg.collect_transitive_pred_deps(inv_roots) if inv_roots else []
-        # Try bare `simp_all +zetaDelta` first, then struct predicates, then invariant deps, then `dup_prop_hyps` fallback
-        # (needed when a later `if` condition / proof term depends on the discriminating hypothesis).
+        # Try bare `simp_all +zetaDelta` first, then struct predicates (with `dup_prop_hyps`), then narrowly focused
+        # invariant deps, then broader tiers so `linter.unusedSimpArgs` never triggers.
         arms: list[str] = ["(simp_all +zetaDelta; done)"]
+        if pred_defs or inv_defs:
+            arms.append("(dup_prop_hyps; (try simp +zetaDelta at *); simp_all +zetaDelta; done)")
         if pred_defs:
             arms.append(f"(simp_all +zetaDelta [{', '.join(pred_defs)}]; done)")
-        if inv_defs:
-            arms.append(f"(simp_all +zetaDelta [{', '.join(inv_defs)}]; done)")
             arms.append(
-                f"(dup_prop_hyps; (try simp +zetaDelta [{', '.join(inv_defs)}] at *); simp_all +zetaDelta; done)"
+                f"(dup_prop_hyps; (try simp +zetaDelta [{', '.join(pred_defs)}] at *); simp_all +zetaDelta; done)"
             )
-        combined = pred_defs + [d for d in inv_defs if d not in pred_defs]
-        if pred_defs and inv_defs and len(combined) > max(len(pred_defs), len(inv_defs)):
-            arms.append(f"(simp_all +zetaDelta [{', '.join(combined)}]; done)")
+        inv_tiers: list[list[str]] = []
+        for cand_tier in (sum_only_inv_defs, focused_inv_defs, inv_defs):
+            if cand_tier and cand_tier not in inv_tiers:
+                inv_tiers.append(cand_tier)
+        for tier in inv_tiers:
+            # Run `dup_prop_hyps` first so forward-depended hypotheses (e.g. `_h_ro_inv_<param>` locked by a later `if`)
+            # are duplicated before `simp` runs, avoiding ghost `linter.unusedSimpArgs` from failed non-dup arms.
             arms.append(
-                f"(dup_prop_hyps; (try simp +zetaDelta [{', '.join(combined)}] at *); simp_all +zetaDelta; done)"
+                f"(dup_prop_hyps; (try simp +zetaDelta [{', '.join(tier)}] at *); simp_all +zetaDelta; done)"
             )
+            combined = pred_defs + [d for d in tier if d not in pred_defs]
+            if pred_defs and len(combined) > max(len(pred_defs), len(tier)):
+                arms.append(
+                    f"(dup_prop_hyps; (try simp +zetaDelta [{', '.join(combined)}] at *); simp_all +zetaDelta; done)"
+                )
         close_tac = f"first | {' | '.join(arms)}" if len(arms) > 1 else "simp_all +zetaDelta"
         m_opt = re.search(r"\(([A-Za-z_][A-Za-z0-9_']*)\.getD\s+default\)", expr)
         if m_opt:
@@ -2059,7 +2078,7 @@ class ExprCompiler:
                 ):
                     st_e = self._var_expr(env["_state_struct_var"], env)
                     return f"{st_e}.{rsym.field_name}"
-                if rsym.ctor is not None:
+                if rsym.ctor is not None and rsym.kind != "type":
                     return f"{rsym.member_of}.{rsym.ctor}" if rsym.member_of else f".{rsym.ctor}"
                 return self._fn_name_for(rsym)
 
@@ -2216,7 +2235,7 @@ class ExprCompiler:
             ):
                 st_e = self._var_expr(env["_state_struct_var"], env)
                 return f"{st_e}.{rsym.field_name}"
-            if rsym.ctor is not None:
+            if rsym.ctor is not None and rsym.kind != "type":
                 return f"{rsym.member_of}.{rsym.ctor}" if rsym.member_of else f".{rsym.ctor}"
             return self._fn_name_for(rsym)
 
@@ -2912,7 +2931,7 @@ class ExprCompiler:
                             ce = f"({ce}.getD '\\x00')"
                             cty = "Char"
                         add_pos_arg(ce, cty)
-                    elif asym.ctor is not None:
+                    elif asym.ctor is not None and asym.kind != "type":
                         ae = f"{asym.member_of}.{asym.ctor}" if asym.member_of else f".{asym.ctor}"
                         add_pos_arg(ae, asym.member_of or asym.type)
                     elif asym.kind in ("const", "set"):
@@ -3136,7 +3155,7 @@ class ExprCompiler:
         join_ctx = env.get("_active_join_props", "")
         for sym in self.reg.local_symbols.values():
             if sym.kind == "struct" and sym.invariant_fn and sym.invariant_fn not in simp_defs:
-                if sym.invariant_fn in goal or ("_h_struct_inv" in env and sym.local_name in goal):
+                if sym.invariant_fn in goal:
                     simp_defs.append(sym.invariant_fn)
             elif sym.kind in ("predicate", "alias", "lookup-table") and sym.local_name not in simp_defs:
                 if any(tok in goal for tok in (sym.local_name, sym.local_name.split(".")[-1])) or (
@@ -3166,10 +3185,30 @@ class ExprCompiler:
         opt_ro_vars = [v.strip() for v in env.get("_opt_struct_ro", "").split(",") if v.strip()]
         h_inv_fn = env.get("_h_struct_inv", "")
         if opt_ro_vars and h_inv_fn:
+            # Prefer narrow sum-type clause deps first (e.g. `isTagged -> isList payload`), then goal-predicate clauses, then full deps
+            sum_markers: list[str] = []
+            for lsym in self.reg.local_symbols.values():
+                if lsym.kind == "sum" and lsym.local_name not in sum_markers:
+                    if any(
+                        st.kind == "struct"
+                        and st.invariant_fn == h_inv_fn
+                        and st.fields
+                        and any(f.type.split(".")[-1] == lsym.local_name for f in st.fields)
+                        for st in self.reg.local_symbols.values()
+                    ):
+                        sum_markers.append(lsym.local_name)
+            sum_deps = self.reg.collect_focused_inv_deps([h_inv_fn], sum_markers) if sum_markers else []
+            focused_deps = self.reg.collect_focused_inv_deps([h_inv_fn], sum_markers + list(simp_defs))
             inv_deps = self.reg.collect_transitive_pred_deps([h_inv_fn])
-            all_inv_defs = list(simp_defs) + [d for d in inv_deps if d not in simp_defs]
-            if all_inv_defs:
-                all_s = ", ".join(all_inv_defs)
+            dep_tiers: list[list[str]] = []
+            for cand_deps in (sum_deps, focused_deps, inv_deps):
+                if not cand_deps:
+                    continue
+                merged = list(simp_defs) + [d for d in cand_deps if d not in simp_defs]
+                if merged and merged not in dep_tiers:
+                    dep_tiers.append(merged)
+            for tier in dep_tiers:
+                all_s = ", ".join(tier)
                 for ov in opt_ro_vars:
                     arms.append(
                         f"(cases {ov} with "
