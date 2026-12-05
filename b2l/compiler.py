@@ -132,7 +132,7 @@ class SpecCompiler:
         import_manifests: list[Path] | None = None,
         extra_text_macros: list[tuple[str, str]] | None = None,
         output_path: Path | None = None,
-        include_manual_module: bool | None = None,
+        include_prelude_module: bool | None = None,
     ) -> None:
         self.source_path = source_path
         self.import_manifests = list(import_manifests or [])
@@ -145,17 +145,17 @@ class SpecCompiler:
         md = self.loaded.spec.md
         self.namespace: str | None = md.leanNamespace
         self.module: str | None = bs_lean.derivedLeanModule(self.namespace)
-        has_manual = (
-            include_manual_module
-            if include_manual_module is not None
-            else (output_path is not None and (output_path.parent / "Manual.lean").is_file())
+        has_prelude = (
+            include_prelude_module
+            if include_prelude_module is not None
+            else (output_path is not None and (output_path.parent / "Prelude.lean").is_file())
         )
         self.imports: list[str] = list(
             dict.fromkeys(
                 [
                     "Bikeshed2Lean",
                     *md.leanImports,
-                    *([f"{self.namespace}.Manual"] if (self.namespace and has_manual) else []),
+                    *([f"{self.namespace}.Prelude"] if (self.namespace and has_prelude) else []),
                 ]
             )
         )
@@ -358,14 +358,18 @@ class SpecCompiler:
         return lean_code, manifest
 
     def _emit_header(self) -> None:
+        self._emit("module")
+        self._emit()
         for imp in self.imports:
-            self._emit(f"import {imp}")
+            self._emit(f"public import {imp}")
         if self.imports:
             self._emit()
         self._emit("/-!")
         self._emit("AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.")
         self._emit(f"Compiled mechanically by `bikeshed2lean.py` from `{self.source_name}`.")
         self._emit("-/")
+        self._emit()
+        self._emit("@[expose] public section")
         self._emit()
         if self.namespace:
             self._emit(f"namespace {self.namespace}")
@@ -376,6 +380,8 @@ class SpecCompiler:
     def _emit_footer(self) -> None:
         if self.namespace:
             self._emit(f"end {self.namespace}")
+            self._emit()
+        self._emit("end")
 
     # --- Pass 1: Discover all opted-in symbols so forward references resolve ---
 

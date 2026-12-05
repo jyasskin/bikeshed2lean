@@ -625,13 +625,15 @@ def _coerce_rhs_to_type(
         if list_c is not None:
             return f".{list_c.ctor} []"
 
-    # Refinement type target over `String`
+    # Refinement type target over `String`.
+    # Emit `rfl` (not `by decide`) on concrete literals so Lean 4.36 `module` `@[expose]`
+    # does not lift a nested `_proof_N` inside `let`-bound record-update chains.
     dst_ref = ec.reg.find_refined_type(target_ty)
     if dst_ref is not None and (dst_ref.refined_base or "String") == "String":
         if rhs_e.startswith('"') and rhs_e.endswith('"'):
-            return f"⟨{rhs_e}, by decide⟩"
+            return f"⟨{rhs_e}, rfl⟩"
         if rhs_e == "StringLike.empty":
-            return '⟨"", by decide⟩'
+            return '⟨"", rfl⟩'
         h_ref = env.get(f"_refined_hyp_{rhs_e}")
         if h_ref:
             return f"⟨{rhs_e}, {h_ref}⟩"
@@ -648,7 +650,7 @@ def _coerce_rhs_to_type(
             return rhs_e
         if rhs_e.startswith('"') and rhs_e.endswith('"'):
             if dst_wrap.refined_base and ec.reg.find_refined_type(dst_wrap.refined_base) is not None:
-                return f"({wname}.mk ⟨{rhs_e}, by decide⟩ (by decide))"
+                return f"({wname}.mk ⟨{rhs_e}, rfl⟩ (by decide))"
             return f"({wname}.mk {rhs_e} (by decide))"
         if dst_wrap.refined_base and (
             src_ty.split(".")[-1] == dst_wrap.refined_base.split(".")[-1] or ec.reg.find_refined_type(src_ty) is not None
@@ -676,7 +678,7 @@ def _coerce_rhs_to_type(
         inner_ref = ec.reg.find_refined_type(inner)
         if inner_ref is not None and (inner_ref.refined_base or "String") == "String":
             if rhs_e.startswith('"') and rhs_e.endswith('"'):
-                return f"(some ⟨{rhs_e}, by decide⟩)"
+                return f"(some ⟨{rhs_e}, rfl⟩)"
             h_ref = env.get(f"_refined_hyp_{rhs_e}")
             if h_ref:
                 return f"(some ⟨{rhs_e}, {h_ref}⟩)"
@@ -1954,7 +1956,7 @@ class ImperativeCompiler:
                 env2[f"_ty_{lean_v}"] = acc_ty
                 env2[f"_cu_acc_{v}"] = "1"
                 continue
-            # Refinement-type string accumulator (`let output : Refined := ⟨"", by decide⟩`)
+            # Refinement-type string accumulator (`let output : Refined := ⟨"", rfl⟩`)
             ret_ref = self.reg.find_refined_type(self.ret_type) if self.ret_type else None
             exp_ref = self.reg.find_refined_type(v_ty) if v_ty else None
             if rhs_expr in ('""', "StringLike.empty") and (
@@ -1966,7 +1968,7 @@ class ImperativeCompiler:
                 )
             ):
                 acc_rty = v_ty if exp_ref is not None else self.ret_type
-                let_lines.append(f"let {lean_v} : {acc_rty} := ⟨\"\", by decide⟩")
+                let_lines.append(f"let {lean_v} : {acc_rty} := ⟨\"\", rfl⟩")
                 env2[v] = lean_v
                 env2[f"_ty_{v}"] = acc_rty
                 env2[f"_ty_{lean_v}"] = acc_rty
@@ -5034,7 +5036,7 @@ class ImperativeCompiler:
                         env2[f"{pfx}{new_e}.{tail}"] = v_h
                     elif const_str_lit and pfx == "_refined_ty_" and "." not in tail:
                         env2[f"_refined_ty_{new_e}.{tail}"] = v_h
-                        env2[f"_refined_hyp_{new_e}.{tail}"] = "(by decide)"
+                        env2[f"_refined_hyp_{new_e}.{tail}"] = "rfl"
         return env2
 
     def _step_return_env_stmt(
@@ -5382,7 +5384,7 @@ class ImperativeCompiler:
                     inner_ref = self.reg.find_refined_type(inner_ty)
                     if inner_ref is not None and (inner_ref.refined_base or "String") == "String":
                         if val_ty == "Char" and val_e.startswith("'"):
-                            val_c = f"⟨String.singleton {val_e}, by decide⟩"
+                            val_c = f"⟨String.singleton {val_e}, rfl⟩"
                         else:
                             val_c = _coerce_rhs_to_type(val_e, expr_toks, inner_ty, env, self.expr, line)
                         upd = f"Bikeshed2Lean.appendOption {cur_fld} ({val_c})"

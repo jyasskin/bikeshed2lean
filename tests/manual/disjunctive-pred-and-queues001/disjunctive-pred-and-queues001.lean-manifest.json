@@ -8,7 +8,7 @@
   "namespace": "SynthQueue",
   "imports": [
     "Bikeshed2Lean",
-    "SynthQueue.Manual"
+    "SynthQueue.Prelude"
   ],
   "symbols": {
     "stream-buf": {

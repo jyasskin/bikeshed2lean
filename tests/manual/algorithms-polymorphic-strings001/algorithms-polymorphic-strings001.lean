@@ -1,10 +1,14 @@
-import Bikeshed2Lean
-import PolyBase
+module
+
+public import Bikeshed2Lean
+public import PolyBase
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `algorithms-polymorphic-strings001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthPoly
 
@@ -26,3 +30,5 @@ def lowerIfSmall (input : String) : Option PolyBase.SmallStr :=
     none
 
 end SynthPoly
+
+end

@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `assert-and-invariants001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthInv
 
@@ -120,3 +124,5 @@ def trimIfTagged (rec : ItemRec) (_hinv : ItemRec.Invariant rec) : ItemRec :=
     rec
 
 end SynthInv
+
+end

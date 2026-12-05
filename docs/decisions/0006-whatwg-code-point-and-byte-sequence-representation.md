@@ -1,7 +1,7 @@
 # 6. Lean representations of WHATWG code points, strings, and byte sequences
 
 Date: 2026-12-03
-Updated: 2026-12-04
+Updated: 2026-12-05
 
 ## Context
 
@@ -32,7 +32,7 @@ Downstream specifications such as WHATWG URL operate primarily on scalar values 
 
 We adopt the distinct nominal representation with polymorphic text typeclasses:
 
-1. `Infra.CodeUnit := UInt16` (`#code-unit`) and `Infra.ByteSequence := List UInt8` (`#byte-sequence`, with `ByteArray` interop helpers in `Infra/Manual.lean`).
+1. `Infra.CodeUnit := UInt16` (`#code-unit`) and `Infra.ByteSequence := List UInt8` (`#byte-sequence`, with `ByteArray` interop helpers in `Infra/Prelude.lean`).
 2. `structure Infra.CodePoint where val : Fin 0x110000` (`#code-point`) with `toNat`, `ofNat?`, clamped/defaulted `ofNat` (no modular wrap-around), `ofChar`, `toChar?`, `toChar`, `Coe Char CodePoint`, `DecidableEq`, `Ord`, `LT`/`LE`, `Inhabited`, `U+XXXX` `Repr`, and `CharLike CodePoint`.
 3. `abbrev Infra.JSString := List CodeUnit` (`#string` / `#javascript-string`) with `toCodePoints`, `ofCodePoints`, `ofString`, `Coe String JSString`, and `StringLike JSString CodePoint`.
 4. `#scalar-value` binds `lean-value-type="Char"` (while compiling polymorphic `Infra.isScalarValue`) and `#scalar-value-string` binds `lean-value-type="String"` (while compiling concrete `Infra.isScalarValueString : JSString → Bool`); `#javascript-string-convert` compiles `Infra.convertToScalarValueString : JSString → String`.

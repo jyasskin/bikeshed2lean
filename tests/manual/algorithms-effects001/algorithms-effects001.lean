@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `algorithms-effects001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthEff
 
@@ -85,3 +89,5 @@ def drainQueue (queue : List Char) (consumer : Bikeshed2Lean.QueueConsumer Char 
     output_7
 
 end SynthEff
+
+end

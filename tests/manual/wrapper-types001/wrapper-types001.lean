@@ -1,10 +1,14 @@
-import Bikeshed2Lean
-import SynthWrap.Manual
+module
+
+public import Bikeshed2Lean
+public import SynthWrap.Prelude
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `wrapper-types001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthWrap
 
@@ -26,9 +30,9 @@ def measureWrapper (w : NonEmptyTag) : Nat :=
 /-- Compiled from `wrapper-types001.bs`:L38 (`#choose-tag`). -/
 def chooseTag (flag : Bool) : NonEmptyTag :=
   if (flag == true) then
-    (SynthWrap.NonEmptyTag.mk ⟨"yes", by decide⟩ (by decide))
+    (SynthWrap.NonEmptyTag.mk ⟨"yes", rfl⟩ (by decide))
   else
-    (SynthWrap.NonEmptyTag.mk ⟨"no", by decide⟩ (by decide))
+    (SynthWrap.NonEmptyTag.mk ⟨"no", rfl⟩ (by decide))
 
 /-- Compiled from `wrapper-types001.bs`:L46 (`#strict-norm`). -/
 def strictNorm (s : String) : Bikeshed2Lean.ParseOutcome WrapErr NonEmptyTag :=
@@ -42,3 +46,5 @@ def strictNorm (s : String) : Bikeshed2Lean.ParseOutcome WrapErr NonEmptyTag :=
   ) s.toList
 
 end SynthWrap
+
+end

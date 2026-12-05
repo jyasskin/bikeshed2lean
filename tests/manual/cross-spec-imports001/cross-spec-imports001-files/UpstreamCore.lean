@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 namespace UpstreamCore
 
 def isHexCp (c : Char) : Bool :=
@@ -9,3 +13,5 @@ structure UpRecord where
   deriving DecidableEq, Repr
 
 end UpstreamCore
+
+end

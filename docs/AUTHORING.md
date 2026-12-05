@@ -27,13 +27,13 @@ Lean-Import: UpstreamCore.Generated
 </pre>
 ```
 
-- **`Lean-Namespace`** *(single Lean identifier)* wraps all generated declarations in `namespace Widget ... end Widget`,
+- **`Lean-Namespace`** *(single Lean identifier)* wraps all generated declarations in `@[expose] public section` and `namespace Widget ... end Widget` inside a Lean `module`,
   qualifies generated `data-lean-name` attributes as `Widget.<localName>`,
   and derives `Widget.Generated` for `data-lean-module` and `<meta name="lean-module">`.
-  When a sibling `Manual.lean` file sits next to `--output`,
-  `bikeshed2lean` automatically emits `import Widget.Manual` without requiring a `Lean-Import` line.
-- **`Lean-Import`** *(repeatable Lean module identifier)* emits `import <Module>` at the top of `Generated.lean`.
-  `import Bikeshed2Lean` and `open Bikeshed2Lean` are always emitted implicitly.
+  When a sibling `Prelude.lean` file sits next to `--output`,
+  `bikeshed2lean` automatically emits `public import Widget.Prelude` without requiring a `Lean-Import` line.
+- **`Lean-Import`** *(repeatable Lean module identifier)* emits `public import <Module>` at the top of `Generated.lean`.
+  `module`, `public import Bikeshed2Lean`, and `open Bikeshed2Lean` are always emitted implicitly.
 - **`Invariant Class`** *(optional, default `invariant`)* configures the CSS class for normative `Invariant:` blocks (see [Section 3.2](#32-normative-invariant-blocks-and-assert-steps)).
 - **`Theorem Class`** *(optional, default `theorem`)* configures the CSS class for normative `Theorem:` blocks (rendered by Bikeshed with `theorem.css` and currently ignored by `bikeshed2lean`).
 
@@ -128,7 +128,7 @@ Write a normal `<dfn>` sentence and supply both `lean-kind="type"` and `lean-man
 ```
 
 **Effect on Lean / manifest:**
-No Lean declaration is emitted in `Generated.lean` (the types live in Lean core or `Widget/Manual.lean`).
+No Lean declaration is emitted in `Generated.lean` (the types live in Lean core or `Widget/Prelude.lean`).
 In `widget.lean-manifest.json`, `#t-cp` binds to `Char`, `#t-nonempty-tok` records `"refined_base": "Widget.TokenText"`,
 and `#t-step-err` records `"member_of": "StepOut"`, `"ctor": "err"`, and `"value_type": "Option Char"`.
 
@@ -137,7 +137,7 @@ and `#t-step-err` records `"member_of": "StepOut"`, `"ctor": "err"`, and `"value
 | Attribute | Effect on `type` | Explicit vs. inferred |
 | --- | --- | --- |
 | `lean-kind="type"` | Marks the symbol as a type declaration. | **Explicit** whenever paired with `lean-manual`. |
-| `lean-manual` | Binds verbatim to a Lean stdlib or `<Namespace>.Manual` type. | **Explicit** for manual types. |
+| `lean-manual` | Binds verbatim to a Lean stdlib or `<Namespace>.Prelude` type. | **Explicit** for manual types. |
 | `lean-name` | Overrides reflected `data-lean-name` (defaults verbatim to `lean-manual`). | Optional override. |
 | `lean-type="List"` | Marks a manual type alias as list-backed for sequence operations. | **Explicit** when wrapping `List`. |
 | `lean-value-type` | Overrides the type expression used when referenced in type position (e.g. `Option Char` on a constructor). | Inferred from `optionally with a(n) [=T=]` on `lean-ctor` constructors; optional override otherwise. |
@@ -1144,9 +1144,17 @@ Patched Bikeshed also supports `Theorem:` paragraph shorthand and `<p class="the
 
 ---
 
-### 3.3 Writing `lean-manual` Bindings (`<Namespace>.Manual`)
+### 3.3 Writing `lean-manual` Bindings (`<Namespace>.Prelude`) and the 5-Layer `module` Layout
 
-When a definition is implemented by hand in Lean (for example in Lean core or in a sibling `Manual.lean` file next to `--output`),
+Formalized specification packages follow a 5-layer Lean `module` layout under `lean/` (see [ADR 0010](decisions/0010-lean-module-five-layer-package-layout.md)):
+
+1. **`<NS>/Prelude.lean`** (`module`, `@[expose] public section`) — pre-`Generated` hand-written types, combinators, and oracle signatures referenced by `lean-manual` attributes.
+2. **`<NS>/Generated.lean`** (`module`, `@[expose] public section`) — mechanically compiled from `.bs` (auto-importing `<NS>.Prelude` when present).
+3. **`<NS>/Spec.lean`** (`module`, `@[expose] public section`) — human-checked post-`Generated` specification definitions, typeclass instances, and invariant predicates (must build cleanly even if `Proofs/` and `Solution.lean` are deleted).
+4. **`<NS>/Proofs/*.lean`** (`module`, importing `<NS>.Spec`) + **`<NS>/Solution.lean`** (`module`, **private** `import <NS>.Proofs.*`) — internal proof scripts hidden from downstream modules, with `Solution.lean` re-exporting only curated `public theorem`s and verified wrappers under `namespace <NS>`.
+5. **`<NS>.lean`** (`module`, `public import <NS>.{Prelude, Generated, Spec, Solution}`) — top-level entry point for downstream specs (`Lean-Import: <NS>`).
+
+When a definition is implemented by hand in Lean (for example in Lean core or in a sibling `Prelude.lean` file next to `--output`),
 annotate its Bikeshed `<dfn>` with `lean-manual="<LeanTarget>"`.
 
 **Why explicit signature attributes are required on `lean-manual` definitions:**
@@ -1165,10 +1173,14 @@ Therefore, whenever you add `lean-manual` to a definition, you must tell `bikesh
 - `data-lean-module` is **omitted** (only generated definitions carry `<Namespace>.Generated`).
 - `lean-manual` itself stays internal (`bs-lean-manual`) and is never serialized as `data-lean-manual`.
 
-**Example `Manual.lean` + `.bs` pair:**
+**Example `Prelude.lean` + `.bs` pair:**
 
 ```lean
--- lean/Widget/Manual.lean (auto-imported by lean/Widget/Generated.lean)
+-- lean/Widget/Prelude.lean (auto-imported by lean/Widget/Generated.lean)
+module
+
+@[expose] public section
+
 namespace Widget
 
 structure TagOracle where
@@ -1178,6 +1190,8 @@ structure NonEmptyToken where
   val : String
 
 end Widget
+
+end
 ```
 
 ```html
@@ -1240,7 +1254,7 @@ Together with the 12 public reflected input attributes above, they make up the *
 
 | Metadata Key | Cardinality | Purpose |
 | --- | --- | --- |
-| `Lean-Namespace` | Single identifier | Wraps generated Lean in `namespace ... end ...`, qualifies `data-lean-name`, and derives `<Namespace>.Generated` and optional sibling `<Namespace>.Manual` import. |
-| `Lean-Import` | Repeatable module identifier | Emits `import <Module>` in generated Lean (in addition to implicit `import Bikeshed2Lean` and sibling `Manual.lean`). |
+| `Lean-Namespace` | Single identifier | Wraps generated Lean `module` in `@[expose] public section` and `namespace ... end ...`, qualifies `data-lean-name`, and derives `<Namespace>.Generated` and optional sibling `<Namespace>.Prelude` import. |
+| `Lean-Import` | Repeatable module identifier | Emits `public import <Module>` in generated Lean (in addition to implicit `public import Bikeshed2Lean` and sibling `Prelude.lean`). |
 | `Invariant Class` | Single CSS class (default `invariant`) | Configures Bikeshed's CSS class for `Invariant:` / `.invariant` blocks. |
 | `Theorem Class` | Single CSS class (default `theorem`) | Configures Bikeshed's CSS class for `Theorem:` / `.theorem` blocks. |

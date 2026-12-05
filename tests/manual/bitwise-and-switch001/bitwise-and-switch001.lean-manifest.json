@@ -8,7 +8,7 @@
   "namespace": "SynthBits",
   "imports": [
     "Bikeshed2Lean",
-    "SynthBits.Manual"
+    "SynthBits.Prelude"
   ],
   "symbols": {
     "pipe-type": {

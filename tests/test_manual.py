@@ -104,7 +104,11 @@ def _topo_sort_support_modules(files_dir: Path, lean_files: list[Path]) -> list[
     for mod_name, p in mod_to_path.items():
         text = p.read_text(encoding="utf-8")
         mod_deps: list[str] = []
-        for m in re.finditer(r"^\s*import\s+([A-Za-z_][A-Za-z0-9_.']*)", text, flags=re.M):
+        for m in re.finditer(
+            r"^\s*(?:(?:public|private)\s+)?(?:meta\s+)?import\s+(?:all\s+)?([A-Za-z_][A-Za-z0-9_.']*)",
+            text,
+            flags=re.M,
+        ):
             imp = m.group(1)
             if imp in mod_to_path and imp != mod_name and imp not in mod_deps:
                 mod_deps.append(imp)
@@ -248,7 +252,7 @@ def run_manual_test(bs_path: Path, *, rebase: bool = False, check_lean: bool = T
     files_dir = test_dir / f"{name}-files"
     m_ns = re.search(r"^\s*Lean-Namespace\s*:\s*([A-Za-z_][A-Za-z0-9_.']*)\s*$", content, flags=re.M | re.I)
     ns = m_ns.group(1).strip() if m_ns else None
-    include_manual = bool(ns and (files_dir / Path(*ns.split(".")) / "Manual.lean").is_file())
+    include_prelude = bool(ns and (files_dir / Path(*ns.split(".")) / "Prelude.lean").is_file())
     is_negative = error_golden.exists() or (rebase and name.startswith("error-") and not lean_golden.exists())
 
     if is_negative:
@@ -257,7 +261,7 @@ def run_manual_test(bs_path: Path, *, rebase: bool = False, check_lean: bool = T
                 content=content,
                 source_name=source_name,
                 import_manifests=import_manifests,
-                include_manual_module=include_manual,
+                include_prelude_module=include_prelude,
             )
             try:
                 comp.compile()
@@ -280,7 +284,7 @@ def run_manual_test(bs_path: Path, *, rebase: bool = False, check_lean: bool = T
         content=content,
         source_name=source_name,
         import_manifests=import_manifests,
-        include_manual_module=include_manual,
+        include_prelude_module=include_prelude,
     )
     try:
         lean_code, manifest = comp.compile()

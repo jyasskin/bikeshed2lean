@@ -974,7 +974,7 @@ def infer_field_spec(
         after_init = s2_txt.split("initially", 1)[1].strip(" ,.")
         if "empty string" in after_init:
             if ref_sym is not None and (ref_sym.refined_base or "String") == "String":
-                default_expr = f"{field_ty}.empty" if ref_sym.spec != reg.current_spec else '⟨"", by decide⟩'
+                default_expr = f"{field_ty}.empty" if ref_sym.spec != reg.current_spec else '⟨"", rfl⟩'
             else:
                 default_expr = '""'
         elif "null" in after_init:
@@ -991,7 +991,7 @@ def infer_field_spec(
                 default_expr = '""' if field_ty == "String" else "[]"
         elif s2_codes:
             lit = lean_str(s2_codes[0].val)
-            default_expr = f"⟨{lit}, by decide⟩" if (ref_sym is not None and (ref_sym.refined_base or "String") == "String") else lit
+            default_expr = f"⟨{lit}, rfl⟩" if (ref_sym is not None and (ref_sym.refined_base or "String") == "String") else lit
         elif s2_bytes and not after_init:
             default_expr = s2_bytes[0].val
         else:

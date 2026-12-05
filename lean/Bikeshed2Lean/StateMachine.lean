@@ -1,11 +1,14 @@
-import Lean.Elab.Tactic.Basic
-import Lean.Meta.Tactic.Assert
-import Lean.Meta.Tactic.Cases
-import Lean.Meta.Tactic.Generalize
-import Lean.Meta.Match.MatcherInfo
-import Lean.Meta.Reduce
-import Bikeshed2Lean.Loop
-import Bikeshed2Lean.Parse
+module
+
+public meta import Lean.Elab.Tactic.Basic
+public meta import Lean.Meta.Tactic.Assert
+public meta import Lean.Meta.Tactic.Cases
+public meta import Lean.Meta.Tactic.Generalize
+public meta import Lean.Meta.Tactic.Replace
+public meta import Lean.Meta.Match.MatcherInfo
+public meta import Lean.Meta.Reduce
+public import Bikeshed2Lean.Loop
+public import Bikeshed2Lean.Parse
 
 /-!
 # Polymorphic Well-Founded State-Machine Dialect (`StepM`)
@@ -19,6 +22,8 @@ record `Env`.
 -/
 
 namespace Bikeshed2Lean
+
+@[expose] public section
 
 /-- Early-exit tag for state-machine execution. -/
 inductive StepExit where
@@ -611,7 +616,11 @@ theorem advancesAtMost_bind_preserves {St Err Env α β : Type} (rank : St → N
     AdvancesAtMost rank r0 (m >>= f) :=
   advancesAtMost_bind rank r0 (advancesAtMost_of_preservesStatePtr rank r0 hm) hf
 
+end
+
 /-! ## Automated Progress Tactics -/
+
+public meta section
 
 /-- Automated tactic to discharge `PreservesStatePtr` goals on `StepM` terms. -/
 syntax "spec_preserves_ptr" : tactic
@@ -890,7 +899,11 @@ macro_rules
         | (focus step_cases_head)
         | (with_reducible contradiction)))
 
+end
+
 /-! ## State-Indexed Invariant Progress & Driver (`InvWitness` / `runStateMachineInv`) -/
+
+@[expose] public section
 
 /-- State-indexed specialization of progress for a handler assuming `StepInv st env`. -/
 def StateStepProgressInv {St Err Env : Type} (rank : St → Nat)
@@ -1149,5 +1162,7 @@ theorem run_startOver {St Err Env : Type} (s : StateMachineState St Err Env) :
       (.ok (), { s with pointer := -1 }) := rfl
 
 end StepM
+
+end
 
 end Bikeshed2Lean

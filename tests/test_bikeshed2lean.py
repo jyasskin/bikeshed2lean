@@ -13,6 +13,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -89,14 +90,14 @@ def compile_spec_text(
     import_manifests: list[Path] | None = None,
     source_name: str = "synthetic.bs",
     output_path: Path | None = None,
-    include_manual_module: bool | None = None,
+    include_prelude_module: bool | None = None,
 ) -> tuple[str, dict[str, Any], str]:
     comp = SpecCompiler(
         content=text,
         source_name=source_name,
         import_manifests=import_manifests,
         output_path=output_path,
-        include_manual_module=include_manual_module,
+        include_prelude_module=include_prelude_module,
     )
     try:
         lean_code, manifest = comp.compile()
@@ -106,8 +107,54 @@ def compile_spec_text(
     return lean_code, manifest, html
 
 
-def typecheck_lean(lean_code: str, *, extra_files: dict[str, str] | None = None) -> None:
-    """Typecheck Lean code against the `Bikeshed2Lean` Lake environment."""
+def _strip_module_header(lean_code: str) -> str:
+    """Strip leading `module` / `public import ...` lines when splicing multiple specs into one Lean test file."""
+    lines = lean_code.splitlines()
+    i = 0
+    while i < len(lines) and (
+        not lines[i].strip()
+        or lines[i].strip() == "module"
+        or lines[i].startswith("public import ")
+        or lines[i].startswith("import ")
+    ):
+        i += 1
+    return "\n".join(lines[i:]) + "\n"
+
+
+_LEAN_ENV_CACHE: tuple[str, str] | None = None
+
+
+def _get_lean_env() -> tuple[str, str]:
+    global _LEAN_ENV_CACHE
+    if _LEAN_ENV_CACHE is not None:
+        return _LEAN_ENV_CACHE
+    res = subprocess.run(
+        [str(LAKE_BIN), "--dir", str(LEAN_DIR), "env", "sh", "-c", 'printf "%s\\n%s" "$(command -v lean)" "$LEAN_PATH"'],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    lines = res.stdout.splitlines()
+    if len(lines) < 2 or not lines[0].strip():
+        raise RuntimeError(f"Failed to query Lean environment from lake: {res.stdout!r}\n{res.stderr}")
+    _LEAN_ENV_CACHE = (lines[0].strip(), lines[1].strip())
+    return _LEAN_ENV_CACHE
+
+
+def typecheck_lean(
+    lean_code: str,
+    *,
+    extra_files: dict[str, str] | None = None,
+    checks: str | None = None,
+) -> None:
+    """Typecheck Lean code against the `Bikeshed2Lean` Lake environment.
+
+    When `checks` is provided, `lean_code` is compiled as a standalone `.olean`
+    module and `checks` is verified in a separate non-`module` consumer file
+    importing `TestGenerated` (exercising both `module` exports and `#guard` checks).
+    """
+    lean_bin, base_lean_path = _get_lean_env()
     with tempfile.TemporaryDirectory(prefix="b2l_lean_test_") as tmp:
         tmp_path = Path(tmp)
         for name, content in (extra_files or {}).items():
@@ -116,10 +163,17 @@ def typecheck_lean(lean_code: str, *, extra_files: dict[str, str] | None = None)
             p.write_text(content, encoding="utf-8")
         target = tmp_path / "TestGenerated.lean"
         target.write_text(lean_code, encoding="utf-8")
+        env = dict(os.environ)
+        env["LEAN_PATH"] = f"{tmp_path}{os.pathsep}{base_lean_path}" if base_lean_path else str(tmp_path)
+        cmd = [lean_bin, "-DwarningAsError=true"]
+        if checks is not None:
+            cmd.extend(["-R", str(tmp_path), "-o", str(tmp_path / "TestGenerated.olean")])
+        cmd.append(str(target))
         res = subprocess.run(
-            [str(LAKE_BIN), "--dir", str(LEAN_DIR), "env", "lean", "-DwarningAsError=true", str(target)],
+            cmd,
             capture_output=True,
             text=True,
+            env=env,
             timeout=120,
         )
         if res.returncode != 0:
@@ -128,6 +182,23 @@ def typecheck_lean(lean_code: str, *, extra_files: dict[str, str] | None = None)
                 f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}\n"
                 f"--- GENERATED LEAN ---\n{lean_code}"
             )
+        if checks is not None:
+            checks_file = tmp_path / "TestChecks.lean"
+            checks_code = "import Bikeshed2Lean\nimport TestGenerated\n\n" + checks
+            checks_file.write_text(checks_code, encoding="utf-8")
+            res2 = subprocess.run(
+                [lean_bin, "-DwarningAsError=true", str(checks_file)],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=120,
+            )
+            if res2.returncode != 0:
+                raise AssertionError(
+                    f"Lean checks failed (exit {res2.returncode}):\n"
+                    f"STDOUT:\n{res2.stdout}\nSTDERR:\n{res2.stderr}\n"
+                    f"--- CHECKS ---\n{checks_code}"
+                )
 
 
 class TestSetsTablesStructs(unittest.TestCase):
@@ -645,7 +716,7 @@ Lean-Namespace: Synthetic
             'example : Bikeshed2Lean.fromUTF16CodeUnits [0xD83D] = String.ofList [Char.ofNat 0xFFFD] := rfl\n'
             'example : Bikeshed2Lean.fromUTF16CodeUnits [0xD83D, 0xDC7D] = String.ofList [Char.ofNat 0x1F47D] := rfl\n'
         )
-        typecheck_lean(lean_code + semantic_checks)
+        typecheck_lean(lean_code, checks=semantic_checks)
 
 
 class TestStateMachine(unittest.TestCase):
@@ -736,7 +807,7 @@ class TestCrossSpecAndCLI(unittest.TestCase):
 <p>A <dfn lean-kind="struct" lean-name="PairBox">pair box</dfn> is a struct.</p>
 <p>A [=pair box=]'s <dfn for="pair box">left</dfn> is a number, initially 0.</p>
 <p>A [=pair box=]'s <dfn for="pair box">right</dfn> is a number, initially 0.</p>
-<p>To <dfn lean-kind="algorithm" lean-manual="SyntheticBase.Manual.doubleVal" lean-params="x : Nat" lean-ret="Nat">double value</dfn> given <var>x</var>, multiply by two.</p>
+<p>To <dfn lean-kind="algorithm" lean-manual="SyntheticBase.Prelude.doubleVal" lean-params="x : Nat" lean-ret="Nat">double value</dfn> given <var>x</var>, multiply by two.</p>
 </section>
             """,
             shortname="base-spec",
@@ -899,17 +970,20 @@ Lean-Namespace: SyntheticDown
             self.assertEqual(res2.returncode, 0, f"Downstream CLI failed:\n{res2.stdout}\n{res2.stderr}")
             down_lean = down_lean_path.read_text(encoding="utf-8")
             self.assertIn("SyntheticBase.isRuneDigit", down_lean)
-            self.assertIn("SyntheticBase.Manual.doubleVal", down_lean)
+            self.assertIn("SyntheticBase.Prelude.doubleVal", down_lean)
 
-            # Typecheck combined Base + Manual stub + Downstream in one Lean file
+            # Typecheck combined Base + Prelude stub + Downstream in one Lean module file
             combined = (
-                "import Bikeshed2Lean\n\n"
-                "namespace SyntheticBase.Manual\n"
+                "module\n\n"
+                "public import Bikeshed2Lean\n\n"
+                "@[expose] public section\n"
+                "namespace SyntheticBase.Prelude\n"
                 "def doubleVal (x : Nat) : Nat := x * 2\n"
-                "end SyntheticBase.Manual\n\n"
-                + base_lean_code.replace("import Bikeshed2Lean\n", "")
+                "end SyntheticBase.Prelude\n"
+                "end\n\n"
+                + _strip_module_header(base_lean_code)
                 + "\n"
-                + down_lean.replace("import Bikeshed2Lean\n", "")
+                + _strip_module_header(down_lean)
             )
             typecheck_lean(combined)
 
@@ -1183,7 +1257,7 @@ example : decodeBang [0x41, 0x21, 0x34, 0x32, 0x21, 0x7A] = [0x41, 0x42, 0x21, 0
 #guard (runToySM "hi").env.b.note == some "hi"
 end Synthetic
 """
-        typecheck_lean(lean_code + "\n" + semantic_checks)
+        typecheck_lean(lean_code, checks=semantic_checks)
 
 
 class TestPolymorphicTextAndValueType(unittest.TestCase):
@@ -1388,7 +1462,12 @@ urlPrefix: https://example.test/toy-base/; spec: toy-base; type: dfn;
             self.assertEqual(app_manifest["symbols"]["app-norm"]["params"][0]["type"], "String")
             self.assertEqual(app_manifest["symbols"]["app-chk"]["params"][0]["type"], "Char")
 
-            manual_prelude = """import Bikeshed2Lean
+            manual_prelude = """module
+
+public import Bikeshed2Lean
+
+@[expose] public section
+
 open Bikeshed2Lean
 
 namespace ToyBase
@@ -1452,6 +1531,8 @@ def seqPointLen {S C : Type} [StringLike S C] (s : S) : Nat := (StringLike.toCha
 def listPush {α : Type} (xs : List α) (x : α) : List α := xs ++ [x]
 def rangeEx (n m : Nat) : List Nat := if n < m then List.range' n (m - n) else []
 end ToyBase
+
+end
 """
 
             checks = """
@@ -1499,13 +1580,11 @@ end VerifyPoly
             full_lean = (
                 manual_prelude
                 + "\n"
-                + base_lean.replace("import Bikeshed2Lean\n", "")
+                + _strip_module_header(base_lean)
                 + "\n"
-                + app_lean.replace("import Bikeshed2Lean\n", "")
-                + "\n"
-                + checks
+                + _strip_module_header(app_lean)
             )
-            typecheck_lean(full_lean)
+            typecheck_lean(full_lean, checks=checks)
 
 
 class TestRefinementTypes(unittest.TestCase):
@@ -1602,7 +1681,7 @@ example : decodeNarrow [0x68, 0x69] (by decide) = hiNarrow := by
   rfl
 end VerifyRef
 """
-        typecheck_lean(lean_code + "\n" + checks)
+        typecheck_lean(lean_code, checks=checks)
 
 
 class TestPass4InvariantsSumAssertsAndStepMInv(unittest.TestCase):
@@ -1651,8 +1730,10 @@ Lean-Namespace: ToyCore
             base_manifest_path = td_path / "toycore.manifest.json"
             base_manifest_path.write_text(json.dumps(base_manifest, indent=2), encoding="utf-8")
 
-            # Verify implicit `import Bikeshed2Lean` + `open Bikeshed2Lean`, zero `overloads`, and leading `Assert:` proof param!
-            self.assertIn("import Bikeshed2Lean\n", base_lean)
+            # Verify `module`, implicit `public import Bikeshed2Lean` + `open Bikeshed2Lean`, zero `overloads`, and leading `Assert:` proof param!
+            self.assertTrue(base_lean.startswith("module\n\n"))
+            self.assertIn("public import Bikeshed2Lean\n", base_lean)
+            self.assertIn("@[expose] public section\n", base_lean)
             self.assertIn("open Bikeshed2Lean\n", base_lean)
             self.assertNotIn("overloads", base_manifest)
             self.assertIn("ToyCore.isSmallString", base_manifest.get("pred_deps", {}))
@@ -2041,17 +2122,20 @@ end ToyApp
 """
             # First verify that all compiled code in `toycore` + `toyapp` typechecks with `-DwarningAsError=true` and ZERO sorry!
             clean_combined = (
-                "import Bikeshed2Lean\n"
+                "module\n\n"
+                "public import Bikeshed2Lean\n\n"
+                "@[expose] public section\n"
                 + core_manual
-                + "\n"
-                + base_lean.replace("import Bikeshed2Lean\n", "")
-                + "\n"
+                + "\nend\n\n"
+                + _strip_module_header(base_lean)
+                + "\n@[expose] public section\n"
                 + core_refinements
                 + "\n"
                 + app_manual
-                + "\n"
-                + app_lean.replace("import Bikeshed2Lean\n", "")
-                + r"""
+                + "\nend\n\n"
+                + _strip_module_header(app_lean)
+            )
+            pass4_checks = r"""
 namespace ToyApp
 example : reservedTag ⟨"alpha", by decide⟩ = true := rfl
 example : tagCode ⟨"alpha", by decide⟩ = some 10 := rfl
@@ -2231,8 +2315,7 @@ theorem parseDocWith_post_invariant (input : String) (mode : AppMode := AppMode.
 #guard (updateBodyWith parseDoc_invBundle ({ tag := ⟨"alpha", by decide⟩, path := .list [⟨"old", by decide⟩] }) "b" (by intro _; rfl)).path == DocPath.list [⟨"b", by decide⟩]
 end ToyApp
 """
-            )
-            typecheck_lean(clean_combined)
+            typecheck_lean(clean_combined, checks=pass4_checks)
 
     def test_fail_closed_unrecognized_mid_assert_and_orphan_invariant(self) -> None:
         bad_assert_spec = make_spec(
@@ -2417,8 +2500,11 @@ class TestPass7ImplicitImportsAndManualManifests(unittest.TestCase):
             extra_meta="Lean-Namespace: SynthImp\n",
         )
         lean1, man1, _ = compile_spec_text(bs_implicit)
-        self.assertEqual(lean1.count("import Bikeshed2Lean"), 1)
+        self.assertTrue(lean1.startswith("module\n\npublic import Bikeshed2Lean\n"))
+        self.assertEqual(lean1.count("public import Bikeshed2Lean"), 1)
         self.assertEqual(lean1.count("open Bikeshed2Lean"), 1)
+        self.assertIn("@[expose] public section\n", lean1)
+        self.assertTrue(lean1.endswith("\nend\n"))
         self.assertEqual(man1["imports"], ["Bikeshed2Lean"])
 
         bs_explicit = make_spec(
@@ -2429,8 +2515,8 @@ class TestPass7ImplicitImportsAndManualManifests(unittest.TestCase):
             extra_meta="Lean-Namespace: SynthImp\nLean-Import: Bikeshed2Lean\nLean-Import: Extra.Mod\n",
         )
         lean2, man2, _ = compile_spec_text(bs_explicit)
-        self.assertEqual(lean2.count("import Bikeshed2Lean"), 1)
-        self.assertIn("import Bikeshed2Lean\nimport Extra.Mod\n", lean2)
+        self.assertEqual(lean2.count("public import Bikeshed2Lean"), 1)
+        self.assertIn("module\n\npublic import Bikeshed2Lean\npublic import Extra.Mod\n", lean2)
         self.assertEqual(man2["imports"], ["Bikeshed2Lean", "Extra.Mod"])
         typecheck_lean(lean1)
 
@@ -2468,10 +2554,10 @@ urlPrefix: https://example.test/ext-codec/; spec: ext-codec; type: dfn;
             mpath.write_text(json.dumps(ext_manifest, indent=2), encoding="utf-8")
             lean_code, _manifest, _ = compile_spec_text(bs, import_manifests=[mpath])
             self.assertIn("ExtCodec.transform input 5", lean_code)
-            prelude = "namespace ExtCodec\ndef transform (s : String) (_limit : Nat) : String := s\nend ExtCodec\n"
-            typecheck_lean(lean_code.replace("import Bikeshed2Lean\n", "import Bikeshed2Lean\n" + prelude))
+            prelude = "@[expose] public section\nnamespace ExtCodec\ndef transform (s : String) (_limit : Nat) : String := s\nend ExtCodec\nend\n"
+            typecheck_lean(lean_code.replace("public import Bikeshed2Lean\n", "public import Bikeshed2Lean\n\n" + prelude))
 
-    def test_derived_module_and_auto_manual_import(self) -> None:
+    def test_derived_module_and_auto_prelude_import(self) -> None:
         bs = make_spec(
             """
 <h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
@@ -2484,32 +2570,39 @@ urlPrefix: https://example.test/ext-codec/; spec: ext-codec; type: dfn;
             out_dir.mkdir(parents=True)
             out_lean = out_dir / "Generated.lean"
 
-            # Without sibling Manual.lean: derived module is SynthAuto.Generated and Manual is NOT imported.
-            lean_no_man, man_no_man, html_no_man = compile_spec_text(bs, output_path=out_lean)
-            self.assertEqual(man_no_man["module"], "SynthAuto.Generated")
-            self.assertEqual(man_no_man["imports"], ["Bikeshed2Lean"])
-            self.assertEqual(man_no_man["symbols"]["c-one"]["data_lean_attrs"]["data-lean-module"], "SynthAuto.Generated")
-            self.assertIn('<meta content="SynthAuto.Generated" name="lean-module">', html_no_man)
-            self.assertIn('data-lean-module="SynthAuto.Generated"', html_no_man)
-            self.assertNotIn("import SynthAuto.Manual", lean_no_man)
+            # Without sibling Prelude.lean: derived module is SynthAuto.Generated and Prelude is NOT imported.
+            lean_no_pre, man_no_pre, html_no_pre = compile_spec_text(bs, output_path=out_lean)
+            self.assertEqual(man_no_pre["module"], "SynthAuto.Generated")
+            self.assertEqual(man_no_pre["imports"], ["Bikeshed2Lean"])
+            self.assertEqual(man_no_pre["symbols"]["c-one"]["data_lean_attrs"]["data-lean-module"], "SynthAuto.Generated")
+            self.assertIn('<meta content="SynthAuto.Generated" name="lean-module">', html_no_pre)
+            self.assertIn('data-lean-module="SynthAuto.Generated"', html_no_pre)
+            self.assertNotIn("public import SynthAuto.Prelude", lean_no_pre)
 
-            # With sibling Manual.lean: SynthAuto.Manual is auto-imported after Lean-Import entries.
-            (out_dir / "Manual.lean").write_text("namespace SynthAuto\nend SynthAuto\n", encoding="utf-8")
-            lean_with_man, man_with_man, _ = compile_spec_text(bs, output_path=out_lean)
-            self.assertEqual(man_with_man["imports"], ["Bikeshed2Lean", "SynthAuto.Manual"])
-            self.assertIn("import Bikeshed2Lean\nimport SynthAuto.Manual\n", lean_with_man)
+            # A legacy sibling Manual.lean alone must NOT trigger automatic import.
+            (out_dir / "Manual.lean").write_text("module\nnamespace SynthAuto\nend SynthAuto\n", encoding="utf-8")
+            lean_legacy, man_legacy, _ = compile_spec_text(bs, output_path=out_lean)
+            self.assertEqual(man_legacy["imports"], ["Bikeshed2Lean"])
+            self.assertNotIn("SynthAuto.Manual", lean_legacy)
+            self.assertNotIn("SynthAuto.Prelude", lean_legacy)
 
-            # Deduplication if Lean-Import also lists SynthAuto.Manual explicitly.
+            # With sibling Prelude.lean: SynthAuto.Prelude is auto-imported after Lean-Import entries.
+            (out_dir / "Prelude.lean").write_text("module\nnamespace SynthAuto\nend SynthAuto\n", encoding="utf-8")
+            lean_with_pre, man_with_pre, _ = compile_spec_text(bs, output_path=out_lean)
+            self.assertEqual(man_with_pre["imports"], ["Bikeshed2Lean", "SynthAuto.Prelude"])
+            self.assertIn("module\n\npublic import Bikeshed2Lean\npublic import SynthAuto.Prelude\n", lean_with_pre)
+
+            # Deduplication if Lean-Import also lists SynthAuto.Prelude explicitly.
             bs_dup = make_spec(
                 """
 <h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
 <p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
 """,
-                extra_meta="Lean-Namespace: SynthAuto\nLean-Import: Upstream\nLean-Import: SynthAuto.Manual\n",
+                extra_meta="Lean-Namespace: SynthAuto\nLean-Import: Upstream\nLean-Import: SynthAuto.Prelude\n",
             )
             lean_dup, man_dup, _ = compile_spec_text(bs_dup, output_path=out_lean)
-            self.assertEqual(lean_dup.count("import SynthAuto.Manual"), 1)
-            self.assertEqual(man_dup["imports"], ["Bikeshed2Lean", "Upstream", "SynthAuto.Manual"])
+            self.assertEqual(lean_dup.count("public import SynthAuto.Prelude"), 1)
+            self.assertEqual(man_dup["imports"], ["Bikeshed2Lean", "Upstream", "SynthAuto.Prelude"])
 
 
 class TestTier1AttributeRemovalInferences(unittest.TestCase):
@@ -2593,7 +2686,7 @@ namespace Tier1Infer
 #guard (parseOuter "ok").value == some "ok"
 end Tier1Infer
 """
-        typecheck_lean(lean_code + "\n" + checks)
+        typecheck_lean(lean_code, checks=checks)
 
     def test_removed_lean_attributes_rejected(self) -> None:
         removed_attrs = [
@@ -2892,7 +2985,8 @@ namespace Tier2Demo
 end Tier2Demo
 """
         typecheck_lean(
-            lean_code.replace("namespace Tier2Demo\n", preamble + "\nnamespace Tier2Demo\n", 1) + "\n" + checks
+            lean_code.replace("namespace Tier2Demo\n", preamble + "\nnamespace Tier2Demo\n", 1),
+            checks=checks,
         )
 
     def test_state_machine_env_type_derived_from_state_type(self) -> None:

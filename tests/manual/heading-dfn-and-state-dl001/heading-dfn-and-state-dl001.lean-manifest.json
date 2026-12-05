@@ -8,7 +8,7 @@
   "namespace": "SynthState",
   "imports": [
     "Bikeshed2Lean",
-    "SynthState.Manual"
+    "SynthState.Prelude"
   ],
   "symbols": {
     "pipe-type": {

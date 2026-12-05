@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `sum-types001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthSum
 
@@ -45,3 +49,5 @@ def routeCount (route : DocRoute) : Nat :=
     ((match _h_sum : route with | .list _ps => _ps | .raw _ => False.elim (by simp_all +zetaDelta)).length)
 
 end SynthSum
+
+end

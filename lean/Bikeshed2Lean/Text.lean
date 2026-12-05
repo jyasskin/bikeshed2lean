@@ -1,3 +1,5 @@
+module
+
 /-!
 # Polymorphic Character and String Sequence Typeclasses
 
@@ -7,6 +9,8 @@ and over custom character/string representations (such as 16-bit code-unit
 sequences capable of representing unpaired code values).
 Contains zero specification-specific names or definitions.
 -/
+
+@[expose] public section
 
 namespace Bikeshed2Lean
 
@@ -90,3 +94,5 @@ theorem uint8_le_iff_toNat (a b : UInt8) :
   UInt8.le_iff_toNat_le
 
 end Bikeshed2Lean
+
+end

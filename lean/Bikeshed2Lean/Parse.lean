@@ -1,9 +1,13 @@
+module
+
 /-!
 # Polymorphic Pointer-Based Parser Monad (`ParseM`)
 
 Provides a spec-agnostic pointer-based parser interface (`ParseState`, `ParseOutcome`,
 `MonadParse`, `ParseM`) parameterized over an arbitrary error type `Err`.
 -/
+
+@[expose] public section
 
 namespace Bikeshed2Lean
 
@@ -84,3 +88,5 @@ def warnIf {Err : Type} {m : Type → Type} [Monad m] [MonadParse Err m] (c : Bo
   if c then MonadParse.recordError e else pure ()
 
 end Bikeshed2Lean
+
+end

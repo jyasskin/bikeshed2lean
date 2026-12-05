@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `algorithms-injectable001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthInj
 
@@ -47,3 +51,5 @@ def countAlpha (input : String) : Nat :=
     count_4
 
 end SynthInj
+
+end

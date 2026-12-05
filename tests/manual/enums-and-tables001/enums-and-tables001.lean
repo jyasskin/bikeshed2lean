@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `enums-and-tables001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthEnums
 
@@ -50,3 +54,5 @@ def modeLimit (key : String) : Nat :=
   | _ => 0
 
 end SynthEnums
+
+end

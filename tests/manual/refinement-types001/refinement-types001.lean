@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `refinement-types001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthRef
 
@@ -87,3 +91,5 @@ def encodeNarrow (input : NarrowSeq) : List UInt8 :=
   (encodeWide (⟨(input).val, by have _h_ref := (input).valid; simp only [isNarrowSeq, isWideSeq, isNarrowAtom, Bikeshed2Lean.StringLike.toChars_string, Bikeshed2Lean.CharLike.toNat_char, List.all_eq_true, Bool.and_eq_true, decide_eq_true_eq] at _h_ref ⊢; intro _c _hc; have := _h_ref _c _hc; omega⟩ : WideSeq))
 
 end SynthRef
+
+end

@@ -1,10 +1,14 @@
-import Bikeshed2Lean
-import SynthBits.Manual
+module
+
+public import Bikeshed2Lean
+public import SynthBits.Prelude
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `bitwise-and-switch001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthBits
 
@@ -73,3 +77,5 @@ def packNibble (hi : UInt8) (lo : UInt8) : Nat :=
   ((((hi.toNat) &&& (0x0F : Nat)) <<< 4) ||| ((lo.toNat) % 16))
 
 end SynthBits
+
+end

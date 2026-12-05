@@ -8,7 +8,7 @@
   "namespace": "SynthWrap",
   "imports": [
     "Bikeshed2Lean",
-    "SynthWrap.Manual"
+    "SynthWrap.Prelude"
   ],
   "symbols": {
     "err-empty": {

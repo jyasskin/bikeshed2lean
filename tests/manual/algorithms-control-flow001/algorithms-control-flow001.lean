@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `algorithms-control-flow001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthFlow
 
@@ -70,3 +74,5 @@ def countdown (n : Nat) : Nat :=
     steps_6
 
 end SynthFlow
+
+end

@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `constants-and-sets001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthSets
 
@@ -68,3 +72,5 @@ def checkDigit (c : Char) : Bool :=
   isDigitRune c
 
 end SynthSets
+
+end

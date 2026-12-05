@@ -1,4 +1,8 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
+
+@[expose] public section
 
 namespace SynthBits
 
@@ -50,3 +54,5 @@ def FrameRunner.run {α β σ : Type} (r : FrameRunner α β σ) (input : Pipe �
   (res, nextIn, { r with state := nextSt })
 
 end SynthBits
+
+end

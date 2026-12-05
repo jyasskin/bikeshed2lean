@@ -1578,7 +1578,7 @@ class ExprCompiler:
             if inner_ty in _UINT_OF_NAT and rhs_ty in ("Nat", ""):
                 rhs_cmp = f"(some ({_UINT_OF_NAT[inner_ty]} {rhs_expr}))"
             elif inner_ref is not None and (inner_ref.refined_base or "String") == "String" and rhs_ty == "String":
-                rhs_cmp = f"(some ⟨{rhs_expr}, by decide⟩)"
+                rhs_cmp = f"(some ⟨{rhs_expr}, rfl⟩)"
             else:
                 rhs_cmp = f"(some ({rhs_expr}))"
         elif rhs_ty.startswith("Option ") and not lhs_ty.startswith("Option ") and lhs_expr != "none":
@@ -1587,7 +1587,7 @@ class ExprCompiler:
             if inner_ty in _UINT_OF_NAT and lhs_ty in ("Nat", ""):
                 lhs_cmp = f"(some ({_UINT_OF_NAT[inner_ty]} {lhs_expr}))"
             elif inner_ref is not None and (inner_ref.refined_base or "String") == "String" and lhs_ty == "String":
-                lhs_cmp = f"(some ⟨{lhs_expr}, by decide⟩)"
+                lhs_cmp = f"(some ⟨{lhs_expr}, rfl⟩)"
             else:
                 lhs_cmp = f"(some ({lhs_expr}))"
         elif lhs_ty in _UINT_OF_NAT and rhs_ty == "Nat":
@@ -1735,7 +1735,7 @@ class ExprCompiler:
                 if pay_ty:
                     pay_ref = self.reg.find_refined_type(pay_ty)
                     if pay_ref is not None and (pay_ref.refined_base or "String") == "String" and inner_e.startswith('"'):
-                        inner_e = f"⟨{inner_e}, by decide⟩"
+                        inner_e = f"⟨{inner_e}, rfl⟩"
                 return f"({vsym.member_of}.{vsym.ctor} ({inner_e}))"
 
         # 0i. Wrapper type literal: `<wrapper-ref> "<lit>"` (e.g. `domain "localhost"`)
@@ -1745,7 +1745,7 @@ class ExprCompiler:
                 wname = self.reg.ref_for_lean(wsym)
                 lit = lean_str(toks[1].val)
                 if wsym.refined_base and self.reg.find_refined_type(wsym.refined_base) is not None:
-                    return f"({wname}.mk ⟨{lit}, by decide⟩ (by decide))"
+                    return f"({wname}.mk ⟨{lit}, rfl⟩ (by decide))"
                 return f"({wname}.mk {lit} (by decide))"
 
         # 0j. Explicit wrapper or sum-variant cast: `<expr> as a(n) <wrapper-or-variant-ref>`
@@ -3003,7 +3003,7 @@ class ExprCompiler:
                         pos_arg_exprs[k] = adapted
 
         # For `lean-manual` combinators whose omitted trailing defaulted params reference locally compiled
-        # generated symbols, emit those defaults at the call site so `Manual.lean` stays decoupled from `Generated.lean`.
+        # generated symbols, emit those defaults at the call site so `Prelude.lean` stays decoupled from `Generated.lean`.
         args.extend(self._trailing_local_default_args(call_sym, len(pos_arg_exprs)))
 
         # Synthesize proof arguments for trailing `Assert:` proof parameters on `call_sym`
@@ -3049,7 +3049,7 @@ class ExprCompiler:
         ):
             return []
         # Only emit when at least one omitted default references a locally compiled (non-manual) symbol,
-        # so `Manual.lean` does not have to depend on `Generated.lean`.
+        # so `Prelude.lean` does not have to depend on `Generated.lean`.
         local_gen_names = {
             nm
             for lsym in self.reg.local_symbols.values()

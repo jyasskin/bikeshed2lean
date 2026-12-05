@@ -12,6 +12,7 @@ Active decisions live directly in this directory; unapproved proposals belong in
 - [0006 — Lean representations of WHATWG code points, strings, and byte sequences](0006-whatwg-code-point-and-byte-sequence-representation.md)
 - [0008 — Proof-carrying refinement structures and Assert preconditions](0008-proof-carrying-refinement-types.md)
 - [0009 — Prose sum types, `.invariant` blocks, and fail-closed `Assert:` proofs](0009-prose-sum-types-invariants-and-assert-proofs.md)
+- [0010 — Lean `module` migration and 5-layer specification package layout](0010-lean-module-five-layer-package-layout.md)
 
 ## Obsolete Decisions
 

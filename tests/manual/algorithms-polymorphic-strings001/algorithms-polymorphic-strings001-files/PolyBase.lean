@@ -1,4 +1,9 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
+
+@[expose] public section
+
 open Bikeshed2Lean
 
 namespace PolyBase
@@ -63,3 +68,5 @@ def toLower {S C : Type} [StringLike S C] [CharLike C] (s : S) : S :=
     if 0x0041 ≤ n && n ≤ 0x005A then CharLike.ofNat (n + 32) else c
 
 end PolyBase
+
+end

@@ -1,10 +1,14 @@
-import Bikeshed2Lean
-import SynthQueue.Manual
+module
+
+public import Bikeshed2Lean
+public import SynthQueue.Prelude
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `disjunctive-pred-and-queues001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthQueue
 
@@ -86,3 +90,5 @@ def decodeText (bs : List UInt8) : String :=
   (String.ofList (decodeWithHeader bs))
 
 end SynthQueue
+
+end

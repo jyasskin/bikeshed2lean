@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `state-machine001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthSM
 
@@ -99,3 +103,5 @@ def runScanner (input : String) (out : Option ScanOut := none) (stateOverride : 
     { state := state_3, env := { out := out_2, buffer := buffer_4 }, input := input.toList, pointer := 0, errors := [] }
 
 end SynthSM
+
+end

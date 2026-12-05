@@ -1,4 +1,8 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
+
+@[expose] public section
 
 namespace SynthQueue
 
@@ -55,3 +59,5 @@ def pump {α β : Type} (drv : Driver α β) (inp : StreamBuf α) (out : StreamB
   stepAll drv inp out pol
 
 end SynthQueue
+
+end

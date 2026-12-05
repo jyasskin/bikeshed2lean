@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `html-reflection001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthHtml
 
@@ -71,3 +75,5 @@ inductive UlKind where
   deriving DecidableEq, Repr
 
 end SynthHtml
+
+end

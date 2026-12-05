@@ -1,4 +1,8 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
+
+@[expose] public section
 
 namespace SynthState
 
@@ -23,3 +27,5 @@ inductive CodecTag where
   deriving DecidableEq, Repr, Inhabited
 
 end SynthState
+
+end

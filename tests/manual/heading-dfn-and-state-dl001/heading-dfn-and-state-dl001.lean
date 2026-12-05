@@ -1,10 +1,14 @@
-import Bikeshed2Lean
-import SynthState.Manual
+module
+
+public import Bikeshed2Lean
+public import SynthState.Prelude
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `heading-dfn-and-state-dl001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthState
 
@@ -109,3 +113,5 @@ def packetDecoder (state : PacketState) (pipe : Pipe UInt8) (byte : Option UInt8
             ((Char.ofNat val), pipe, state_39)
 
 end SynthState
+
+end

@@ -53,7 +53,8 @@ bikeshed2lean \
   --manifest-out path/to/spec.lean-manifest.json
 ```
 
-If a sibling `Manual.lean` file exists next to `--output`, `bikeshed2lean` automatically emits `import <Lean-Namespace>.Manual` in `Generated.lean` without requiring an explicit `Lean-Import` entry.
+If a sibling `Prelude.lean` file exists next to `--output`, `bikeshed2lean` automatically emits `public import <Lean-Namespace>.Prelude` in `Generated.lean` without requiring an explicit `Lean-Import` entry.
+Generated files use Lean 4's `module` system (`module`, `public import ...`, `@[expose] public section`) and fit into the 5-layer specification package layout (`Prelude` → `Generated` → `Spec` → `Proofs/` + `Solution` → `<Namespace>`).
 
 ### Compiling a Downstream Specification
 
@@ -91,7 +92,7 @@ name = "Bikeshed2Lean"
 path = "/path/to/bikeshed2lean/lean"
 ```
 
-Generated modules automatically `import Bikeshed2Lean` and `open Bikeshed2Lean`.
+Generated modules automatically emit `module`, `public import Bikeshed2Lean`, `@[expose] public section`, and `open Bikeshed2Lean`.
 
 ### Building HTML with the Patched `bikeshed` CLI
 

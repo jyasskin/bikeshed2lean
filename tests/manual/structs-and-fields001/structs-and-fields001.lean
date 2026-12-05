@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `structs-and-fields001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthStructs
 
@@ -24,3 +28,5 @@ def makeGadget (lbl : String) : Gadget :=
   g_1
 
 end SynthStructs
+
+end

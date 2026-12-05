@@ -1,4 +1,9 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
+
+@[expose] public section
+
 open Bikeshed2Lean
 
 namespace SynthWrap
@@ -33,3 +38,5 @@ def normalizeTag (s : String) (beStrict : Bool) : Option (if beStrict then NonEm
     none
 
 end SynthWrap
+
+end

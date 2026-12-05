@@ -1,9 +1,13 @@
-import Bikeshed2Lean
+module
+
+public import Bikeshed2Lean
 
 /-!
 AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
 Compiled mechanically by `bikeshed2lean.py` from `grammars001.bs`.
 -/
+
+@[expose] public section
 
 namespace SynthGram
 
@@ -61,3 +65,5 @@ def isTagged (mode : String) (s : String) : Prop :=
   (if (mode == "fast") then (isWord s) else (isPair s))
 
 end SynthGram
+
+end
