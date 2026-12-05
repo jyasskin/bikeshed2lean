@@ -1,11 +1,10 @@
 # `bikeshed2lean`
 
 `bikeshed2lean` is a compiler from Bikeshed (`.bs`) specifications to total Lean 4 definitions and per-spec JSON symbol manifests.
-It pairs a Bikeshed checkout with the Lean patch applied (adding first-class `lean-*` attributes, `Lean-*` metadata keys, `data-lean-*` HTML normalization, and `Invariant:` blocks) with the `b2l` Python compiler and the `Bikeshed2Lean` Lean 4 support library (`lean/`).
+It pairs a Bikeshed checkout with the Lean patch applied (adding first-class `lean-*` attributes, `Lean-*` metadata keys, `data-lean-*` HTML normalization, and `Invariant:` / `Theorem:` blocks) with the `b2l` Python compiler and the `Bikeshed2Lean` Lean 4 support library (`lean/`).
 
-For a step-by-step specification author's guide covering all 14 `lean-kind`s, prose/DOM inference rules, `Termination:` notes, `Invariant:` blocks, and `lean-manual` bindings, see [docs/AUTHORING.md](docs/AUTHORING.md).
-For the complete architecture, attribute taxonomy (19 author input attributes, 15 public reflected `data-lean-*` attributes), manifest schema, and compilation pipeline, see [DESIGN.md](DESIGN.md).
-For living Architecture Decision Records, see [docs/decisions/README.md](docs/decisions/README.md).
+For a step-by-step specification author's guide covering all 14 `lean-kind`s, the 19 author input attributes, the 15 public reflected `data-lean-*` attributes, prose/DOM inference rules, `Termination:` notes, `Invariant:` / `Theorem:` blocks, and `lean-manual` bindings, see [docs/AUTHORING.md](docs/AUTHORING.md).
+For architecture decisions, manifest design, and living ADRs, see [docs/decisions/README.md](docs/decisions/README.md).
 
 ## Prerequisites
 
@@ -41,7 +40,7 @@ If you are working offline and already have Bikeshed's spec data cached locally,
 
 Add `Lean-Namespace` (and any `Lean-Import` entries for upstream compiled specs) to `<pre class="metadata">`, then opt in sections, headings, definitions, algorithms, tables, or grammars with `lean-*` attributes.
 See [docs/AUTHORING.md](docs/AUTHORING.md) for practical examples of every `lean-kind`,
-and [DESIGN.md](DESIGN.md) or the `Lean Annotations` section of the patched Bikeshed documentation for the complete reference of the 2 `Lean-*` metadata keys, 19 `lean-*` input attributes, 15 public `data-lean-*` HTML attributes, and `Invariant:` blocks.
+and [docs/decisions/README.md](docs/decisions/README.md) or the `Lean Annotations` section of the patched Bikeshed documentation for the complete reference of the 2 `Lean-*` metadata keys, 19 `lean-*` input attributes, 15 public `data-lean-*` HTML attributes, and `Invariant:` / `Theorem:` blocks.
 
 ### Compiling a Standalone Specification
 

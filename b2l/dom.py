@@ -34,7 +34,7 @@ class CompileError(Exception):
 
 
 IGNORED_CLASSES: frozenset[str] = frozenset(
-    {"note", "warning", "xxx", "example", "metadata", "non-normative", "informative", "domintro"}
+    {"note", "warning", "xxx", "example", "metadata", "non-normative", "informative", "domintro", "theorem"}
 )
 NON_INLINE_CONTAINER_TAGS: frozenset[str] = frozenset({"ol", "ul", "dl", "table", "hr", "div", "pre", "section"})
 HEX_CHARS: frozenset[str] = frozenset("0123456789abcdefABCDEF")
@@ -404,10 +404,11 @@ def load_spec(
                 if ref_url and ref_spec:
                     href_to_spec[ref_url] = str(ref_spec).lower()
 
+        thm_cls = (getattr(spec.md, "theoremClass", None) or "theorem").lower()
         return LoadedSpec(
             spec=spec,
             root=root,
-            ignored_classes=IGNORED_CLASSES | inf,
+            ignored_classes=IGNORED_CLASSES | inf | {thm_cls},
             source_name=sname,
             shortname=shortname,
             base_urls=base_urls,

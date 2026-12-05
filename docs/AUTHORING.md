@@ -3,7 +3,7 @@
 This guide explains how to annotate a Bikeshed (`.bs`) specification so that `bikeshed2lean` compiles its normative prose into total Lean 4 definitions and a cross-spec JSON symbol manifest,
 while Bikeshed emits clean, validated HTML5 `data-lean-*` attributes aligned with [`spec-dfn-contract`](https://github.com/speced/spec-dfn-contract).
 
-For the compiler architecture, manifest schema, and Bikeshed patch internals, see [DESIGN.md](../DESIGN.md).
+For architecture decisions, manifest design, and Bikeshed patch rationale, see [docs/decisions/README.md](decisions/README.md).
 For installation and CLI setup, see [README.md](../README.md).
 
 ---
@@ -35,6 +35,7 @@ Lean-Import: UpstreamCore.Generated
 - **`Lean-Import`** *(repeatable Lean module identifier)* emits `import <Module>` at the top of `Generated.lean`.
   `import Bikeshed2Lean` and `open Bikeshed2Lean` are always emitted implicitly.
 - **`Invariant Class`** *(optional, default `invariant`)* configures the CSS class for normative `Invariant:` blocks (see [Section 3.2](#32-normative-invariant-blocks-and-assert-steps)).
+- **`Theorem Class`** *(optional, default `theorem`)* configures the CSS class for normative `Theorem:` blocks (rendered by Bikeshed with `theorem.css` and currently ignored by `bikeshed2lean`).
 
 ### 1.2 Opting In, Omitting Inferred Attributes, and Opting Out
 
@@ -1136,6 +1137,11 @@ if an opted-in `.invariant` does not reference a local `struct` (or contains unr
 If a spec contains a prose-only `Assert:` step that is intentionally not formalized in Lean,
 mark that specific list item with `<li lean-ignore>` so compilation skips just that step.
 
+#### Normative Theorem Callouts (`Theorem:` / `.theorem`)
+
+Patched Bikeshed also supports `Theorem:` paragraph shorthand and `<p class="theorem">` / `<div class="theorem">` callouts (styled with conditional `stylescript/theorem.css` and customizable via `Theorem Class` metadata).
+`bikeshed2lean` currently ignores `.theorem` blocks cleanly anywhere in a specification (including inside opted-in sections and `<div algorithm>` blocks) pending future `Challenge.lean` support.
+
 ---
 
 ### 3.3 Writing `lean-manual` Bindings (`<Namespace>.Manual`)
@@ -1237,3 +1243,4 @@ Together with the 12 public reflected input attributes above, they make up the *
 | `Lean-Namespace` | Single identifier | Wraps generated Lean in `namespace ... end ...`, qualifies `data-lean-name`, and derives `<Namespace>.Generated` and optional sibling `<Namespace>.Manual` import. |
 | `Lean-Import` | Repeatable module identifier | Emits `import <Module>` in generated Lean (in addition to implicit `import Bikeshed2Lean` and sibling `Manual.lean`). |
 | `Invariant Class` | Single CSS class (default `invariant`) | Configures Bikeshed's CSS class for `Invariant:` / `.invariant` blocks. |
+| `Theorem Class` | Single CSS class (default `theorem`) | Configures Bikeshed's CSS class for `Theorem:` / `.theorem` blocks. |

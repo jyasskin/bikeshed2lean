@@ -10,6 +10,7 @@ from bikeshed import lean as bs_lean
 from bikeshed.h.tree import Element
 
 from .dom import (
+    IGNORED_CLASSES,
     CompileError,
     Tok,
     clean_ws,
@@ -8065,7 +8066,7 @@ def _infer_params_from_toks(
     state_type: str | None = None,
     *,
     header_el: Element | None = None,
-    ignored_classes: frozenset[str] = frozenset({"note", "example", "warning", "xxx", "metadata", "non-normative", "informative", "domintro"}),
+    ignored_classes: frozenset[str] = IGNORED_CLASSES,
 ) -> list[ParamSpec]:
     """Infer parameters from `<type-ref> <var>`, `<Container> of <Elem> <var>`, or `<var>`-name phrases in an algorithm/predicate header `<p>`."""
     params: list[ParamSpec] = []

@@ -2942,6 +2942,63 @@ end Tier2Demo
                 self.assertIn(f"structure {expected_env} where", lean_code)
                 self.assertIn(f"Bikeshed2Lean.StateMachineResult DerivErr {expected_env}", lean_code)
 
+    def test_theorem_blocks_ignored_without_affecting_generated_lean(self) -> None:
+        base_body = """
+<section lean>
+<h2>Theorems Ignored</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>The <dfn export id="c-tag">default tag</dfn> is "<code>ok</code>".</p>
+<div algorithm>
+<p>To <dfn export id="op-id">echo tag</dfn> given a [=string=] <var>input</var>:</p>
+<ol>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+</section>
+"""
+        with_theorems_body = """
+<section lean>
+<h2>Theorems Ignored</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>The <dfn export id="c-tag">default tag</dfn> is "<code>ok</code>".</p>
+
+Theorem: For every [=string=] <var>s</var>, [=echo tag=] returns <var>s</var> unchanged.
+
+<p class="theorem">The [=default tag=] is non-empty.</p>
+
+<div class="theorem">
+  <p>Multi-paragraph theorem callout adjacent to definitions.</p>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-id">echo tag</dfn> given a [=string=] <var>input</var>:</p>
+<p class="theorem">Inside algorithm container: [=echo tag=] is total.</p>
+<ol>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+</section>
+"""
+        lean_base, _, _ = compile_spec_text(make_spec(base_body, shortname="thm-ign", extra_meta="Lean-Namespace: ThmIgn\n"), source_name="thm.bs")
+        lean_with, _, _ = compile_spec_text(make_spec(with_theorems_body, shortname="thm-ign", extra_meta="Lean-Namespace: ThmIgn\n"), source_name="thm.bs")
+        # Strip line-number doc comments (`:L<n>`) before comparing generated Lean code.
+        strip_lines = lambda s: re.sub(r":L\d+", ":L?", s)
+        self.assertEqual(strip_lines(lean_base), strip_lines(lean_with))
+
+        # Also verify custom `Theorem Class:` metadata is ignored cleanly.
+        custom_body = """
+<section lean>
+<h2>Custom Theorem Class</h2>
+<p>The <dfn export id="c-tag">default tag</dfn> is "<code>ok</code>".</p>
+Theorem: Custom theorem class is also ignored cleanly.
+</section>
+"""
+        lean_custom, _, _ = compile_spec_text(
+            make_spec(custom_body, shortname="thm-custom", extra_meta="Lean-Namespace: ThmCustom\nTheorem Class: custom-thm\n"),
+            source_name="thm-custom.bs",
+        )
+        self.assertIn('def defaultTag : String :=\n  "ok"', lean_custom)
+
 
 class TestStrictSpecAgnosticism(unittest.TestCase):
     """Automated audit asserting ZERO Infra- or URL-specific names in compiler/runtime/Bikeshed Lean support."""
