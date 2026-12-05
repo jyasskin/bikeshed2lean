@@ -8,7 +8,16 @@ Editor: Test Author
 Abstract: Focused golden test for polymorphic StringLike/CharLike dispatch across plain String and refined SmallStr arguments.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthPoly
-Lean-Import: PolyBase
+Lean-Import: PolyBase https://example.test/poly-base.git main
+</pre>
+
+<pre class="biblio">
+{
+  "poly-base": {
+    "title": "Poly Base Spec",
+    "href": "https://example.test/poly-base/"
+  }
+}
 </pre>
 
 <pre class="anchors">
@@ -18,6 +27,8 @@ urlPrefix: https://example.test/poly-base/; spec: poly-base; type: dfn;
     text: split on; url: #split-on
     text: lowercase; url: #to-lower
 </pre>
+
+<p>This test builds on [[!poly-base]].</p>
 
 <h2 id="poly-calls" lean>Polymorphic String Calls</h2>
 

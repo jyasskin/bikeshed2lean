@@ -8,8 +8,21 @@ Editor: Test Author
 Abstract: Focused golden test for cross-spec manifest imports combining compiled upstream manifests and hand-authored external manifests.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthCross
-Lean-Import: UpstreamCore
-Lean-Import: ExtCodec
+Lean-Import: UpstreamCore https://example.test/upstream-core.git main lean
+Lean-Import: ExtCodec https://example.test/ext-codec.git main .
+</pre>
+
+<pre class="biblio">
+{
+  "upstream-core": {
+    "title": "Upstream Core Spec",
+    "href": "https://example.test/upstream-core/"
+  },
+  "ext-codec": {
+    "title": "External Codec Spec",
+    "href": "https://example.test/ext-codec/"
+  }
+}
 </pre>
 
 <pre class="anchors">
@@ -21,6 +34,8 @@ urlPrefix: https://example.test/upstream-core/; spec: upstream-core; type: dfn;
 urlPrefix: https://example.test/ext-codec/; spec: ext-codec; type: dfn;
     text: clip text; url: #ext-clip
 </pre>
+
+<p>This test builds on [[!upstream-core]] and [[!ext-codec]].</p>
 
 <h2 id="cross" lean>Cross-Spec Definitions</h2>
 

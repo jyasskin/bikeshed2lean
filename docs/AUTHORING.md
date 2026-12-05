@@ -12,7 +12,7 @@ For installation and CLI setup, see [README.md](../README.md).
 
 ### 1.1 Metadata Block
 
-Add `Lean-Namespace` (and any `Lean-Import` lines for upstream compiled specs) to `<pre class="metadata">`:
+Add `Lean-Namespace`, optional `Lean-Root`, and any `Lean-Import` lines for normatively referenced upstream compiled specs to `<pre class="metadata">`:
 
 ```html
 <pre class="metadata">
@@ -23,7 +23,8 @@ Status: LS
 ED: https://example.test/widget/
 Editor: Spec Author
 Lean-Namespace: Widget
-Lean-Import: UpstreamCore.Generated
+Lean-Root: lean
+Lean-Import: UpstreamCore https://example.test/upstream-core main lean
 </pre>
 ```
 
@@ -32,8 +33,16 @@ Lean-Import: UpstreamCore.Generated
   and derives `Widget.Generated` for `data-lean-module` and `<meta name="lean-module">`.
   When a sibling `Prelude.lean` file sits next to `--output`,
   `bikeshed2lean` automatically emits `public import Widget.Prelude` without requiring a `Lean-Import` line.
-- **`Lean-Import`** *(repeatable Lean module identifier)* emits `public import <Module>` at the top of `Generated.lean`.
-  `module`, `public import Bikeshed2Lean`, and `open Bikeshed2Lean` are always emitted implicitly.
+- **`Lean-Root`** *(optional relative path or `.`, default `lean`)* identifies the Lean package directory relative to the specification's `Repository`
+  and emits `<meta name="lean-root" content="...">` when `Lean-Namespace` is set.
+- **`Lean-Import`** *(repeatable: `<Namespace> <git-url> [<rev> [<subDir>]]`)* declares an upstream Lean specification dependency.
+  - Bare single-token `Lean-Import: <Namespace>` is rejected with a fatal error.
+  - Omitting `<rev>` lets Lake track the repository's default branch.
+  - `<subDir>` defaults to `lean` (use `.` for a Lean package at the repository root with no `subDir` field).
+  - Every `Lean-Import` specification must appear in Bikeshed's normative bibliography (via `[[!...]]` or normative links), or `bikeshed2lean` fails closed with `CompileError`.
+  - `bikeshed2lean` emits `public import <Namespace>` at the top of `Generated.lean` (in addition to implicit `module`, `public import Bikeshed2Lean`, and `open Bikeshed2Lean`),
+    synchronizes the `# BEGIN bikeshed2lean-deps` … `# END bikeshed2lean-deps` block in `lakefile.toml`,
+    and automatically discovers upstream `*.lean-manifest.json` files from Lake's `LEAN_SRC_PATH` or `lake-manifest.json` + `.lake/package-overrides.json`.
 - **`Invariant Class`** *(optional, default `invariant`)* configures the CSS class for normative `Invariant:` blocks (see [Section 3.2](#32-normative-invariant-blocks-and-assert-steps)).
 - **`Theorem Class`** *(optional, default `theorem`)* configures the CSS class for normative `Theorem:` blocks (rendered by Bikeshed with `theorem.css` and currently ignored by `bikeshed2lean`).
 
@@ -1255,6 +1264,7 @@ Together with the 12 public reflected input attributes above, they make up the *
 | Metadata Key | Cardinality | Purpose |
 | --- | --- | --- |
 | `Lean-Namespace` | Single identifier | Wraps generated Lean `module` in `@[expose] public section` and `namespace ... end ...`, qualifies `data-lean-name`, and derives `<Namespace>.Generated` and optional sibling `<Namespace>.Prelude` import. |
-| `Lean-Import` | Repeatable module identifier | Emits `public import <Module>` in generated Lean (in addition to implicit `public import Bikeshed2Lean` and sibling `Prelude.lean`). |
+| `Lean-Root` | Relative path or `.` (default `lean`) | Identifies the Lean package directory relative to `Repository` and emits `<meta name="lean-root" content="...">` when `Lean-Namespace` is set. |
+| `Lean-Import` | Repeatable `<Namespace> <git-url> [<rev> [<subDir>]]` | Emits `public import <Namespace>` (in addition to implicit `public import Bikeshed2Lean` and sibling `Prelude.lean`), syncs `# BEGIN/END bikeshed2lean-deps` in `lakefile.toml`, requires a normative citation, and drives Lake manifest discovery. |
 | `Invariant Class` | Single CSS class (default `invariant`) | Configures Bikeshed's CSS class for `Invariant:` / `.invariant` blocks. |
 | `Theorem Class` | Single CSS class (default `theorem`) | Configures Bikeshed's CSS class for `Theorem:` / `.theorem` blocks. |

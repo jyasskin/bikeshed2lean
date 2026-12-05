@@ -53,6 +53,7 @@ from bikeshed import lean as bs_lean  # noqa: E402
 from b2l import cli as b2l_cli  # noqa: E402
 from b2l.compiler import SpecCompiler, write_or_check  # noqa: E402
 from b2l.dom import CompileError, find_all  # noqa: E402
+from b2l.lake import BEGIN_DEPS_MARKER, END_DEPS_MARKER  # noqa: E402
 
 
 SYNTH_HEADER_BASE = """\
@@ -91,6 +92,8 @@ def compile_spec_text(
     source_name: str = "synthetic.bs",
     output_path: Path | None = None,
     include_prelude_module: bool | None = None,
+    lakefile_path: Path | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, Any], str]:
     comp = SpecCompiler(
         content=text,
@@ -98,6 +101,8 @@ def compile_spec_text(
         import_manifests=import_manifests,
         output_path=output_path,
         include_prelude_module=include_prelude_module,
+        lakefile_path=lakefile_path,
+        env=env,
     )
     try:
         lean_code, manifest = comp.compile()
@@ -2509,13 +2514,27 @@ class TestPass7ImplicitImportsAndManualManifests(unittest.TestCase):
 
         bs_explicit = make_spec(
             """
+<pre class="biblio">
+{
+  "extra": {
+    "title": "Extra Spec",
+    "href": "https://example.test/extra/"
+  }
+}
+</pre>
+<p>Depends on [[!extra]].</p>
 <h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
 <p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
 """,
-            extra_meta="Lean-Namespace: SynthImp\nLean-Import: Bikeshed2Lean\nLean-Import: Extra.Mod\n",
+            extra_meta=(
+                "Lean-Namespace: SynthImp\n"
+                "Lean-Import: Extra.Mod https://example.test/extra main\n"
+                "Lean-Import: Extra.Mod https://example.test/extra main\n"
+            ),
         )
         lean2, man2, _ = compile_spec_text(bs_explicit)
         self.assertEqual(lean2.count("public import Bikeshed2Lean"), 1)
+        self.assertEqual(lean2.count("public import Extra.Mod"), 1)
         self.assertIn("module\n\npublic import Bikeshed2Lean\npublic import Extra.Mod\n", lean2)
         self.assertEqual(man2["imports"], ["Bikeshed2Lean", "Extra.Mod"])
         typecheck_lean(lean1)
@@ -2592,15 +2611,29 @@ urlPrefix: https://example.test/ext-codec/; spec: ext-codec; type: dfn;
             self.assertEqual(man_with_pre["imports"], ["Bikeshed2Lean", "SynthAuto.Prelude"])
             self.assertIn("module\n\npublic import Bikeshed2Lean\npublic import SynthAuto.Prelude\n", lean_with_pre)
 
-            # Deduplication if Lean-Import also lists SynthAuto.Prelude explicitly.
+            # Sibling Prelude.lean is auto-imported after explicit Lean-Import entries and deduplicated.
             bs_dup = make_spec(
                 """
+<pre class="biblio">
+{
+  "upstream": {
+    "title": "Upstream Spec",
+    "href": "https://example.test/upstream/"
+  }
+}
+</pre>
+<p>Depends on [[!upstream]].</p>
 <h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
 <p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
 """,
-                extra_meta="Lean-Namespace: SynthAuto\nLean-Import: Upstream\nLean-Import: SynthAuto.Prelude\n",
+                extra_meta=(
+                    "Lean-Namespace: SynthAuto\n"
+                    "Lean-Import: Upstream https://example.test/upstream main\n"
+                    "Lean-Import: Upstream https://example.test/upstream main\n"
+                ),
             )
             lean_dup, man_dup, _ = compile_spec_text(bs_dup, output_path=out_lean)
+            self.assertEqual(lean_dup.count("public import Upstream"), 1)
             self.assertEqual(lean_dup.count("public import SynthAuto.Prelude"), 1)
             self.assertEqual(man_dup["imports"], ["Bikeshed2Lean", "Upstream", "SynthAuto.Prelude"])
 
@@ -3199,6 +3232,388 @@ class TestStrictSpecAgnosticism(unittest.TestCase):
                         violations.append(f"{path}:{lineno} matches /{pat}/: {line.strip()}")
 
         self.assertEqual(violations, [], "Spec-specific identifiers found:\n" + "\n".join(violations))
+
+
+class TestPass20LakeIntegrationAndNormativeImports(unittest.TestCase):
+    """Tests for `Lean-Root`, git `Lean-Import`, normative ref checking, managed `lakefile.toml`, and Lake manifest discovery."""
+
+    def test_lean_root_optional_rev_subdir_and_bare_import_rejected(self) -> None:
+        bs_root = make_spec(
+            """
+<pre class="biblio">
+{
+  "up-a": {"title": "Up A", "href": "https://example.test/up-a/"},
+  "up-b": {"title": "Up B", "href": "https://example.test/up-b/"},
+  "up-c": {"title": "Up C", "href": "https://example.test/up-c/"}
+}
+</pre>
+<p>Uses [[!up-a]], [[!up-b]], and [[!up-c]].</p>
+<h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
+<p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
+""",
+            extra_meta=(
+                "Lean-Namespace: SynthRoot\n"
+                "Lean-Root: formal/lean\n"
+                "Lean-Import: UpA https://example.test/up-a\n"
+                "Lean-Import: UpB https://example.test/up-b dev\n"
+                "Lean-Import: UpC https://example.test/up-c v2 .\n"
+            ),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            man_paths: list[Path] = []
+            for ns, sp in (("UpA", "up-a"), ("UpB", "up-b"), ("UpC", "up-c")):
+                mp = td_path / f"{sp}.lean-manifest.json"
+                mp.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": 1,
+                            "spec": sp,
+                            "base_urls": [f"https://example.test/{sp}/"],
+                            "namespace": ns,
+                            "module": f"{ns}.Generated",
+                            "symbols": {},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                man_paths.append(mp)
+            lean_code, man, html = compile_spec_text(bs_root, import_manifests=man_paths)
+            self.assertIn('<meta content="formal/lean" name="lean-root">', html)
+            self.assertEqual(man["imports"], ["Bikeshed2Lean", "UpA", "UpB", "UpC"])
+            self.assertIn("public import UpA\npublic import UpB\npublic import UpC\n", lean_code)
+
+        # Bare single-token `Lean-Import: Foo` must fail closed with CompileError.
+        bs_bare = make_spec(
+            '<h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>\n'
+            '<p>The <dfn export id="c-one">magic one</dfn> is 1.</p>\n',
+            extra_meta="Lean-Namespace: SynthBare\nLean-Import: BarePkg\n",
+        )
+        with self.assertRaises(CompileError) as ctx:
+            compile_spec_text(bs_bare)
+        self.assertIn("Lean-Import expects '<Namespace> <git-url> [<rev> [<subDir>]]'", str(ctx.exception))
+
+    def test_managed_lakefile_sync_and_check_catches_extra_or_missing_deps(self) -> None:
+        bs = make_spec(
+            """
+<pre class="biblio">
+{
+  "up-a": {"title": "Up A", "href": "https://example.test/up-a/"},
+  "up-b": {"title": "Up B", "href": "https://example.test/up-b/"},
+  "up-c": {"title": "Up C", "href": "https://example.test/up-c/"}
+}
+</pre>
+<p>Uses [[!up-a]], [[!up-b]], and [[!up-c]].</p>
+<h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
+<p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
+""",
+            extra_meta=(
+                "Lean-Namespace: SynthLake\n"
+                "Lean-Import: UpA https://example.test/up-a\n"
+                "Lean-Import: UpB https://example.test/up-b main lean\n"
+                "Lean-Import: UpC https://example.test/up-c v1 .\n"
+            ),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lean_dir = root / "lean"
+            out_lean = lean_dir / "SynthLake" / "Generated.lean"
+            out_man = lean_dir / "synth-lake.lean-manifest.json"
+            lakefile = lean_dir / "lakefile.toml"
+            bs_path = root / "spec.bs"
+            bs_path.write_text(bs, encoding="utf-8")
+            lean_dir.mkdir(parents=True)
+
+            man_paths: list[Path] = []
+            for ns, sp in (("UpA", "up-a"), ("UpB", "up-b"), ("UpC", "up-c")):
+                mp = root / f"{sp}.lean-manifest.json"
+                mp.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": 1,
+                            "spec": sp,
+                            "base_urls": [f"https://example.test/{sp}/"],
+                            "namespace": ns,
+                            "module": f"{ns}.Generated",
+                            "symbols": {},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                man_paths.append(mp)
+
+            base_lakefile = (
+                'name = "SynthLake"\n'
+                'version = "0.1.0"\n'
+                'defaultTargets = ["SynthLake"]\n\n'
+                "[[require]]\n"
+                'name = "Bikeshed2Lean"\n'
+                'git = "https://example.test/bikeshed2lean"\n'
+                'subDir = "lean"\n\n'
+                f"{BEGIN_DEPS_MARKER}\n"
+                f"{END_DEPS_MARKER}\n\n"
+                "[[lean_lib]]\n"
+                'name = "SynthLake"\n'
+            )
+            lakefile.write_text(base_lakefile, encoding="utf-8")
+
+            def _run_cli(*extra_args: str) -> subprocess.CompletedProcess[str]:
+                cmd = [
+                    sys.executable,
+                    str(CLI_SCRIPT),
+                    "--input",
+                    str(bs_path),
+                    "--output",
+                    str(out_lean),
+                    "--manifest-out",
+                    str(out_man),
+                ]
+                for mp in man_paths:
+                    cmd.extend(["--import-manifest", str(mp)])
+                if _NEEDS_BIKESHED_DIR_ARG:
+                    cmd.extend(["--bikeshed-dir", str(BS_DIR)])
+                cmd.extend(extra_args)
+                return subprocess.run(cmd, capture_output=True, text=True)
+
+            # 1. Write mode auto-detects lean/lakefile.toml and syncs the managed block while preserving Bikeshed2Lean.
+            res_write = _run_cli()
+            self.assertEqual(res_write.returncode, 0, f"CLI failed:\n{res_write.stdout}\n{res_write.stderr}")
+            synced = lakefile.read_text(encoding="utf-8")
+            self.assertIn('name = "Bikeshed2Lean"\n', synced)
+            expected_block = (
+                f"{BEGIN_DEPS_MARKER}\n"
+                "[[require]]\n"
+                'name = "UpA"\n'
+                'git = "https://example.test/up-a"\n'
+                'subDir = "lean"\n\n'
+                "[[require]]\n"
+                'name = "UpB"\n'
+                'git = "https://example.test/up-b"\n'
+                'rev = "main"\n'
+                'subDir = "lean"\n\n'
+                "[[require]]\n"
+                'name = "UpC"\n'
+                'git = "https://example.test/up-c"\n'
+                'rev = "v1"\n'
+                f"{END_DEPS_MARKER}"
+            )
+            self.assertIn(expected_block, synced)
+            # UpA omitted rev (default branch); UpC used '.' so subDir omitted.
+            self.assertNotIn('name = "UpA"\ngit = "https://example.test/up-a"\nrev =', synced)
+            self.assertNotIn('name = "UpC"\ngit = "https://example.test/up-c"\nrev = "v1"\nsubDir =', synced)
+
+            # 2. --check passes cleanly when synced.
+            res_ok = _run_cli("--check")
+            self.assertEqual(res_ok.returncode, 0, f"--check failed:\n{res_ok.stderr}")
+
+            # 3. --check FAILS when an extra undeclared spec dep is added inside the managed block.
+            extra_dep = synced.replace(
+                END_DEPS_MARKER,
+                '\n[[require]]\nname = "RogueSpec"\ngit = "https://example.test/rogue"\n' + END_DEPS_MARKER,
+            )
+            lakefile.write_text(extra_dep, encoding="utf-8")
+            res_extra = _run_cli("--check")
+            self.assertEqual(res_extra.returncode, 1)
+            self.assertIn("RogueSpec", res_extra.stderr)
+
+            # 4. --check FAILS when lakefile.toml lacks the managed block while Lean-Import entries exist.
+            no_markers = (
+                'name = "SynthLake"\n'
+                'version = "0.1.0"\n'
+                "[[lean_lib]]\n"
+                'name = "SynthLake"\n'
+            )
+            lakefile.write_text(no_markers, encoding="utf-8")
+            res_missing = _run_cli("--check")
+            self.assertEqual(res_missing.returncode, 1)
+            self.assertIn(f"MISSING '{BEGIN_DEPS_MARKER}'", res_missing.stderr)
+
+            # 5. Explicit --lakefile pointing to a nonexistent path fails closed.
+            res_bad_lf = _run_cli("--lakefile", str(root / "nonexistent-lakefile.toml"))
+            self.assertEqual(res_bad_lf.returncode, 1)
+
+    def test_normative_reference_check_for_lean_imports(self) -> None:
+        # Missing normative citation (only informative [[up-core]]) must raise CompileError.
+        bs_informative_only = make_spec(
+            """
+<pre class="biblio">
+{
+  "up-core": {"title": "Up Core", "href": "https://example.test/up-core/"}
+}
+</pre>
+<p class="note">Informative mention [[up-core]] is not normative.</p>
+<h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
+<p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
+""",
+            extra_meta="Lean-Namespace: SynthNorm\nLean-Import: UpCore https://example.test/up-core main\n",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            mp = Path(td) / "up-core.lean-manifest.json"
+            mp.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "spec": "up-core",
+                        "base_urls": ["https://example.test/up-core/"],
+                        "namespace": "UpCore",
+                        "module": "UpCore.Generated",
+                        "symbols": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(CompileError) as ctx:
+                compile_spec_text(bs_informative_only, import_manifests=[mp])
+            self.assertIn("not cited as a normative reference", str(ctx.exception))
+
+            # Changing to normative [[!up-core]] passes cleanly.
+            bs_normative = bs_informative_only.replace(
+                '<p class="note">Informative mention [[up-core]] is not normative.</p>',
+                "<p>Normatively depends on [[!up-core]].</p>",
+            )
+            lean_code, _, _ = compile_spec_text(bs_normative, import_manifests=[mp])
+            self.assertIn("public import UpCore\n", lean_code)
+
+    def test_lake_manifest_discovery_via_lean_src_path_and_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            up_lean = ws / "up_pkg" / "lean"
+            down_lean = ws / "down_pkg" / "lean"
+            up_lean.mkdir(parents=True)
+            (down_lean / ".lake").mkdir(parents=True)
+
+            # Upstream Lake package with its generated manifest at package root.
+            (up_lean / "lakefile.toml").write_text('name = "UpPkg"\nversion = "0.1.0"\n', encoding="utf-8")
+            (up_lean / "up-pkg.lean-manifest.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "spec": "up-pkg",
+                        "base_urls": ["https://example.test/up-pkg/"],
+                        "namespace": "UpPkg",
+                        "module": "UpPkg.Generated",
+                        "symbols": {
+                            "up-digit": {
+                                "spec": "up-pkg",
+                                "id": "up-digit",
+                                "lean_name": "UpPkg.isUpDigit",
+                                "local_name": "isUpDigit",
+                                "kind": "set",
+                                "type": "Char → Bool",
+                                "params": [{"name": "c", "type": "Char"}],
+                                "return_type": "Bool",
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # Downstream package also has its OWN stale manifest in down_lean/ (must be ignored by auto-discovery!)
+            # plus a hand-authored external manifest passed via explicit --import-manifest.
+            (down_lean / "down-pkg.lean-manifest.json").write_text(
+                json.dumps({"schema_version": 1, "spec": "down-pkg", "namespace": "DownPkg", "symbols": {}}),
+                encoding="utf-8",
+            )
+            ext_man = ws / "ext-oracle.lean-manifest.json"
+            ext_man.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "spec": "ext-oracle",
+                        "base_urls": ["https://example.test/ext-oracle/"],
+                        "symbols": {
+                            "ext-check": {
+                                "lean_name": "ExtOracle.check",
+                                "kind": "algorithm",
+                                "params": "(c : Char)",
+                                "return_type": "Bool",
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            lakefile = down_lean / "lakefile.toml"
+            lakefile.write_text(
+                'name = "DownPkg"\nversion = "0.1.0"\n\n'
+                f"{BEGIN_DEPS_MARKER}\n"
+                "[[require]]\n"
+                'name = "UpPkg"\n'
+                'git = "https://example.test/up-pkg"\n'
+                'rev = "main"\n'
+                'subDir = "lean"\n'
+                f"{END_DEPS_MARKER}\n",
+                encoding="utf-8",
+            )
+            (down_lean / "lake-manifest.json").write_text(
+                json.dumps({"version": "1.3.0", "packagesDir": ".lake/packages", "packages": [], "name": "DownPkg", "lakeDir": ".lake"}),
+                encoding="utf-8",
+            )
+            # Local override using path relative to down_lean/ (project dir, matching Lake v5.0.0).
+            (down_lean / ".lake" / "package-overrides.json").write_text(
+                json.dumps(
+                    {
+                        "version": "1.3.0",
+                        "packagesDir": ".lake/packages",
+                        "packages": [
+                            {"type": "path", "name": "UpPkg", "inherited": False, "dir": "../../up_pkg/lean"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            down_bs = make_spec(
+                """
+<pre class="biblio">
+{
+  "up-pkg": {"title": "Up Pkg", "href": "https://example.test/up-pkg/"},
+  "ext-oracle": {"title": "Ext Oracle", "href": "https://example.test/ext-oracle/"}
+}
+</pre>
+<pre class="anchors">
+urlPrefix: https://example.test/up-pkg/; spec: up-pkg; type: dfn;
+    text: up digit; url: #up-digit
+urlPrefix: https://example.test/ext-oracle/; spec: ext-oracle; type: dfn;
+    text: ext check; url: #ext-check
+</pre>
+<p>Depends on [[!up-pkg]] and [[!ext-oracle]].</p>
+<h2 id="s1" lean>Downstream</h2>
+<p>A <dfn export id="down-char" lean-kind="set" lean-type="Char">down char</dfn> is an [=up digit=] or U+002D (-).</p>
+<div algorithm lean-name="runCheck" lean-params="(c : Char)" lean-ret="Bool">
+<p>To <dfn export id="run-chk">run check</dfn> given <var>c</var>:</p>
+<ol>
+  <li>Return the result of [=ext check=] with <var>c</var>.</li>
+</ol>
+</div>
+""",
+                shortname="down-pkg",
+                extra_meta="Lean-Namespace: DownPkg\nLean-Import: UpPkg https://example.test/up-pkg main lean\n",
+            )
+            out_lean = down_lean / "DownPkg" / "Generated.lean"
+
+            # Mode 1: Discover UpPkg manifest purely via LEAN_SRC_PATH (with explicit --import-manifest only for ext-oracle).
+            lean_via_env, _, _ = compile_spec_text(
+                down_bs,
+                import_manifests=[ext_man],
+                output_path=out_lean,
+                env={"LEAN_SRC_PATH": f"{up_lean}{os.pathsep}{down_lean}"},
+            )
+            self.assertIn("UpPkg.isUpDigit", lean_via_env)
+            self.assertIn("ExtOracle.check c", lean_via_env)
+
+            # Mode 2: Discover UpPkg manifest purely via lake-manifest.json + .lake/package-overrides.json (empty LEAN_SRC_PATH).
+            lean_via_ov, _, _ = compile_spec_text(
+                down_bs,
+                import_manifests=[ext_man],
+                output_path=out_lean,
+                lakefile_path=lakefile,
+                env={"LEAN_SRC_PATH": ""},
+            )
+            self.assertIn("UpPkg.isUpDigit", lean_via_ov)
+            self.assertIn("ExtOracle.check c", lean_via_ov)
 
 
 if __name__ == "__main__":

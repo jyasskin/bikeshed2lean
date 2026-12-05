@@ -101,7 +101,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="append",
         type=Path,
         default=[],
-        help="Path to an upstream spec JSON symbol manifest (repeatable).",
+        help="Path to an upstream or hand-authored external JSON symbol manifest (repeatable; Lake package manifests are also discovered automatically).",
+    )
+    ap.add_argument(
+        "--lakefile",
+        type=Path,
+        default=None,
+        help="Optional path to lakefile.toml for managed `# BEGIN/END bikeshed2lean-deps` sync and Lake manifest discovery (auto-detects `<output>/../../lakefile.toml` if present).",
     )
     ap.add_argument(
         "--check",
@@ -149,13 +155,22 @@ def main(argv: list[str] | None = None) -> int:
 
     from .compiler import SpecCompiler, write_or_check
     from .dom import CompileError
+    from .lake import resolve_lakefile_path
+
+    if args.lakefile is not None and not args.lakefile.resolve().is_file():
+        print(f"Error: --lakefile '{args.lakefile}' does not exist.", file=sys.stderr)
+        return 1
+
+    resolved_output = args.output.resolve()
+    lakefile_path = resolve_lakefile_path(resolved_output, args.lakefile)
 
     try:
         comp = SpecCompiler(
             source_path=args.input.resolve(),
             import_manifests=[p.resolve() for p in args.import_manifest],
             extra_text_macros=_parse_text_macros(args.text_macro),
-            output_path=args.output.resolve(),
+            output_path=resolved_output,
+            lakefile_path=lakefile_path,
         )
         try:
             lean_code, manifest = comp.compile()
@@ -167,6 +182,10 @@ def main(argv: list[str] | None = None) -> int:
             output_path=args.output,
             manifest_out=args.manifest_out,
             check=args.check,
+            lakefile_path=lakefile_path,
+            lakefile_explicit=(args.lakefile is not None),
+            lean_imports=comp.lean_imports,
+            source_name=comp.source_name,
         )
     except CompileError as e:
         print(f"CompileError: {e}", file=sys.stderr)

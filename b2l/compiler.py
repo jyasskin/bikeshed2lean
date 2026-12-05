@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import difflib
 import heapq
@@ -13,6 +14,7 @@ from typing import Any
 
 from bikeshed import lean as bs_lean
 from bikeshed.h.tree import Element
+from bikeshed.metadata.parsers import LeanImport
 
 from .codegen import (
     AssertInfo,
@@ -50,6 +52,14 @@ from .dom import (
 )
 from .expr import ExprCompiler
 from .grammar import GrammarCompiler
+from .lake import (
+    BEGIN_DEPS_MARKER,
+    END_DEPS_MARKER,
+    check_lake_manifest_coherence,
+    discover_lake_manifests,
+    resolve_lakefile_path,
+    update_lakefile_text,
+)
 from .sets import (
     LookupTableMeta,
     compile_alias,
@@ -133,9 +143,11 @@ class SpecCompiler:
         extra_text_macros: list[tuple[str, str]] | None = None,
         output_path: Path | None = None,
         include_prelude_module: bool | None = None,
+        lakefile_path: Path | None = None,
+        auto_discover_manifests: bool = True,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self.source_path = source_path
-        self.import_manifests = list(import_manifests or [])
         self.loaded: LoadedSpec = load_spec(
             source_path,
             content=content,
@@ -144,7 +156,10 @@ class SpecCompiler:
         )
         md = self.loaded.spec.md
         self.namespace: str | None = md.leanNamespace
+        self.lean_root: str = md.leanRoot
+        self.lean_imports: list[LeanImport] = list(md.leanImports)
         self.module: str | None = bs_lean.derivedLeanModule(self.namespace)
+        self.lakefile_path: Path | None = resolve_lakefile_path(output_path, lakefile_path)
         has_prelude = (
             include_prelude_module
             if include_prelude_module is not None
@@ -154,7 +169,7 @@ class SpecCompiler:
             dict.fromkeys(
                 [
                     "Bikeshed2Lean",
-                    *md.leanImports,
+                    *(imp.module for imp in self.lean_imports),
                     *([f"{self.namespace}.Prelude"] if (self.namespace and has_prelude) else []),
                 ]
             )
@@ -162,10 +177,30 @@ class SpecCompiler:
         self.source_name = self.loaded.source_name
         self.ignored = self.loaded.ignored_classes
 
+        discovered_manifests = (
+            discover_lake_manifests(
+                self.lean_imports,
+                lakefile_path=self.lakefile_path,
+                output_path=output_path,
+                env=env,
+            )
+            if auto_discover_manifests
+            else []
+        )
+        merged_manifests: list[Path] = []
+        seen_mpaths: set[Path] = set()
+        for mp in [*(import_manifests or []), *discovered_manifests]:
+            rmp = mp.resolve()
+            if rmp not in seen_mpaths:
+                seen_mpaths.add(rmp)
+                merged_manifests.append(rmp)
+        self.import_manifests: list[Path] = merged_manifests
+
         self.reg = SymbolRegistry(self.loaded.shortname, self.namespace, self.source_name)
         self.reg.set_loaded_spec(self.loaded)
+        self._loaded_manifests: list[dict[str, Any]] = []
         for mp in self.import_manifests:
-            self.reg.load_manifest(mp)
+            self._loaded_manifests.append(self.reg.load_manifest(mp))
 
         self.units: list[ScopedUnit] = collect_opted_in_units(
             self.loaded.root,
@@ -343,7 +378,71 @@ class SpecCompiler:
                 self.out_lines.append("")
         self._blocks.clear()
 
+    def _validate_normative_imports(self) -> None:
+        """Verify every declared `Lean-Import` spec appears in Bikeshed's normative references."""
+        if not self.lean_imports:
+            return
+        norm_refs = self.loaded.spec.normativeRefs
+        norm_keys: set[str] = set()
+        norm_urls: set[str] = set()
+        for key, entry in norm_refs.items():
+            if key.strip():
+                norm_keys.add(key.strip().lower())
+            if entry.linkText.strip():
+                norm_keys.add(entry.linkText.strip().lower())
+            if entry.originalLinkText and entry.originalLinkText.strip():
+                norm_keys.add(entry.originalLinkText.strip().lower())
+            for raw_url in (entry.url, entry.currentURL, entry.snapshotURL):
+                if raw_url and raw_url.strip():
+                    norm_urls.add(raw_url.strip().split("#", 1)[0].rstrip("/"))
+
+        for imp in self.lean_imports:
+            pkg = imp.module.split(".", 1)[0]
+            matched_manifests: list[dict[str, Any]] = []
+            for mdata in self._loaded_manifests:
+                m_ns = str(mdata.get("namespace") or "")
+                m_mod = str(mdata.get("module") or "")
+                if (
+                    m_ns == imp.module
+                    or m_ns.split(".", 1)[0] == pkg
+                    or m_mod == imp.module
+                    or m_mod.split(".", 1)[0] == pkg
+                ):
+                    matched_manifests.append(mdata)
+                    continue
+                syms = mdata.get("symbols") or {}
+                if isinstance(syms, dict) and any(
+                    str(sd.get("lean_name") or "").startswith((f"{imp.module}.", f"{pkg}."))
+                    for sd in syms.values()
+                    if isinstance(sd, dict)
+                ):
+                    matched_manifests.append(mdata)
+
+            cand_specs: set[str] = set()
+            cand_urls: set[str] = set()
+            if matched_manifests:
+                for mdata in matched_manifests:
+                    sp = str(mdata.get("spec") or "").strip().lower()
+                    if sp:
+                        cand_specs.add(sp)
+                    for bu in mdata.get("base_urls") or []:
+                        if bu and str(bu).strip():
+                            cand_urls.add(str(bu).strip().split("#", 1)[0].rstrip("/"))
+            else:
+                cand_specs.add(pkg.lower())
+
+            if (cand_specs & norm_keys) or (cand_urls & norm_urls):
+                continue
+
+            spec_desc = ", ".join(sorted(cand_specs)) if cand_specs else pkg.lower()
+            raise CompileError(
+                f"Lean-Import '{imp.module}' (spec '{spec_desc}') is not cited as a normative reference in '{self.source_name}'. "
+                "Add a normative citation (e.g. `[[!...]]`) or a normative link to that specification.",
+                source=self.source_name,
+            )
+
     def compile(self) -> tuple[str, dict[str, Any]]:
+        self._validate_normative_imports()
         self._pass1_discover()
         self._emit_header()
         self._pass2_emit()
@@ -2877,8 +2976,31 @@ def write_or_check(
     output_path: Path,
     manifest_out: Path | None,
     check: bool,
+    lakefile_path: Path | None = None,
+    lakefile_explicit: bool = False,
+    lean_imports: Sequence[LeanImport] = (),
+    source_name: str = "<string>",
 ) -> int:
     manifest_text = json.dumps(manifest, indent=2, sort_keys=False) + "\n"
+    updated_lake: str | None = None
+    existing_lake: str | None = None
+    missing_lake_block = False
+    if lakefile_path is not None:
+        if not lakefile_path.is_file():
+            if lakefile_explicit:
+                print(f"MISSING lakefile: {lakefile_path}", file=sys.stderr)
+                return 1
+        else:
+            existing_lake = lakefile_path.read_text(encoding="utf-8")
+            updated_lake, missing_lake_block = update_lakefile_text(
+                existing_lake,
+                lean_imports,
+                lakefile_path=lakefile_path,
+                source_name=source_name,
+            )
+            for warn in check_lake_manifest_coherence(lakefile_path, lean_imports, source_name=source_name):
+                print(warn, file=sys.stderr)
+
     if check:
         drift = False
         if not output_path.exists():
@@ -2910,6 +3032,22 @@ def write_or_check(
                     )
                     sys.stderr.writelines(diff)
                     drift = True
+        if lakefile_path is not None and existing_lake is not None and updated_lake is not None:
+            if missing_lake_block:
+                print(
+                    f"MISSING '{BEGIN_DEPS_MARKER}' ... '{END_DEPS_MARKER}' block in {lakefile_path}",
+                    file=sys.stderr,
+                )
+                drift = True
+            if existing_lake != updated_lake:
+                diff = difflib.unified_diff(
+                    existing_lake.splitlines(keepends=True),
+                    updated_lake.splitlines(keepends=True),
+                    fromfile=str(lakefile_path),
+                    tofile=f"{lakefile_path} (generated)",
+                )
+                sys.stderr.writelines(diff)
+                drift = True
         return 1 if drift else 0
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2917,4 +3055,6 @@ def write_or_check(
     if manifest_out is not None:
         manifest_out.parent.mkdir(parents=True, exist_ok=True)
         manifest_out.write_text(manifest_text, encoding="utf-8")
+    if lakefile_path is not None and existing_lake is not None and updated_lake is not None and updated_lake != existing_lake:
+        lakefile_path.write_text(updated_lake, encoding="utf-8")
     return 0

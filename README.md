@@ -38,9 +38,9 @@ If you are working offline and already have Bikeshed's spec data cached locally,
 
 ### Annotating a Bikeshed Specification
 
-Add `Lean-Namespace` (and any `Lean-Import` entries for upstream compiled specs) to `<pre class="metadata">`, then opt in sections, headings, definitions, algorithms, tables, or grammars with `lean-*` attributes.
+Add `Lean-Namespace`, optional `Lean-Root` (default `lean`), and any `Lean-Import: <Namespace> <git-url> [<rev> [<subDir>]]` entries for normatively cited upstream compiled specs to `<pre class="metadata">`, then opt in sections, headings, definitions, algorithms, tables, or grammars with `lean-*` attributes.
 See [docs/AUTHORING.md](docs/AUTHORING.md) for practical examples of every `lean-kind`,
-and [docs/decisions/README.md](docs/decisions/README.md) or the `Lean Annotations` section of the patched Bikeshed documentation for the complete reference of the 2 `Lean-*` metadata keys, 19 `lean-*` input attributes, 15 public `data-lean-*` HTML attributes, and `Invariant:` / `Theorem:` blocks.
+and [docs/decisions/README.md](docs/decisions/README.md) or the `Lean Annotations` section of the patched Bikeshed documentation for the complete reference of the 3 `Lean-*` metadata keys, 19 `lean-*` input attributes, 15 public `data-lean-*` HTML attributes, and `Invariant:` / `Theorem:` blocks.
 
 ### Compiling a Standalone Specification
 
@@ -49,34 +49,37 @@ With `.venv` activated:
 ```bash
 bikeshed2lean \
   --input path/to/spec.bs \
-  --output path/to/Spec/Generated.lean \
-  --manifest-out path/to/spec.lean-manifest.json
+  --output path/to/lean/Spec/Generated.lean \
+  --manifest-out path/to/lean/spec.lean-manifest.json
 ```
 
 If a sibling `Prelude.lean` file exists next to `--output`, `bikeshed2lean` automatically emits `public import <Lean-Namespace>.Prelude` in `Generated.lean` without requiring an explicit `Lean-Import` entry.
 Generated files use Lean 4's `module` system (`module`, `public import ...`, `@[expose] public section`) and fit into the 5-layer specification package layout (`Prelude` → `Generated` → `Spec` → `Proofs/` + `Solution` → `<Namespace>`).
 
-### Compiling a Downstream Specification
+### Compiling a Downstream Specification and Syncing `lakefile.toml`
 
-When a specification links to definitions in one or more upstream compiled specifications, pass repeatable `--import-manifest` flags:
+When a specification declares `Lean-Import: <Namespace> <git-url> [<rev> [<subDir>]]` (which must also appear in Bikeshed's normative bibliography), invoke `bikeshed2lean` through `lake env` so upstream `*.lean-manifest.json` files are discovered automatically from resolved Lake packages via `LEAN_SRC_PATH` (or from `lake-manifest.json` + `.lake/package-overrides.json`):
 
 ```bash
-bikeshed2lean \
+lake --dir path/to/lean env bikeshed2lean \
   --input path/to/downstream.bs \
-  --output path/to/Downstream/Generated.lean \
-  --manifest-out path/to/downstream.lean-manifest.json \
-  --import-manifest path/to/upstream.lean-manifest.json
+  --output path/to/lean/Downstream/Generated.lean \
+  --manifest-out path/to/lean/downstream.lean-manifest.json
 ```
+
+Pass repeatable `--import-manifest` flags only for additional hand-authored or non-Lean external manifests (such as external algorithm or IDL oracle manifests).
+
+When `<output>/../../lakefile.toml` exists (or `--lakefile <path>` is passed explicitly), `bikeshed2lean` synchronizes the `[[require]]` entries inside `# BEGIN bikeshed2lean-deps` … `# END bikeshed2lean-deps` from `Lean-Import:` while leaving everything outside the markers (such as `Bikeshed2Lean`, `[[lean_lib]]`, and `defaultTargets`) untouched.
 
 ### Checking Generated Files in CI or Makefiles
 
-Pass `--check` to verify that the generated Lean file and JSON manifest on disk match a fresh compilation without modifying disk (exits `1` with a unified diff on drift):
+Pass `--check` to verify that the generated Lean file, JSON manifest, and managed `lakefile.toml` dependency block on disk match a fresh compilation without modifying disk (exits `1` with a unified diff on drift, including extra undeclared dependencies or missing markers in `lakefile.toml`):
 
 ```bash
-bikeshed2lean \
+lake --dir path/to/lean env bikeshed2lean \
   --input path/to/spec.bs \
-  --output path/to/Spec/Generated.lean \
-  --manifest-out path/to/spec.lean-manifest.json \
+  --output path/to/lean/Spec/Generated.lean \
+  --manifest-out path/to/lean/spec.lean-manifest.json \
   --check
 ```
 
@@ -84,14 +87,20 @@ The `./bikeshed2lean.py` wrapper accepts the exact same flags if you prefer invo
 
 ### Linking a Specification's Lean 4 Project
 
-Depend on the `Bikeshed2Lean` Lake package from your specification's `lakefile.toml`:
+Depend on the `Bikeshed2Lean` Lake package outside `# BEGIN/END bikeshed2lean-deps` in your specification's `lakefile.toml`:
 
 ```toml
 [[require]]
 name = "Bikeshed2Lean"
-path = "/path/to/bikeshed2lean/lean"
+git = "https://github.com/jyasskin/bikeshed2lean"
+rev = "bikeshed2lean"
+subDir = "lean"
+
+# BEGIN bikeshed2lean-deps
+# END bikeshed2lean-deps
 ```
 
+For offline or multi-repo local development without touching `lakefile.toml`, copy `package-overrides.example.json` to the gitignored `.lake/package-overrides.json` inside `lean/` (keeping a `lake-manifest.json` file alongside `lakefile.toml`; in Lake v5.0.0, each local override `"dir"` resolves relative to `lean/` and requires `"inherited": false`).
 Generated modules automatically emit `module`, `public import Bikeshed2Lean`, `@[expose] public section`, and `open Bikeshed2Lean`.
 
 ### Building HTML with the Patched `bikeshed` CLI

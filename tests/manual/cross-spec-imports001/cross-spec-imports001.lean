@@ -15,11 +15,11 @@ namespace SynthCross
 
 open Bikeshed2Lean
 
-/-- Compiled from `cross-spec-imports001.bs`:L27 (`#hex-or-dash`). -/
+/-- Compiled from `cross-spec-imports001.bs`:L42 (`#hex-or-dash`). -/
 def isHexOrDash (c : Char) : Bool :=
   UpstreamCore.isHexCp c || c == '-'
 
-/-- Compiled from `cross-spec-imports001.bs`:L30 (`#clip-record`). -/
+/-- Compiled from `cross-spec-imports001.bs`:L45 (`#clip-record`). -/
 def clipRecord (rec : UpstreamCore.UpRecord) : String :=
   (ExtCodec.clip rec.label rec.limit)
 

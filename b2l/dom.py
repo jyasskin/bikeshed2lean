@@ -365,8 +365,14 @@ def load_spec(
         fatal_count = bs_messages.state.categoryCounts.get("fatal", 0)
         if fatal_count:
             fatal_lines = [
-                ln for ln in buf.getvalue().splitlines()
-                if "FATAL" in ln or "Unknown Lean attribute" in ln or "Invalid lean-" in ln or "Invalid Lean-" in ln
+                ln
+                for ln in buf.getvalue().splitlines()
+                if "FATAL" in ln
+                or "Unknown Lean attribute" in ln
+                or "Invalid lean-" in ln
+                or "Invalid Lean-" in ln
+                or "Lean-Import expects" in ln
+                or "Attribute 'data-lean-" in ln
             ]
             if fatal_lines:
                 raise CompileError(
