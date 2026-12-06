@@ -43,23 +43,19 @@ from .symbols import (
     format_params_sig,
     init_text_tc_env,
     instantiate_sym_return_type,
+    is_bare_type_ctor,
     is_char_like_type,
     is_proof_param,
     is_string_like_type,
     list_elem_type,
     of_chars_expr,
     parse_lean_params,
+    seq_like_elem_type,
     split_product_type,
     to_chars_expr,
+    uint_bound,
+    uint_of_nat,
 )
-
-
-_UINT_OF_NAT: dict[str, str] = {
-    "UInt8": "UInt8.ofNat",
-    "UInt16": "UInt16.ofNat",
-    "UInt32": "UInt32.ofNat",
-    "UInt64": "UInt64.ofNat",
-}
 
 
 def _has_skip_or_lookahead(stmts: list[Stmt]) -> bool:
@@ -319,7 +315,7 @@ def compile_assert_prop(
         if ante_toks and cons_toks:
             ante = compile_assert_prop(ante_toks, env, ec, reg, line, source)
             cons = compile_assert_prop(cons_toks, env, ec, reg, line, source)
-            return AssertInfo(prop=f"({ante.prop}) → ({cons.prop})", kind="prop")
+            return AssertInfo(prop=f"({ante.prop}) → ({cons.prop})", kind="prop", meta={"clauses": [ante, cons]})
 
     # 2. Top-level `and` conjunction (only when not inside `If ... then ...`)
     and_parts = _split_assert_top_keyword(toks, "and")
@@ -392,6 +388,8 @@ def compile_assert_prop(
                 seq_e = f"{ve}.toList"
             elif v_ref is not None and (v_ref.refined_base or "String") == "String":
                 seq_e = f"{ve}.val.toList"
+            elif seq_like_elem_type(v_ty, reg) is not None:
+                seq_e = f"(Bikeshed2Lean.SeqLike.toList {ve})"
             else:
                 seq_e = ve
             return AssertInfo(prop=f"{seq_e}.all {pfn} = true", kind="all_set", meta={"var": v_tok.val, "pred_sym": psym})
@@ -441,12 +439,26 @@ def compile_assert_prop(
                     meta={"expr": arg_e, "pred_sym": psym, "positive": not neg},
                 )
 
-    # 7. Copula `<lhs> is [not] <rhs>`
-    m_cop = re.search(r"\b(is\s+not|is)\b", txt_low)
+    # 6b. Structural equality (`<lhs> equals <rhs>`, `<lhs> does not equal <rhs>`, `<lhs> is [not] equal to <rhs>`)
+    cmp_toks = ec._coalesce_cmp_toks(toks, line)
+    cmp_txt = " ".join(t.val.lower() for t in cmp_toks if t.kind == "text")
+    m_eq = re.search(r"\b(is\s+not\s+equal\s+to|is\s+equal\s+to|does\s+not\s+equal|do\s+not\s+equal|equals)\b", cmp_txt)
+    if m_eq:
+        neg_eq = "not" in m_eq.group(1)
+        lhs_toks_e = ExprCompiler._toks_before_re(cmp_toks, r"\b(?:is\s+not\s+equal\s+to|is\s+equal\s+to|does\s+not\s+equal|do\s+not\s+equal|equals)\b")
+        rhs_toks_e = ExprCompiler._toks_after_re(cmp_toks, r"\b(?:is\s+not\s+equal\s+to|is\s+equal\s+to|does\s+not\s+equal|do\s+not\s+equal|equals)\b")
+        if lhs_toks_e and rhs_toks_e:
+            lhs_e = ec.compile_expr(lhs_toks_e, env, line)
+            rhs_e = ec.compile_expr(rhs_toks_e, env, line)
+            want_eq = "false" if neg_eq else "true"
+            return AssertInfo(prop=f"({lhs_e} == {rhs_e}) = {want_eq}", kind="prop")
+
+    # 7. Copula `<lhs> is [not] [identical to] <rhs>`
+    m_cop = re.search(r"\b(is\s+not\s+identical\s+to|is\s+identical\s+to|is\s+not|is)\b", cmp_txt)
     if m_cop:
         neg = "not" in m_cop.group(1)
-        lhs_toks = ExprCompiler._toks_before_re(toks, r"\b(?:is\s+not|is)\b")
-        rhs_toks = ExprCompiler._toks_after_re(toks, r"\b(?:is\s+not|is)\b")
+        lhs_toks = ExprCompiler._toks_before_re(cmp_toks, r"\b(?:is\s+not\s+identical\s+to|is\s+identical\s+to|is\s+not|is)\b")
+        rhs_toks = ExprCompiler._toks_after_re(cmp_toks, r"\b(?:is\s+not\s+identical\s+to|is\s+identical\s+to|is\s+not|is)\b")
         if lhs_toks and rhs_toks:
             lhs_e = ec.compile_expr(lhs_toks, env, line)
             lhs_ty = ec._infer_toks_type(lhs_toks, env, line)
@@ -517,7 +529,7 @@ def compile_assert_prop(
                             meta={"expr": lhs_e, "ref_sym": rsym} if kind_out == "refined" else {},
                         )
 
-            # 7e. General equality/inequality (`<lhs> = <rhs>` / `<lhs> ≠ <rhs>`)
+            # 7e. General identity (`<lhs> = <rhs>` / `<lhs> ≠ <rhs>`); enforce `ValueIdentity` unless checking `none`
             rhs_e = ec.compile_expr(rhs_toks, env, line)
             lhs_ref = reg.find_refined_type(lhs_ty)
             cmp_lhs = lhs_e
@@ -526,11 +538,28 @@ def compile_assert_prop(
             elif lhs_ty.startswith("Option ") and rhs_e != "none" and not rhs_e.startswith("some ") and not rhs_e.startswith("(some "):
                 rhs_e = f"some ({rhs_e})"
             op = "≠" if neg else "="
-            return AssertInfo(prop=f"{cmp_lhs} {op} {rhs_e}", kind="prop")
+            meta_id: dict[str, Any] = {} if rhs_e == "none" else {"identity_check_expr": cmp_lhs}
+            return AssertInfo(prop=f"{cmp_lhs} {op} {rhs_e}", kind="prop", meta=meta_id)
 
     # 8. Fail-closed fallback: compile as boolean condition via ExprCompiler
     bcond = ec.compile_cond_toks(toks, env, line)
     return AssertInfo(prop=f"({bcond}) = true", kind="prop")
+
+
+def collect_assert_identity_exprs(info: AssertInfo) -> list[str]:
+    """Collect deduplicated expressions whose `Assert: ... is ...` clause requires `Bikeshed2Lean.ValueIdentity`."""
+    out: list[str] = []
+
+    def walk(ai: AssertInfo) -> None:
+        expr = ai.meta.get("identity_check_expr")
+        if isinstance(expr, str) and expr and expr not in out:
+            out.append(expr)
+        for sub in ai.meta.get("clauses") or ():
+            if isinstance(sub, AssertInfo):
+                walk(sub)
+
+    walk(info)
+    return out
 
 
 def _extract_dite_refinements(
@@ -710,8 +739,9 @@ def _coerce_rhs_to_type(
         m_if_none = re.match(r"^\(if\s+(.+?)\s+then\s+none\s+else\s+(.+)\)$", rhs_e)
         if m_if_none:
             cond_s, else_s = m_if_none.group(1), m_if_none.group(2)
-            if inner in _UINT_OF_NAT and not else_s.startswith("some ") and not else_s.startswith("(some "):
-                else_s = f"(some ({_UINT_OF_NAT[inner]} {else_s}))"
+            inner_of_nat = uint_of_nat(inner)
+            if inner_of_nat is not None and not else_s.startswith("some ") and not else_s.startswith("(some "):
+                else_s = f"(some ({inner_of_nat} {ec._atom_arg(else_s)}))"
             elif not else_s.startswith("some ") and not else_s.startswith("(some "):
                 else_s = f"(some ({else_s}))"
             return f"(if {cond_s} then none else {else_s})"
@@ -722,16 +752,18 @@ def _coerce_rhs_to_type(
             h_ref = env.get(f"_refined_hyp_{rhs_e}")
             if h_ref:
                 return f"(some ⟨{rhs_e}, {h_ref}⟩)"
-        if inner in _UINT_OF_NAT and src_ty in ("Nat", ""):
-            return f"(some ({_UINT_OF_NAT[inner]} {rhs_e}))"
+        inner_of_nat = uint_of_nat(inner)
+        if inner_of_nat is not None and src_ty in ("Nat", ""):
+            return f"(some ({inner_of_nat} {ec._atom_arg(rhs_e)}))"
         if src_ty or rhs_e.startswith('"') or rhs_e.startswith("'") or rhs_e.isdigit() or rhs_e.startswith("String."):
             return f"(some ({rhs_e}))"
         return rhs_e
-    if target_ty in _UINT_OF_NAT and src_ty in ("Nat", "Option Nat", ""):
+    target_of_nat = uint_of_nat(target_ty)
+    if target_of_nat is not None and src_ty in ("Nat", "Option Nat", ""):
         if len(expr_toks) == 1 and expr_toks[0].kind == "byte":
             return rhs_e
-        base = f"({rhs_e}.getD 0)" if src_ty == "Option Nat" else rhs_e
-        return f"({_UINT_OF_NAT[target_ty]} {base})"
+        base = f"({rhs_e}.getD 0)" if src_ty == "Option Nat" else ec._atom_arg(rhs_e)
+        return f"({target_of_nat} {base})"
     if src_ty.startswith("Option ") and not target_ty.startswith("Option "):
         if target_ty == "String":
             return f"({rhs_e}.getD \"\")"
@@ -740,6 +772,12 @@ def _coerce_rhs_to_type(
         if target_ty == "Char":
             return f"({rhs_e}.getD '\\x00')"
         return f"({rhs_e}.getD default)"
+    if rhs_e == "[]" and seq_like_elem_type(target_ty, ec.reg) is not None:
+        return f"(Bikeshed2Lean.SeqLike.empty : {target_ty})"
+    if seq_like_elem_type(target_ty, ec.reg) is not None and list_elem_type(src_ty, ec.reg) is not None:
+        return f"(Bikeshed2Lean.SeqLike.ofList {ec._atom_arg(rhs_e)})"
+    if list_elem_type(target_ty, ec.reg) is not None and seq_like_elem_type(src_ty, ec.reg) is not None:
+        return f"(Bikeshed2Lean.SeqLike.toList {ec._atom_arg(rhs_e)})"
     if rhs_e == "[]" and not target_ty.startswith("List ") and target_ty != "List":
         return f"({{}} : {target_ty})"
     return rhs_e
@@ -1432,11 +1470,12 @@ class ImperativeCompiler:
             elif sym.kind in ("predicate", "alias") and sym.local_name in info.prop:
                 simp_defs.append(sym.local_name)
         extra = f" [{', '.join(simp_defs)}]" if simp_defs else ""
+        id_checks = [f"let _ := Bikeshed2Lean.isIdentical ({e}) ({e})" for e in collect_assert_identity_exprs(info)]
         if inv_defs:
             extra_inv = f" [{', '.join(simp_defs + inv_defs)}]"
-            lines = [f"have {h_name} : {info.prop} := by first | (simp_all{extra}; done) | (simp_all{extra_inv}; done)"]
+            lines = id_checks + [f"have {h_name} : {info.prop} := by first | (simp_all{extra}; done) | (simp_all{extra_inv}; done)"]
         else:
-            lines = [f"have {h_name} : {info.prop} := by simp_all{extra}"]
+            lines = id_checks + [f"have {h_name} : {info.prop} := by simp_all{extra}"]
         return lines, env2
 
     def _apply_dite_branches(
@@ -1735,6 +1774,10 @@ class ImperativeCompiler:
         full_txt = re.sub(r"^(?:the|a|an)\s+", "", " ".join(t.val.lower() for t in toks if t.kind in ("text", "ref")).strip())
         if "position variable" in full_txt or "pointer for" in full_txt or "smallest index" in txt:
             return "Nat"
+        if "converted to" in full_txt:
+            conv_ty = self.expr._resolve_converted_target_type(ExprCompiler._toks_after_re(toks, r"\bconverted\s+to\b"), 0)
+            if conv_ty and not is_bare_type_ctor(conv_ty, self.reg):
+                return conv_ty
         if txt in ("true", "false"):
             return "Bool"
         if "empty string" in full_txt:
@@ -1995,7 +2038,12 @@ class ImperativeCompiler:
             )
             if rhs_expr in ('""', "StringLike.empty") and _var_appends_code_units(v, rest):
                 acc_ty = self.ret_type if (self.ret_type and self.ret_type != "String") else "List UInt16"
-                let_lines.append(f"let {lean_v} : {acc_ty} := []")
+                init_empty = (
+                    f"(Bikeshed2Lean.SeqLike.empty : {acc_ty})"
+                    if seq_like_elem_type(acc_ty, self.reg) is not None
+                    else "[]"
+                )
+                let_lines.append(f"let {lean_v} : {acc_ty} := {init_empty}")
                 env2[v] = lean_v
                 env2[f"_ty_{v}"] = acc_ty
                 env2[f"_ty_{lean_v}"] = acc_ty
@@ -2317,17 +2365,39 @@ class ImperativeCompiler:
         # Stop at `from <var>` / `within <var>`
         before_from = self.expr._toks_before_re(after, r"\b(?:from|within)\b")
         neg = any(t.kind == "text" and re.search(r"\bnot\b", t.val, flags=re.I) for t in before_from)
+        is_eq = any(
+            t.kind in ("text", "ref") and re.search(r"\bequal\s+to\b|\bequal$", t.val, flags=re.I)
+            for t in before_from
+        )
         # Check for `<var>`, `<cp>`, or `<set-ref>`
         for t in before_from:
             if t.kind == "var":
                 ve = env.get(t.val, sanitize_ident(t.val))
-                return f"fun c => c != {ve}" if neg else f"fun c => c == {ve}"
+                if is_eq:
+                    return f"fun c => c != {ve}" if neg else f"fun c => c == {ve}"
+                return (
+                    f"fun c => !(Bikeshed2Lean.isIdentical (c) ({ve}))"
+                    if neg
+                    else f"fun c => (Bikeshed2Lean.isIdentical (c) ({ve}))"
+                )
             if t.kind == "cp":
                 cp_v = int(t.meta["int"])
                 if env_char_like_set(env):
-                    return f"fun c => CharLike.toNat c != 0x{cp_v:04X}" if neg else f"fun c => CharLike.toNat c == 0x{cp_v:04X}"
+                    if is_eq:
+                        return f"fun c => CharLike.toNat c != 0x{cp_v:04X}" if neg else f"fun c => CharLike.toNat c == 0x{cp_v:04X}"
+                    return (
+                        f"fun c => !(Bikeshed2Lean.isIdentical (CharLike.toNat c) (0x{cp_v:04X}))"
+                        if neg
+                        else f"fun c => (Bikeshed2Lean.isIdentical (CharLike.toNat c) (0x{cp_v:04X}))"
+                    )
                 ce = lean_char(cp_v)
-                return f"fun c => c != {ce}" if neg else f"fun c => c == {ce}"
+                if is_eq:
+                    return f"fun c => c != {ce}" if neg else f"fun c => c == {ce}"
+                return (
+                    f"fun c => !(Bikeshed2Lean.isIdentical (c) ({ce}))"
+                    if neg
+                    else f"fun c => (Bikeshed2Lean.isIdentical (c) ({ce}))"
+                )
             if t.kind == "ref":
                 rsym = self.reg.resolve_tok(t, line, required=False)
                 if rsym is not None and rsym.kind in ("set", "predicate"):
@@ -2590,12 +2660,20 @@ class ImperativeCompiler:
             else:
                 rhs = f"(({val_e}) ++ {tgt_e})" if is_prepend else f"({tgt_e} ++ ({val_e}))"
         else:
-            elem_ty = list_elem_type(tgt_ty, self.reg)
-            if elem_ty and elem_ty in _UINT_OF_NAT:
-                val_ty = self.expr._infer_toks_type(expr_toks, env, line)
-                if val_ty in ("Nat", "Option Nat"):
-                    val_e = _coerce_rhs_to_type(val_e, expr_toks, elem_ty, env, self.expr, line)
-            rhs = f"(({val_e}) :: {tgt_e})" if is_prepend else f"({tgt_e} ++ [{val_e}])"
+            seq_elem = seq_like_elem_type(tgt_ty, self.reg)
+            if seq_elem is not None:
+                if uint_of_nat(seq_elem) is not None:
+                    val_ty = self.expr._infer_toks_type(expr_toks, env, line)
+                    if val_ty in ("Nat", "Option Nat"):
+                        val_e = _coerce_rhs_to_type(val_e, expr_toks, seq_elem, env, self.expr, line)
+                rhs = f"(Bikeshed2Lean.SeqLike.prepend ({val_e}) {tgt_e})" if is_prepend else f"(Bikeshed2Lean.SeqLike.push {tgt_e} ({val_e}))"
+            else:
+                elem_ty = list_elem_type(tgt_ty, self.reg)
+                if elem_ty and uint_of_nat(elem_ty) is not None:
+                    val_ty = self.expr._infer_toks_type(expr_toks, env, line)
+                    if val_ty in ("Nat", "Option Nat"):
+                        val_e = _coerce_rhs_to_type(val_e, expr_toks, elem_ty, env, self.expr, line)
+                rhs = f"(({val_e}) :: {tgt_e})" if is_prepend else f"({tgt_e} ++ [{val_e}])"
 
         lines = [f"let {new_v} := {rhs}"]
         self._emit_alias_writeback(tgt_var, new_v, env2, lines)
@@ -3425,8 +3503,8 @@ class ImperativeCompiler:
         if len(dt_toks) == 1 and dt_toks[0].kind == "code":
             if target_ty in ("String", "") or self.reg.find_refined_type(target_ty) is not None:
                 lhs = f"{target_e}.val" if self.reg.find_refined_type(target_ty) is not None else target_e
-                return f"({lhs} == {lean_str(dt_toks[0].val)})"
-            return f"({target_e} == .{sanitize_ident(dt_toks[0].val.lower())})"
+                return f"(Bikeshed2Lean.isIdentical ({lhs}) ({lean_str(dt_toks[0].val)}))"
+            return f"(Bikeshed2Lean.isIdentical ({target_e}) (.{sanitize_ident(dt_toks[0].val.lower())}))"
         return self.expr._compile_single_is(target_e, target_toks, "is", dt_toks, env, line)
 
     def _compile_pure_switch_assign(
@@ -3511,7 +3589,8 @@ class ImperativeCompiler:
         # Clean Lean `match` when switching on a non-String enum by constructor literal names (`"replacement"`, `"html"`, `"fatal"`)
         is_enum_match = (
             bool(target_ty)
-            and target_ty not in ("String", "Char", "Nat", "Int", "UInt8", "UInt16", "UInt32", "UInt64")
+            and target_ty not in ("String", "Char", "Nat", "Int")
+            and uint_bound(target_ty) is None
             and self.reg.find_refined_type(target_ty) is None
             and all(
                 all(
@@ -3609,13 +3688,22 @@ class ImperativeCompiler:
 
         body_env = dict(env)
         body_env[loop_var] = lv
-        if seq_ty.startswith("List "):
+        sl_elem = seq_like_elem_type(seq_ty, self.reg)
+        if sl_elem is not None:
+            body_env[f"_ty_{loop_var}"] = sl_elem
+            body_env[f"_ty_{lv}"] = sl_elem
+            seq_iter_e = f"Bikeshed2Lean.SeqLike.toList ({seq_e})"
+        elif seq_ty.startswith("List "):
             elem_ty = seq_ty[5:].strip()
             body_env[f"_ty_{loop_var}"] = elem_ty
             body_env[f"_ty_{lv}"] = elem_ty
+            seq_iter_e = seq_e
         elif seq_ty == "String":
             body_env[f"_ty_{loop_var}"] = "Char"
             body_env[f"_ty_{lv}"] = "Char"
+            seq_iter_e = seq_e
+        else:
+            seq_iter_e = seq_e
         if mut_vars:
             if len(mut_vars) == 1:
                 body_env[mut_vars[0]] = state_binder
@@ -3640,9 +3728,9 @@ class ImperativeCompiler:
         res_v = self._f("forRes")
 
         if use_skip:
-            out = [f"let {res_v} := Bikeshed2Lean.forEachSkipLoop ({seq_e}) (fun _idx {lv} {state_binder} =>"]
+            out = [f"let {res_v} := Bikeshed2Lean.forEachSkipLoop ({seq_iter_e}) (fun _idx {lv} {state_binder} =>"]
         else:
-            out = [f"let {res_v} := Bikeshed2Lean.forEachLoop ({seq_e}) (fun {lv} {state_binder} =>"]
+            out = [f"let {res_v} := Bikeshed2Lean.forEachLoop ({seq_iter_e}) (fun {lv} {state_binder} =>"]
         out.extend("  " + ln for ln in body_lines)
         out.append(f") {init_state}")
 
@@ -3812,7 +3900,7 @@ class ImperativeCompiler:
         for v in mut_vars:
             pv = f"{sanitize_ident(v)}_l"
             pty = env.get(f"_ty_{v}", "")
-            if pty and pty != "List":
+            if pty and not is_bare_type_ctor(pty, self.reg):
                 param_binders.append(f"({pv} : {pty})")
                 param_types.append(pty)
             else:
@@ -4215,6 +4303,8 @@ class ImperativeCompiler:
                     rhs = f"(String.singleton ({val_e}) ++ {tgt_e})" if k == "prepend" else f"({tgt_e}.push ({val_e}))"
                 else:
                     rhs = f"(({val_e}) ++ {tgt_e})" if k == "prepend" else f"({tgt_e} ++ ({val_e}))"
+            elif seq_like_elem_type(tgt_ty, self.reg) is not None:
+                rhs = f"(Bikeshed2Lean.SeqLike.prepend ({val_e}) {tgt_e})" if k == "prepend" else f"(Bikeshed2Lean.SeqLike.push {tgt_e} ({val_e}))"
             else:
                 rhs = f"(({val_e}) :: {tgt_e})" if k == "prepend" else f"({tgt_e} ++ [{val_e}])"
             lines = [f"let {new_v} := {rhs}"]
@@ -4740,7 +4830,7 @@ class ImperativeCompiler:
             if need_sub:
                 h_sub = self._f("_h_sub")
                 mut_tys = [env.get(f"_ty_{v}", "") for v in if_muts]
-                if all(mt and mt != "List" for mt in mut_tys):
+                if all(mt and not is_bare_type_ctor(mt, self.reg) for mt in mut_tys):
                     tup_ty = " × ".join(f"({mt})" if " " in mt else mt for mt in mut_tys)
                     sub_ty = f"{{ _t : {tup_ty} // {sub_prop} }}"
                 else:
@@ -4808,12 +4898,21 @@ class ImperativeCompiler:
         )
         body_env = dict(env)
         body_env[loop_var] = lv
-        if seq_ty.startswith("List "):
+        sl_elem_p = seq_like_elem_type(seq_ty, self.reg)
+        if sl_elem_p is not None:
+            body_env[f"_ty_{loop_var}"] = sl_elem_p
+            body_env[f"_ty_{lv}"] = sl_elem_p
+            seq_iter_p = f"Bikeshed2Lean.SeqLike.toList ({seq_e})"
+        elif seq_ty.startswith("List "):
             body_env[f"_ty_{loop_var}"] = seq_ty[5:].strip()
             body_env[f"_ty_{lv}"] = seq_ty[5:].strip()
+            seq_iter_p = seq_e
         elif seq_ty == "String":
             body_env[f"_ty_{loop_var}"] = "Char"
             body_env[f"_ty_{lv}"] = "Char"
+            seq_iter_p = seq_e
+        else:
+            seq_iter_p = seq_e
         if mut_vars:
             if len(mut_vars) == 1:
                 body_env[mut_vars[0]] = state_binder
@@ -4829,7 +4928,7 @@ class ImperativeCompiler:
         finally:
             self._while_rec = prev_while
         res_v = self._f("forRes")
-        out = [f"let {res_v} ← Bikeshed2Lean.forEachLoopM ({seq_e}) (fun {lv} {state_binder} => do"]
+        out = [f"let {res_v} ← Bikeshed2Lean.forEachLoopM ({seq_iter_p}) (fun {lv} {state_binder} => do"]
         out.extend("  " + ln for ln in body_lines)
         out.append(f") {init_state}")
 
@@ -4902,7 +5001,7 @@ class ImperativeCompiler:
         for v in mut_vars:
             pv = self._f(f"{sanitize_ident(v)}_l")
             pty = env.get(f"_ty_{v}", "")
-            if pty and pty != "List":
+            if pty and not is_bare_type_ctor(pty, self.reg):
                 param_binders.append(f"({pv} : {pty})")
                 param_types.append(pty)
             else:
@@ -6229,6 +6328,8 @@ def compile_state_machine_algorithm(
             lines.append(f"  | {ctor}")
         lines.append("  deriving DecidableEq, Repr, Inhabited")
         lines.append("")
+        lines.append(f"instance : Bikeshed2Lean.ValueIdentity {state_type} where")
+        lines.append("")
 
     # Emit rank function
     lines.append(f"def {state_type}.rank : {state_type} → Nat")
@@ -7237,14 +7338,16 @@ def compile_declarative_definition(
             sym.return_type = ret_ty
             sym.type = f"{params[-1].type} → {ret_ty}"
             shift_out: list[str] = []
+            pv_is_sl_seq = seq_like_elem_type(params[-1].type, reg) is not None
             if elem_fn:
                 sym.elem_fn = bs_lean.qualifyLeanName(elem_fn, reg.namespace)
                 shift_out.append(f"def {elem_fn} (b : UInt8) : UInt8 :=")
                 shift_out.append(f"  if 0x{lo:02X} ≤ b && b ≤ 0x{hi:02X} then b {op} 0x{delta:02X} else b")
                 shift_out.append("")
-                body_e = f"{pv}.map {elem_fn}"
+                body_e = f"Bikeshed2Lean.SeqLike.map {elem_fn} {pv}" if pv_is_sl_seq else f"{pv}.map {elem_fn}"
             else:
-                body_e = f"{pv}.map (fun b => if 0x{lo:02X} ≤ b && b ≤ 0x{hi:02X} then b {op} 0x{delta:02X} else b)"
+                fn_lam = f"(fun b => if 0x{lo:02X} ≤ b && b ≤ 0x{hi:02X} then b {op} 0x{delta:02X} else b)"
+                body_e = f"Bikeshed2Lean.SeqLike.map {fn_lam} {pv}" if pv_is_sl_seq else f"{pv}.map {fn_lam}"
             shift_out.append(f"/-- Compiled from `{source}`:L{line} (`#{sym.id}`). -/")
             shift_out.append(f"def {sym.local_name} ({pv} : {params[-1].type}) : {ret_ty} :=")
             shift_out.append(f"  {body_e}")
@@ -7458,7 +7561,13 @@ def compile_declarative_definition(
     if "have the same" in text_only and "in the same order" in text_only:
         params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_toks(toks, reg, line)
         v_in = next((t.val for t in toks if t.kind == "var"), "input")
-        if "return a" in text_only and "byte sequence" in full_txt.split("return a", 1)[1]:
+        cand_ret_10 = explicit_ret or sym.return_type or ""
+        is_encode_to_u8 = "return a" in text_only and (
+            "byte sequence" in full_txt.split("return a", 1)[1]
+            or seq_like_elem_type(cand_ret_10, reg) == "UInt8"
+            or list_elem_type(cand_ret_10, reg) == "UInt8"
+        )
+        if is_encode_to_u8:
             if not params:
                 params = [ParamSpec(name=sanitize_ident(v_in), type="String")]
             exp_ps = explicit_params(params)
@@ -7476,6 +7585,8 @@ def compile_declarative_definition(
                 body = f"(StringLike.toChars {pv}).map (fun c => UInt8.ofNat (CharLike.toNat c))"
             else:
                 body = f"{pv}.toList.map (fun c => UInt8.ofNat c.toNat)"
+            if seq_like_elem_type(ret_ty, reg) is not None:
+                body = f"Bikeshed2Lean.SeqLike.ofList ({body})"
             return [
                 f"/-- Compiled from `{source}`:L{line} (`#{sym.id}`). -/",
                 f"def {sym.local_name} {binders} : {ret_ty} :=",
@@ -7484,6 +7595,7 @@ def compile_declarative_definition(
         if not params:
             params = [ParamSpec(name=sanitize_ident(v_in), type="List UInt8")]
         pv = params[-1].name
+        pv_list = f"(Bikeshed2Lean.SeqLike.toList {pv})" if seq_like_elem_type(params[-1].type, reg) is not None else pv
         ret_ty = explicit_ret or sym.return_type or "String"
         sym.params = params
         sym.return_type = ret_ty
@@ -7511,7 +7623,7 @@ def compile_declarative_definition(
             return [
                 f"/-- Compiled from `{source}`:L{line} (`#{sym.id}`). -/",
                 f"def {sym.local_name} ({pv} : {params[-1].type}) : {ret_ty} :=",
-                f"  ⟨String.ofList ({pv}.map (fun b => Char.ofNat b.toNat)), by",
+                f"  ⟨String.ofList ({pv_list}.map (fun b => Char.ofNat b.toNat)), by",
                 f"    simp only [{', '.join(simp_items)}]",
                 "    rintro _ ⟨_b, _, rfl⟩",
                 "    rw [Bikeshed2Lean.char_ofNat_uint8_toNat]",
@@ -7521,7 +7633,7 @@ def compile_declarative_definition(
         return [
             f"/-- Compiled from `{source}`:L{line} (`#{sym.id}`). -/",
             f"def {sym.local_name} ({pv} : {params[-1].type}) : {ret_ty} :=",
-            f"  String.ofList ({pv}.map (fun b => Char.ofNat b.toNat))",
+            f"  String.ofList ({pv_list}.map (fun b => Char.ofNat b.toNat))",
         ]
 
     # 11. Single-sentence `return <expr>` (including byte hex formatting `<cp> followed by two <upper-hex-ref>`)
@@ -8121,7 +8233,8 @@ def _resolve_clause_type(clause: list[Tok], reg: SymbolRegistry, line: int) -> t
             and elem_ty
             and cont_sym is not None
             and cont_sym.kind == "type"
-            and cont_ty not in ("String", "Nat", "Int", "Bool", "Char", "UInt8", "UInt16", "UInt32", "UInt64")
+            and cont_ty not in ("String", "Nat", "Int", "Bool", "Char")
+            and uint_bound(cont_ty) is None
         ):
             return f"{cont_ty} {elem_ty}", is_opt
 

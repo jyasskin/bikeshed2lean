@@ -4772,19 +4772,25 @@ structure RawUnit where
   val : Nat
   deriving DecidableEq, Inhabited
 
+instance : Bikeshed2Lean.ValueIdentity RawUnit where
+
 instance : Bikeshed2Lean.CharLike RawUnit where
   toNat u := u.val
   ofNat n := ⟨n⟩
   ofChar c := ⟨c.toNat⟩
 
-abbrev RawText := List RawUnit
+structure RawText where
+  units : List RawUnit
+  deriving DecidableEq, Inhabited
+
+instance : Bikeshed2Lean.ValueIdentity RawText where
 
 instance : Bikeshed2Lean.StringLike RawText RawUnit where
-  toChars s := s
-  ofChars cs := cs
+  toChars s := s.units
+  ofChars cs := ⟨cs⟩
 
 def RawText.ofString (s : String) : RawText :=
-  s.toList.map (fun c => ⟨c.toNat⟩)
+  ⟨s.toList.map (fun c => ⟨c.toNat⟩)⟩
 end NarrowStr
 """
         checks = """
@@ -4792,15 +4798,15 @@ namespace NarrowStr
 #guard Bikeshed2Lean.StringLike.toString "abc" == "abc"
 #guard cleanEntry (RawText.ofString "ok") == true
 #guard cleanEntry (RawText.ofString "") == false
-#guard cleanEntry [⟨0xD800⟩] == false
+#guard cleanEntry ⟨[⟨0xD800⟩]⟩ == false
 #guard strictCleanEntry (RawText.ofString "ok") == true
 #guard strictCleanEntry (RawText.ofString "") == false
-#guard strictCleanEntry [⟨0xD800⟩] == false
+#guard strictCleanEntry ⟨[⟨0xD800⟩]⟩ == false
 #guard predicateCleanEntry (RawText.ofString "ok") == true
 #guard predicateCleanEntry (RawText.ofString "") == false
-#guard predicateCleanEntry [⟨0xD800⟩] == false
+#guard predicateCleanEntry ⟨[⟨0xD800⟩]⟩ == false
 #guard positiveCleanEntry (RawText.ofString "ok") == true
-#guard positiveCleanEntry [⟨0xD800⟩] == false
+#guard positiveCleanEntry ⟨[⟨0xD800⟩]⟩ == false
 example (s : String) : Bikeshed2Lean.StringLike.toString s = s := by simp
 end NarrowStr
 """
@@ -4864,6 +4870,507 @@ namespace RefRet
 end RefRet
 """,
         )
+
+
+class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
+    """Tests for `ValueIdentity`, `SeqLike` nominal structs, `BitVec 128`, `is` vs `equals`, and type `equality` -> `BEq`."""
+
+    @staticmethod
+    def _assert_lean_fails(lean_code: str, *, expected_substrs: tuple[str, ...]) -> None:
+        with tempfile.TemporaryDirectory(prefix="b2l_lean_neg_") as td:
+            p = Path(td) / "NegTest.lean"
+            p.write_text(lean_code, encoding="utf-8")
+            proc = subprocess.run(
+                [str(LAKE_BIN), "--dir", str(LEAN_DIR), "env", "lean", str(p)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            combined = proc.stdout + "\n" + proc.stderr
+            if proc.returncode == 0:
+                raise AssertionError(f"Expected Lean typecheck failure, but succeeded!\n--- CODE ---\n{lean_code}")
+            for sub in expected_substrs:
+                if sub not in combined:
+                    raise AssertionError(
+                        f"Expected {sub!r} in Lean error output, got:\n{combined}\n--- CODE ---\n{lean_code}"
+                    )
+
+    def test_identity_succeeds_on_seqlike_uint128_primitives_enums_and_refinements(self) -> None:
+        bs = make_spec(
+            """
+<section id="s-id-ok" lean>
+<h2>Value Identity, Nominal SeqLike, and UInt128</h2>
+
+<p>A value <var>a</var> <dfn export id="op-is" lt="is|identical to" lean-kind="algorithm" lean-manual="IdDemo.isIdentical">is</dfn> a value <var>b</var> if they are the same value.</p>
+<p>A <dfn export id="t-byte" lean-kind="type" lean-manual="UInt8">octet</dfn> is an 8-bit integer.</p>
+<p>A <dfn export id="t-u128" lean-kind="type" lean-manual="IdDemo.UInt128">128-bit unsigned integer</dfn> is an integer in the range 0 to 2<sup>128</sup> &minus; 1, inclusive.</p>
+<p>An <dfn export id="t-oseq" lean-kind="type" lean-manual="IdDemo.OctetSeq">octet sequence</dfn> is a sequence of [=octets=].</p>
+<p>A <dfn export id="t-q" lean-kind="type" lean-manual="IdDemo.Queue" lean-type="List">byte queue</dfn> is a list.</p>
+<p>A <dfn export id="t-bag" lean-kind="type" lean-manual="IdDemo.Bag" lean-type="Type → Type">item bag</dfn> is a container.</p>
+<p>A <dfn export id="t-codec" lean-kind="type" lean-manual="IdDemo.CodecTag">codec tag</dfn> is a tag.</p>
+<p>The <dfn export id="v-primary" lean-kind="const" lean-manual="IdDemo.CodecTag.primary" lean-type="IdDemo.CodecTag">primary</dfn> tag.</p>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds characters.</p>
+<p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">code point</dfn> is a character.</p>
+<p>To <dfn export id="fn-peek" lean-kind="algorithm" lean-manual="IdDemo.Queue.peekN" lean-params="{α : Type} (n : Nat) (q : Queue α)" lean-ret="List α">peeking</dfn> items from a queue.</p>
+<p>An [=octet sequence=]'s <dfn export for="octet sequence" id="fn-oseq-len" lean-kind="algorithm" lean-manual="IdDemo.OctetSeq.len" lean-params="(s : OctetSeq)" lean-ret="Nat">length</dfn> is its byte count.</p>
+
+<ul lean-name="ModeFlag">
+  <li><dfn export id="f-fast">fast</dfn></li>
+  <li><dfn export id="f-safe">safe</dfn></li>
+</ul>
+
+<p>A <dfn export id="c-lo">low glyph</dfn> is a [=code point=] in the range U+0000 to U+00FF, inclusive.</p>
+<p>A <dfn export id="p-low-str" lean-name="isLowStr" lean-refined-type="LowStr">low string</dfn> is a [=string=] whose [=code point=]s are all [=low glyph=]s.</p>
+
+<p>To <dfn export id="fn-shift-lower">shift lower</dfn> an [=octet sequence=], increase each [=octet=] it contains, in the range 0x41 (A) to 0x5A (Z), inclusive, by 0x20.</p>
+
+<div algorithm>
+<p>To <dfn export id="fn-decode-oseq">decode octets</dfn> an [=octet sequence=] <var>input</var>, return a [=low string=] whose code point length is equal to <var>input</var>'s [=octet sequence/length=] and whose [=code point=]s have the same values as the values of <var>input</var>'s [=octets=], in the same order.</p>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-encode-oseq">encode octets</dfn> a [=low string=] <var>input</var>, return an [=octet sequence=] whose length is equal to <var>input</var>'s code point length and whose [=octets=] have the same values as the values of <var>input</var>'s [=code point=]s, in the same order.</p>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-check-ident">check identity</dfn> given a [=128-bit unsigned integer=] <var>x</var>, a [=128-bit unsigned integer=] <var>y</var>, a [=ModeFlag=] <var>m</var>, a [=low string=] <var>s1</var>, a [=low string=] <var>s2</var>, an [=octet sequence=] <var>b1</var>, and an [=octet sequence=] <var>b2</var>:</p>
+<ol>
+  <li>If <var>x</var> <a for=/>is</a> <var>y</var> and <var>m</var> is [=fast=] and <var>s1</var> is <a for=/>identical to</a> <var>s2</var> and <var>b1</var> and <var>b2</var> are <a for=/>identical to</a> each other, then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-fits-u128">fits u128</dfn> given a number <var>n</var>:</p>
+<ol>
+  <li>If <var>n</var> is a [=128-bit unsigned integer=], then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-to-u128">to u128</dfn> given a number <var>n</var>, run these steps. They return a [=128-bit unsigned integer=].</p>
+<ol>
+  <li>Return <var>n</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-assert-nat">checked id</dfn> given a number <var>a</var> and a number <var>b</var>:</p>
+<ol>
+  <li>Assert: <var>a</var> is <var>b</var>.</li>
+  <li>Return <var>a</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-copy-oseq">copy octets</dfn> given an [=octet sequence=] <var>input</var>:</p>
+<ol>
+  <li>Let <var>output</var> be an empty [=octet sequence=].</li>
+  <li>For each [=octet=] <var>byte</var> in <var>input</var>:
+    <ol>
+      <li>If <var>byte</var> is not 0x25 (%), then append <var>byte</var> to <var>output</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-has-bom">has header</dfn> given a [=byte queue=] of [=octets=] <var>q</var>:</p>
+<ol>
+  <li>Let <var>buf</var> be the result of [=peeking=] three bytes from <var>q</var>, converted to an octet sequence.</li>
+  <li>If <var>buf</var> is 0xEF 0xBB 0xBF, then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-pass-raw">copy from raw</dfn> given a [=byte queue=] of [=octets=] <var>raw</var>:</p>
+<ol>
+  <li>Return the result of [=copy octets=] given <var>raw</var>.</li>
+</ol>
+</div>
+
+<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> is a list.</p>
+<p>A <dfn export id="c-tiny-oct" lean-params="(b : UInt8)">tiny octet</dfn> is an [=octet=] in the range 0x00 to 0x7F, inclusive.</p>
+<p>A <dfn export id="c-tiny-cp">tiny glyph</dfn> is a [=code point=] in the range U+0000 to U+007F, inclusive.</p>
+<p>A <dfn export id="p-tiny-str" lean-name="isTinyStr" lean-refined-type="TinyStr">tiny string</dfn> is a [=string=] whose [=code point=]s are all [=tiny glyph=]s.</p>
+
+<div algorithm>
+<p>To <dfn export id="fn-first-lt">first octet less</dfn> given an [=octet sequence=] <var>a</var>, an [=octet sequence=] <var>b</var>, and a number <var>n</var>:</p>
+<ol>
+  <li>If the <var>n</var>th [=octet=] of <var>a</var> is less than the <var>n</var>th [=octet=] of <var>b</var>, then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<div algorithm lean-ret="List OctetSeq">
+<p>To <dfn export id="fn-collect-list">wrap single</dfn> given an [=octet sequence=] <var>x</var>:</p>
+<ol>
+  <li>Let <var>items</var> be a [=list=] of [=octet sequence=]s, initially empty.</li>
+  <li>Append <var>x</var> to <var>items</var>.</li>
+  <li>Return <var>items</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-decode-tiny">decode tiny</dfn> an [=octet sequence=] <var>input</var>, run these steps. They return a [=tiny string=].</p>
+<ol>
+  <li>Assert: all bytes in <var>input</var> are [=tiny octet=]s.</li>
+  <li>Return the [=decode octets=] of <var>input</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-encode-tiny">encode tiny</dfn> a [=tiny string=] <var>input</var>, run these steps. They return an [=octet sequence=].</p>
+<ol>
+  <li>Return the [=encode octets=] of <var>input</var>.</li>
+</ol>
+</div>
+
+<p class="theorem" lean>Applying [=encode tiny=] to any [=tiny string=] returns an [=octet sequence=] whose [=octets=] are all [=tiny octets=].</p>
+<p class="theorem" lean>[=encode tiny=] and [=decode tiny=] are mutual inverses between [=tiny strings=] and [=octet sequences=] whose [=octets=] are all [=tiny octets=].</p>
+
+<div algorithm lean-ret="Nat">
+<p>To <dfn export id="fn-while-q">count queue</dfn> given a [=string=] <var>input</var>:</p>
+<ol>
+  <li>Let <var>q</var> be <var>input</var> converted to a [=byte queue=].</li>
+  <li>Let <var>n</var> be 1.</li>
+  <li>While <var>n</var> is greater than 0:
+    <p class="note">Termination: each iteration strictly decreases <var>n</var>.</p>
+    <ol>
+      <li>Set <var>q</var> to <var>q</var>.</li>
+      <li>Decrease <var>n</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>n</var>.</li>
+</ol>
+</div>
+
+<p>A [=ModeFlag=] <var>m</var> is <dfn export for="ModeFlag" id="p-flag-not-fast" lean-name="ModeFlag.isNotFast">not fast</dfn> if <var>m</var> is not [=fast=].</p>
+
+<div algorithm lean-ret="Bool">
+<p>To <dfn export id="fn-need-primary">need primary or flag</dfn> given a [=codec tag=] <var>tag</var> and a [=ModeFlag=] <var>flag</var>:</p>
+<ol>
+  <li>Assert: <var>tag</var> is [=primary=] or <var>flag</var> is not [=ModeFlag/not fast=].</li>
+  <li>Return true.</li>
+</ol>
+</div>
+
+<div algorithm lean-ret="Bool">
+<p>To <dfn export id="fn-dispatch-tag">dispatch tag</dfn> given a [=codec tag=] <var>tag</var> and a [=ModeFlag=] <var>flag</var>:</p>
+<ol>
+  <li>If <var>tag</var> is not [=primary=] and <var>flag</var> is not [=fast=], then return false.</li>
+  <li>Otherwise:
+    <ol>
+      <li>Assert: <var>flag</var> is <var>flag</var>.</li>
+      <li>Return the result of [=need primary or flag=] given <var>tag</var> and <var>flag</var>.</li>
+    </ol>
+  </li>
+</ol>
+</div>
+</section>
+""",
+            shortname="id-demo",
+            extra_meta="Lean-Namespace: IdDemo\n",
+        )
+        comp = SpecCompiler(content=bs, source_name="id-demo.bs")
+        try:
+            lean_code, manifest = comp.compile()
+            challenge_lean = comp.render_challenge()
+        finally:
+            comp.close()
+        self.assertEqual(manifest["symbols"]["t-oseq"]["unit_meta"]["seq_elem_type"], "UInt8")
+        self.assertIn("instance : Bikeshed2Lean.ValueIdentity ModeFlag where", lean_code)
+        self.assertIn("instance : Bikeshed2Lean.ValueIdentity LowStr where", lean_code)
+        self.assertIn("Bikeshed2Lean.isIdentical (x) (y)", lean_code)
+        self.assertIn("Bikeshed2Lean.isIdentical (b1) (b2)", lean_code)
+        self.assertIn(f"< {2**128}", lean_code)
+        self.assertIn("BitVec.ofNat 128 n", lean_code)
+        self.assertIn("(Bikeshed2Lean.SeqLike.empty : IdDemo.OctetSeq)", lean_code)
+        self.assertIn("Bikeshed2Lean.SeqLike.map", lean_code)
+        self.assertIn("((Bikeshed2Lean.SeqLike.ofList ((IdDemo.Queue.peekN 3 q))) : IdDemo.OctetSeq)", lean_code)
+        self.assertIn("(Bikeshed2Lean.SeqLike.ofList [(0xEF : UInt8), (0xBB : UInt8), (0xBF : UInt8)])", lean_code)
+        self.assertIn("(copyOctets (Bikeshed2Lean.SeqLike.ofList raw))", lean_code)
+        self.assertIn("((Bikeshed2Lean.SeqLike.toList a)[n]!).toNat) < (((Bikeshed2Lean.SeqLike.toList b)[n]!).toNat)", lean_code)
+        self.assertIn("let items := []", lean_code)
+        self.assertIn("(Bikeshed2Lean.SeqLike.toList input).all isTinyOctet = true", lean_code)
+        self.assertIn("(Bikeshed2Lean.SeqLike.toList (encodeTiny s)).all isTinyOctet = true", challenge_lean)
+        self.assertIn("decodeTiny (encodeTiny input) (encodeTiny_all_isTinyOctet input) = input", challenge_lean)
+        self.assertIn("(h_assert_1 : (Bikeshed2Lean.SeqLike.toList input).all isTinyOctet = true)", challenge_lean)
+        self.assertNotIn(": IdDemo.Queue", lean_code)
+        self.assertIn("(simp_all +zetaDelta [ModeFlag.isNotFast, BEq.beq]; done)", lean_code)
+        self.assertLess(
+            lean_code.index("(simp_all +zetaDelta [ModeFlag.isNotFast, BEq.beq]; done)"),
+            lean_code.index("(simp_all +zetaDelta [bne, BEq.beq]; done)"),
+        )
+
+        preamble = """
+namespace IdDemo
+abbrev UInt128 := BitVec 128
+
+structure OctetSeq where
+  data : List UInt8
+  deriving DecidableEq, Repr, Inhabited
+
+instance : Bikeshed2Lean.ValueIdentity OctetSeq where
+
+instance : Bikeshed2Lean.SeqLike OctetSeq UInt8 where
+  toList := OctetSeq.data
+  ofList := OctetSeq.mk
+
+def OctetSeq.len (s : OctetSeq) : Nat := s.data.length
+
+abbrev Queue (α : Type) := List α
+def Queue.peekN {α : Type} (n : Nat) (q : Queue α) : List α := q.take n
+abbrev Bag (α : Type) := List α
+
+inductive CodecTag where
+  | primary
+  | alt
+  deriving Repr
+
+instance : BEq CodecTag where
+  beq
+    | .primary, .primary => true
+    | .alt, .alt => true
+    | _, _ => false
+
+instance : Bikeshed2Lean.ValueIdentity CodecTag where
+end IdDemo
+"""
+        checks = """
+namespace IdDemo
+#guard checkIdentity (BitVec.ofNat 128 7) (BitVec.ofNat 128 7) .fast ⟨"hi", rfl⟩ ⟨"hi", rfl⟩ ⟨[1, 2]⟩ ⟨[1, 2]⟩ == true
+#guard fitsU128 (2^128 - 1) == true
+#guard fitsU128 (2^128) == false
+#guard toU128 42 == BitVec.ofNat 128 42
+#guard (shiftLower ⟨[0x41, 0x62]⟩).data == [0x61, 0x62]
+#guard (decodeOctets ⟨[0x41, 0x42]⟩).val == "AB"
+#guard (encodeOctets ⟨"AB", rfl⟩).data == [0x41, 0x42]
+#guard (copyOctets ⟨[0x41, 0x25, 0x42]⟩).data == [0x41, 0x42]
+#guard hasHeader [0xEF, 0xBB, 0xBF, 0x41] == true
+#guard hasHeader [0x41, 0x42] == false
+#guard (copyFromRaw [0x41, 0x25, 0x42]).data == [0x41, 0x42]
+#guard firstOctetLess ⟨[0x41, 0x42]⟩ ⟨[0x41, 0x43]⟩ 1 == true
+#guard firstOctetLess ⟨[0x41, 0x43]⟩ ⟨[0x41, 0x42]⟩ 1 == false
+#guard (wrapSingle ⟨[0x41]⟩).length == 1
+#guard (decodeTiny ⟨[0x41, 0x42]⟩ (by decide)).val == "AB"
+#guard (encodeTiny ⟨"AB", rfl⟩).data == [0x41, 0x42]
+#guard countQueue "hi" == 0
+#guard dispatchTag .alt .safe == false
+#guard dispatchTag .alt .fast == true
+#guard dispatchTag .primary .safe == true
+theorem checkedId_eq (a : Nat) : checkedId a a rfl = a := rfl
+theorem dite_isIdentical_generalize (cs : List Char) (i : Nat) :
+    (if _h : Bikeshed2Lean.isIdentical cs[i]? (some 'a') then (1 : Nat) else 2) ≥ 1 := by
+  simp only [Bikeshed2Lean.isIdentical]
+  cases _h0 : cs[i]? with
+  | none => simp
+  | some c =>
+    by_cases hc : c = 'a' <;> simp [hc]
+end IdDemo
+"""
+        typecheck_lean(
+            lean_code.replace("namespace IdDemo\n", preamble + "\nnamespace IdDemo\n", 1),
+            checks=checks,
+        )
+
+    def test_identity_fails_lean_typecheck_on_list_prod_struct_mixed_and_list_assert(self) -> None:
+        base_defs = """
+<p>A <dfn export id="t-byte" lean-kind="type" lean-manual="UInt8">octet</dfn> is an 8-bit integer.</p>
+<p>An <dfn export id="t-oseq" lean-kind="type" lean-manual="NegId.OctetSeq">octet sequence</dfn> is a sequence of [=octets=].</p>
+<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> is a sequence.</p>
+<p>A <dfn export id="t-pair" lean-kind="type" lean-manual="Prod">pair</dfn> is a tuple.</p>
+<p>A <dfn export id="st-plain" lean-name="PlainRec">plain rec</dfn> is a struct.</p>
+<p>A [=plain rec=]'s <dfn export for="plain rec" id="f-plain-n">count</dfn> is a number. It is initially 0.</p>
+"""
+        preamble = """
+namespace NegId
+structure OctetSeq where
+  data : List UInt8
+  deriving DecidableEq, Repr, Inhabited
+
+instance : Bikeshed2Lean.ValueIdentity OctetSeq where
+
+instance : Bikeshed2Lean.SeqLike OctetSeq UInt8 where
+  toList := OctetSeq.data
+  ofList := OctetSeq.mk
+end NegId
+"""
+        cases: list[tuple[str, str, tuple[str, ...]]] = [
+            (
+                "list-is",
+                """
+<div algorithm lean-params="(xs : List Nat) (ys : List Nat)" lean-ret="Bool">
+<p>To <dfn export id="fn-bad">bad list is</dfn> given <var>xs</var> and <var>ys</var>:</p>
+<ol><li>If <var>xs</var> is <var>ys</var>, then return true.</li><li>Return false.</li></ol>
+</div>
+""",
+                ("ValueIdentity (List Nat)",),
+            ),
+            (
+                "prod-is",
+                """
+<div algorithm lean-params="(p1 : Nat × Nat) (p2 : Nat × Nat)" lean-ret="Bool">
+<p>To <dfn export id="fn-bad">bad prod is</dfn> given <var>p1</var> and <var>p2</var>:</p>
+<ol><li>If <var>p1</var> is <var>p2</var>, then return true.</li><li>Return false.</li></ol>
+</div>
+""",
+                ("ValueIdentity (Nat × Nat)",),
+            ),
+            (
+                "struct-is",
+                """
+<div algorithm>
+<p>To <dfn export id="fn-bad">bad struct is</dfn> given a [=plain rec=] <var>r1</var> and a [=plain rec=] <var>r2</var>:</p>
+<ol><li>If <var>r1</var> is <var>r2</var>, then return true.</li><li>Return false.</li></ol>
+</div>
+""",
+                ("ValueIdentity PlainRec",),
+            ),
+            (
+                "mixed-seqlike-list-is",
+                """
+<div algorithm lean-params="(seq : OctetSeq) (raw : List UInt8)" lean-ret="Bool">
+<p>To <dfn export id="fn-bad">bad mixed is</dfn> given <var>seq</var> and <var>raw</var>:</p>
+<ol><li>If <var>seq</var> is <var>raw</var>, then return true.</li><li>Return false.</li></ol>
+</div>
+""",
+                ("List UInt8", "OctetSeq"),
+            ),
+            (
+                "list-assert-is",
+                """
+<div algorithm lean-params="(xs : List Nat) (ys : List Nat)" lean-ret="Nat">
+<p>To <dfn export id="fn-bad">bad list assert</dfn> given <var>xs</var> and <var>ys</var>:</p>
+<ol><li>Assert: <var>xs</var> is <var>ys</var>.</li><li>Return 0.</li></ol>
+</div>
+""",
+                ("ValueIdentity (List Nat)",),
+            ),
+        ]
+        for label, algo_html, expected in cases:
+            with self.subTest(case=label):
+                bs = make_spec(
+                    f'<section id="s-neg" lean><h2>Neg</h2>{base_defs}{algo_html}</section>',
+                    shortname=f"neg-{label}",
+                    extra_meta="Lean-Namespace: NegId\n",
+                )
+                lean_code, _, _ = compile_spec_text(bs, source_name=f"neg-{label}.bs")
+                full = lean_code.replace("namespace NegId\n", preamble + "\nnamespace NegId\n", 1)
+                self._assert_lean_fails(full, expected_substrs=expected)
+
+    def test_equality_succeeds_on_list_itemwise_custom_coarser_beq_and_fails_on_plain_struct(self) -> None:
+        bs = make_spec(
+            """
+<p>A data type has an <dfn export id="op-equality" lean-kind="algorithm" lean-manual="EqDemo.isEqual">equality</dfn>.</p>
+<p>A value <var>a</var> <dfn export id="op-equals" lt="equal|equals" lean-kind="algorithm" lean-manual="EqDemo.isEqual">equals</dfn> a value <var>b</var>.</p>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> is a list.</p>
+<p>A struct's <dfn export for=struct id="op-itemwise" lean-ignore>itemwise equality</dfn> compares fields.</p>
+
+<section id="s-item-unopted">
+<h2>Standalone Item Equality</h2>
+<p lean>An <dfn export id="st-item" lean-name="ItemRec">item rec</dfn> is a struct.</p>
+<p lean>An [=item rec=]'s <dfn export for="item rec" id="f-item-k">key</dfn> is a [=string=]. It is initially the empty string.</p>
+<p lean>An [=item rec=]'s <dfn export for="item rec" id="f-item-n">count</dfn> is a number. It is initially 0.</p>
+<p lean>An [=item rec=]'s [=equality=] is <a for=struct>itemwise equality</a>.</p>
+</section>
+
+<section id="s-eq" lean>
+<h2>Equality Forms</h2>
+
+<p>An <dfn export id="st-outer" lean-name="OuterRec">outer rec</dfn> is a struct.</p>
+<p>An [=outer rec=]'s <dfn export for="outer rec" id="f-outer-item">item</dfn> is an [=item rec=]. It is initially a new [=item rec=].</p>
+<p>An [=outer rec=]'s [=equality=] is <a for=struct>itemwise equality</a>.</p>
+
+<p>An <dfn export id="st-alias" lean-name="AliasRec" lean-deriving="DecidableEq, Repr, Inhabited">alias rec</dfn> is a struct.</p>
+<p>An [=alias rec=]'s [=equality=], given [=alias rec=]s <var>A</var> and <var>B</var>, returns true if <var>A</var> <a for="alias rec">equals</a> <var>B</var>; otherwise false.</p>
+<p>An [=alias rec=]'s <dfn export for="alias rec" id="f-alias-key">key</dfn> is a [=string=]. It is initially the empty string.</p>
+<p>An [=alias rec=]'s <dfn export for="alias rec" id="f-alias-note">note</dfn> is a [=string=]. It is initially the empty string.</p>
+
+<p>A <dfn export id="st-step" lean-name="StepRec">step rec</dfn> is a struct.</p>
+<p>A [=step rec=]'s <dfn export for="step rec" id="f-step-tag">tag</dfn> is a [=string=]. It is initially the empty string.</p>
+
+<div algorithm="step rec equality">
+<p>A [=step rec=]'s [=equality=], given [=step rec=]s <var>a</var> and <var>b</var>, runs these steps:</p>
+<ol>
+  <li>If <var>a</var>'s [=step rec/tag=] is <var>b</var>'s [=step rec/tag=], then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<p>A <dfn export id="st-plain" lean-name="PlainRec">plain rec</dfn> is a struct.</p>
+<p>A [=plain rec=]'s <dfn export for="plain rec" id="f-plain-id">ident</dfn> is a number. It is initially 0.</p>
+
+<div algorithm lean-params="(xs : List Nat) (ys : List Nat) (i1 : ItemRec) (i2 : ItemRec) (o1 : OuterRec) (o2 : OuterRec) (a1 : AliasRec) (a2 : AliasRec) (s1 : StepRec) (s2 : StepRec)" lean-ret="Bool">
+<p>To <dfn export id="fn-all-eq">check all equal</dfn> given <var>xs</var>, <var>ys</var>, <var>i1</var>, <var>i2</var>, <var>o1</var>, <var>o2</var>, <var>a1</var>, <var>a2</var>, <var>s1</var>, and <var>s2</var>:</p>
+<ol>
+  <li>If <var>xs</var> <a for=/>equals</a> <var>ys</var> and <var>xs</var> and <var>ys</var> are <a for=/>equal</a> and <var>i1</var> is equal to <var>i2</var> and <var>o1</var> equals <var>o2</var> and <var>a1</var> equals <var>a2</var> and <var>s1</var> equals <var>s2</var>, then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To determine whether an [=alias rec=] <var>A</var> <dfn export for="alias rec" id="fn-alias-equals" lt=equal>equals</dfn> an [=alias rec=] <var>B</var>, with an optional boolean <dfn export for="alias rec/equals"><var>strict note</var></dfn> (default false), run these steps:</p>
+<ol>
+  <li>If <var>strict note</var> is true and <var>A</var>'s [=alias rec/note=] is not <var>B</var>'s [=alias rec/note=], then return false.</li>
+  <li>Return true if <var>A</var>'s [=alias rec/key=] is <var>B</var>'s [=alias rec/key=]; otherwise false.</li>
+</ol>
+</div>
+</section>
+""",
+            shortname="eq-demo",
+            extra_meta="Lean-Namespace: EqDemo\n",
+        )
+        lean_code, _, html = compile_spec_text(bs, source_name="eq-demo.bs")
+        # Verify default struct deriving omits DecidableEq while explicit lean-deriving is honored.
+        self.assertIn("structure ItemRec where", lean_code)
+        self.assertIn("structure PlainRec where\n  ident : Nat := 0\n  deriving Repr, Inhabited", lean_code)
+        self.assertIn("structure AliasRec where\n  key : String := \"\"\n  note : String := \"\"\n  deriving DecidableEq, Repr, Inhabited", lean_code)
+        # Verify `<p lean>` emitted zero `data-lean-*` on `<p>` in published HTML.
+        self.assertNotIn("<p data-lean", html)
+        # Verify BEq instances generated and deferred cleanly after `equals` helper.
+        self.assertIn("instance : BEq ItemRec where\n  beq a b := (a.key == b.key) && (a.count == b.count)", lean_code)
+        self.assertIn("instance : BEq OuterRec where\n  beq a b := (a.item == b.item)", lean_code)
+        self.assertIn("instance : BEq AliasRec where\n  beq a b := equal a b", lean_code)
+        self.assertIn("instance : BEq StepRec where\n  beq := stepRecEquality", lean_code)
+        self.assertLess(lean_code.index("def equal "), lean_code.index("instance : BEq AliasRec where"))
+        self.assertLess(lean_code.index("instance : BEq AliasRec where"), lean_code.index("def checkAllEqual "))
+
+        checks = """
+namespace EqDemo
+#guard checkAllEqual [1, 2] [1, 2] ⟨"k", 1⟩ ⟨"k", 1⟩ ⟨⟨"k", 1⟩⟩ ⟨⟨"k", 1⟩⟩ ⟨"x", "n1"⟩ ⟨"x", "n2"⟩ ⟨"t"⟩ ⟨"t"⟩ == true
+-- Coarser custom BEq overrides DecidableEq: equal under `==` even though `≠` propositionally!
+#guard (({ key := "x", note := "n1" } : AliasRec) == ({ key := "x", note := "n2" } : AliasRec)) == true
+example : ({ key := "x", note := "n1" } : AliasRec) ≠ ({ key := "x", note := "n2" } : AliasRec) := by decide
+end EqDemo
+"""
+        typecheck_lean(lean_code, checks=checks)
+
+        # Negative test: `equals` on a plain struct without `equality` MUST fail Lean typechecking.
+        neg_bs = make_spec(
+            """
+<section id="s-neg-eq" lean>
+<h2>Plain Struct Equals</h2>
+<p>A <dfn export id="st-plain" lean-name="PlainRec">plain rec</dfn> is a struct.</p>
+<p>A [=plain rec=]'s <dfn export for="plain rec" id="f-plain-id">ident</dfn> is a number. It is initially 0.</p>
+<div algorithm>
+<p>To <dfn export id="fn-bad-eq">bad struct eq</dfn> given a [=plain rec=] <var>p1</var> and a [=plain rec=] <var>p2</var>:</p>
+<ol>
+  <li>If <var>p1</var> equals <var>p2</var>, then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+</section>
+""",
+            shortname="neg-eq",
+            extra_meta="Lean-Namespace: NegEq\n",
+        )
+        neg_lean, _, _ = compile_spec_text(neg_bs, source_name="neg-eq.bs")
+        self._assert_lean_fails(neg_lean, expected_substrs=("BEq PlainRec",))
 
 
 if __name__ == "__main__":

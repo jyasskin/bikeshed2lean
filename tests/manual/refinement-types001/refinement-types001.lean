@@ -34,6 +34,8 @@ instance : DecidableEq NarrowSeq := fun a b =>
   | isTrue h => isTrue (by cases a; cases b; cases h; rfl)
   | isFalse h => isFalse (fun heq => h (congrArg NarrowSeq.val heq))
 
+instance : Bikeshed2Lean.ValueIdentity NarrowSeq where
+
 instance : Repr NarrowSeq where
   reprPrec s prec := reprPrec s.val prec
 
@@ -61,6 +63,8 @@ instance : DecidableEq WideSeq := fun a b =>
   match decEq a.val b.val with
   | isTrue h => isTrue (by cases a; cases b; cases h; rfl)
   | isFalse h => isFalse (fun heq => h (congrArg WideSeq.val heq))
+
+instance : Bikeshed2Lean.ValueIdentity WideSeq where
 
 instance : Repr WideSeq where
   reprPrec s prec := reprPrec s.val prec

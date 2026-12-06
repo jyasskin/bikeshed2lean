@@ -19,6 +19,8 @@ inductive WrapErr where
   | emptyTag
   deriving DecidableEq, Repr
 
+instance : Bikeshed2Lean.ValueIdentity WrapErr where
+
 /-- Compiled from `wrapper-types001.bs`:L24 (`#tag-len`). -/
 def tagLen (t : SmallTag) : Nat :=
   (t.length)
@@ -29,7 +31,7 @@ def measureWrapper (w : NonEmptyTag) : Nat :=
 
 /-- Compiled from `wrapper-types001.bs`:L38 (`#choose-tag`). -/
 def chooseTag (flag : Bool) : NonEmptyTag :=
-  if (flag == true) then
+  if (Bikeshed2Lean.isIdentical (flag) (true)) then
     (SynthWrap.NonEmptyTag.mk ⟨"yes", rfl⟩ (by decide))
   else
     (SynthWrap.NonEmptyTag.mk ⟨"no", rfl⟩ (by decide))

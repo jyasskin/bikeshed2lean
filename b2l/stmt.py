@@ -654,6 +654,8 @@ class ImperativeParser:
                 out.pop(0)
         if out and out[0].kind == "text" and out[0].val.lower() in ("byte", "code point", "item", "entry"):
             out.pop(0)
+        if out and out[0].kind == "ref" and len(out) >= 2 and out[1].kind == "var":
+            out.pop(0)
         if not out or out[0].kind != "var":
             raise CompileError(f"Expected loop `<var>` in For each: {tok_str(toks)}", source=self.source, line=line)
         var1 = out[0].val

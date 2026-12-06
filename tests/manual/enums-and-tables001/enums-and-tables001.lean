@@ -19,6 +19,8 @@ inductive Tone where
   | deepBlue
   deriving DecidableEq, Repr
 
+instance : Bikeshed2Lean.ValueIdentity Tone where
+
 def Tone.toneName : Tone → String
   | .warm => "warm"
   | .deepBlue => "deep blue"
@@ -29,11 +31,15 @@ inductive Phase where
   | done
   deriving DecidableEq, Repr
 
+instance : Bikeshed2Lean.ValueIdentity Phase where
+
 /-- Compiled from `enums-and-tables001.bs`:L30. -/
 inductive Flag where
   | fast
   | safe
   deriving DecidableEq, Repr
+
+instance : Bikeshed2Lean.ValueIdentity Flag where
 
 /-- Compiled from `enums-and-tables001.bs`:L36 (`#tag-weight`). -/
 def tagWeight (key : String) : Option Nat :=

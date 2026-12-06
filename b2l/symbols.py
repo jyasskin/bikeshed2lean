@@ -355,6 +355,50 @@ def split_product_type(ty: str) -> list[str]:
     return parts
 
 
+_FIXED_UINT_BITS: dict[str, int] = {
+    "UInt8": 8,
+    "UInt16": 16,
+    "UInt32": 32,
+    "UInt64": 64,
+    "UInt128": 128,
+}
+
+
+def uint_bound(ty: str) -> int | None:
+    """Return `2^N` if `ty` names an unsigned fixed-width integer (`UInt8`..`UInt64`, `UInt128`, `BitVec N`)."""
+    s = ty.strip()
+    while s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+    if not s:
+        return None
+    if s in _FIXED_UINT_BITS:
+        return 1 << _FIXED_UINT_BITS[s]
+    tail = s.split(".")[-1]
+    if tail == "UInt128":
+        return 1 << 128
+    m_bv = re.fullmatch(r"BitVec\s+(\d+)", s)
+    if m_bv:
+        return 1 << int(m_bv.group(1))
+    return None
+
+
+def uint_of_nat(ty: str) -> str | None:
+    """Return the Lean `Nat → ty` constructor prefix for a fixed-width unsigned integer type."""
+    s = ty.strip()
+    while s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+    if not s:
+        return None
+    if s in ("UInt8", "UInt16", "UInt32", "UInt64"):
+        return f"{s}.ofNat"
+    if s == "UInt128" or s.split(".")[-1] == "UInt128":
+        return "BitVec.ofNat 128"
+    m_bv = re.fullmatch(r"BitVec\s+(\d+)", s)
+    if m_bv:
+        return f"BitVec.ofNat {m_bv.group(1)}"
+    return None
+
+
 def list_elem_type(ty: str, reg: SymbolRegistry) -> str | None:
     """Return the element type `T` if `ty` is `List T` or a list-backed type alias `<Alias> T`."""
     s = ty.strip()
@@ -375,6 +419,68 @@ def list_elem_type(ty: str, reg: SymbolRegistry) -> str | None:
         ):
             return elem.strip()
     return None
+
+
+_BUILTIN_TYPE_CTORS: frozenset[str] = frozenset({"List", "Option", "Array", "Prod", "Except", "StateM"})
+
+
+def is_bare_type_ctor(ty: str, reg: SymbolRegistry) -> bool:
+    """Return True if `ty` is an unapplied polymorphic type constructor (e.g. `List` or a `Type → Type` alias)."""
+    s = ty.strip()
+    while s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+    if not s or " " in s:
+        return False
+    if s in _BUILTIN_TYPE_CTORS:
+        return True
+    sym = reg.find_by_type_name(s) or reg.by_local_name.get(s.split(".")[-1])
+    if sym is not None and sym.kind == "type":
+        st = sym.type.strip()
+        if st in _BUILTIN_TYPE_CTORS or st.endswith(("→ Type", "-> Type")):
+            return True
+        if sym.manual in _BUILTIN_TYPE_CTORS or sym.value_type in _BUILTIN_TYPE_CTORS:
+            return True
+        if sym.params:
+            return True
+    return False
+
+
+def seq_like_elem_type(ty: str, reg: SymbolRegistry) -> str | None:
+    """Return the element type `T` if `ty` is a nominal `SeqLike` wrapper type (not `List` or `List`-backed alias)."""
+    s = ty.strip()
+    while s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+    if not s or " " in s or s in ("String", "List", "Array", "ByteArray"):
+        return None
+    sym = reg.find_by_type_name(s) or reg.by_local_name.get(s.split(".")[-1])
+    if sym is None or sym.unit_meta is None:
+        return None
+    elem = sym.unit_meta.get("seq_elem_type")
+    if isinstance(elem, str) and elem.strip():
+        return elem.strip()
+    return None
+
+
+def is_value_identity_base_type(ty: str, reg: SymbolRegistry | None = None) -> bool:
+    """Return True if `ty` is a primitive/value type guaranteed to have `Bikeshed2Lean.ValueIdentity`."""
+    s = ty.strip()
+    while s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+    if not s:
+        return False
+    if s in ("Bool", "Nat", "Int", "Char", "String"):
+        return True
+    if uint_bound(s) is not None:
+        return True
+    if s.startswith("Option "):
+        return is_value_identity_base_type(s[len("Option ") :], reg)
+    if reg is not None:
+        sym = reg.find_by_type_name(s) or reg.by_local_name.get(s.split(".")[-1])
+        if sym is not None and sym.kind in ("enum", "set-family"):
+            return True
+        if reg.find_refined_type(s) is not None:
+            return True
+    return False
 
 
 def instantiate_sym_return_type(

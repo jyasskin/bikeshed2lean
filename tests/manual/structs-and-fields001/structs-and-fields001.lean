@@ -19,7 +19,7 @@ structure Gadget where
   count : Nat := 0
   tag : Option String := none
   items : List Char := []
-  deriving DecidableEq, Repr, Inhabited
+  deriving Repr, Inhabited
 
 /-- Compiled from `structs-and-fields001.bs`:L23 (`#make-gadget`). -/
 def makeGadget (lbl : String) : Gadget :=

@@ -24,6 +24,7 @@ from .codegen import (
     _resolve_plain_type_phrase,
     _resolve_sym_as_lean_type,
     _resolve_this_slot,
+    collect_assert_identity_exprs,
     compile_assert_prop,
     compile_declarative_definition,
     compile_state_machine_algorithm,
@@ -99,6 +100,7 @@ from .symbols import (
     is_proof_param,
     make_symbol_from_dfn,
     parse_lean_params,
+    uint_bound,
 )
 
 
@@ -253,6 +255,7 @@ class SpecCompiler:
         self._inferred_state_types: dict[str, str] = {}
         self._ctx_origin_lines: dict[str, int] = {}
         self._algo_entries: list[_AlgoEntry] = []
+        self._equality_algo_divs: dict[str, Element] = {}  # anon algo sym.id -> header <p>
         self._pred_dep_els: list[tuple[Symbol, Element]] = []
         self.compiled_theorems: list[CompiledTheorem] = []
 
@@ -324,14 +327,23 @@ class SpecCompiler:
         decl_re = re.compile(
             r"^(?:@\[[^\]]*\]\s*)*(?:private\s+|protected\s+)?(?:def|abbrev|structure|inductive|theorem|lemma)\s+([A-Za-z_][A-Za-z0-9_'.]*)"
         )
+        beq_inst_re = re.compile(
+            r"^(?:@\[[^\]]*\]\s*)*(?:private\s+|protected\s+)?instance\b[^:]*:\s*BEq\s+([A-Za-z_][A-Za-z0-9_'.]*)\b"
+        )
         ident_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_']*)\b")
 
         block_defs: list[set[str]] = []
         name_to_owner: dict[str, int] = {}
+        beq_owner: dict[str, int] = {}
+        block_idents: list[set[str]] = []
+        block_has_beq_op: list[bool] = []
         for i, blk in enumerate(self._blocks):
             defs_i: set[str] = set()
+            idents_i: set[str] = set()
+            has_beq_i = False
             for ln in blk:
-                m = decl_re.match(ln.strip())
+                s = ln.strip()
+                m = decl_re.match(s)
                 if m:
                     nm = m.group(1)
                     defs_i.add(nm)
@@ -340,11 +352,25 @@ class SpecCompiler:
                     # Type/struct/inductive names may be referenced by bare head before `.`
                     if "." not in nm and nm not in name_to_owner:
                         name_to_owner[nm] = i
+                m_beq = beq_inst_re.match(s)
+                if m_beq:
+                    bt = m_beq.group(1)
+                    if self.namespace and bt.startswith(self.namespace + "."):
+                        bt = bt[len(self.namespace) + 1 :]
+                    beq_owner.setdefault(bt, i)
+                if s and not s.startswith("/--") and not s.startswith("--"):
+                    if "==" in s or "!=" in s or "BEq" in s:
+                        has_beq_i = True
+                    for tok in ident_re.findall(s):
+                        idents_i.add(tok)
             block_defs.append(defs_i)
+            block_idents.append(idents_i)
+            block_has_beq_op.append(has_beq_i)
 
         # Build dependency edges `owner -> i` (owner must precede i)
         adj: list[list[int]] = [[] for _ in range(n)]
         indeg: list[int] = [0] * n
+        deps_per_block: list[set[int]] = [set() for _ in range(n)]
         for i, blk in enumerate(self._blocks):
             deps_i: set[int] = set()
             for ln in blk:
@@ -369,7 +395,36 @@ class SpecCompiler:
                     owner = name_to_owner.get(tok)
                     if owner is not None and owner != i and tok not in block_defs[i]:
                         deps_i.add(owner)
-            for dep in sorted(deps_i):
+            deps_per_block[i] = deps_i
+
+        # Ensure `instance : BEq <T>` precedes any later block (outside its own dependencies) that uses `==`/`!=` on `<T>`
+        # or defines `instance : BEq <Outer>` for a struct referencing `<T>`.
+        if beq_owner:
+            def _ancestors(node: int) -> set[int]:
+                seen_a: set[int] = set()
+                stack_a = list(deps_per_block[node])
+                while stack_a:
+                    cur_a = stack_a.pop()
+                    if cur_a not in seen_a:
+                        seen_a.add(cur_a)
+                        stack_a.extend(deps_per_block[cur_a])
+                return seen_a
+
+            for bt_name, beq_idx in beq_owner.items():
+                anc = _ancestors(beq_idx)
+                bt_owner = name_to_owner.get(bt_name)
+                for j in range(n):
+                    if j == beq_idx or j in anc or beq_idx in deps_per_block[j]:
+                        continue
+                    if not block_has_beq_op[j]:
+                        continue
+                    # Direct mention of `bt_name` OR transitive type dependency (e.g. outer struct with field of type `bt_name`).
+                    mentions_bt = bt_name in block_idents[j] or (bt_owner is not None and bt_owner in _ancestors(j))
+                    if mentions_bt:
+                        deps_per_block[j].add(beq_idx)
+
+        for i in range(n):
+            for dep in sorted(deps_per_block[i]):
                 adj[dep].append(i)
                 indeg[i] += 1
 
@@ -664,9 +719,10 @@ class SpecCompiler:
 
             prev_p = None
 
-        # Pass 1a0: Infer wrapper-type `refined_base` from `is a [non-empty] <refined-type-ref>` prose
+        # Pass 1a0: Infer wrapper-type `refined_base` and nominal `SeqLike` element types from prose
         for wsym, wp_el, wd_el in self._wrapper_type_els:
             self._infer_wrapper_refined_base(wsym, wp_el, wd_el)
+            self._infer_nominal_seq_elem_type(wsym, wp_el, wd_el)
 
         # Pass 1a0a: Infer constructors for manual sum types (`A <T> is a <V1>, ..., or a <Vk>.`)
         self._infer_manual_sum_ctors()
@@ -1011,6 +1067,10 @@ class SpecCompiler:
                 if prev_ln is None or line < prev_ln:
                     self._ctx_origin_lines[cp.name] = line
             div_ols = direct_children(div, "ol", self.ignored)
+            if manual is None and header_ps and self._looks_like_type_equality_header(header_ps[0]):
+                self._equality_algo_divs[sym.id] = header_ps[0]
+                if not sym.return_type:
+                    sym.return_type = "Bool"
             if manual is None:
                 inline_toks: list[Tok] | None = None
                 if not div_ols and header_ps:
@@ -1348,6 +1408,46 @@ class SpecCompiler:
                     self.reg.register_wrapper_type(sym)
                 break
 
+    def _infer_nominal_seq_elem_type(self, sym: Symbol, p_el: Element, dfn_el: Element) -> None:
+        """Infer `unit_meta['seq_elem_type']` for manual nominal sequence types (`is a sequence of <type-ref>`)."""
+        if not sym.manual or (sym.unit_meta and sym.unit_meta.get("seq_elem_type")):
+            return
+        m = sym.manual.strip()
+        if (
+            " " in m
+            or m in ("String", "Char", "Bool", "Nat", "Int", "List", "Array", "ByteArray", "Prod", "Type", "Unit")
+            or uint_bound(m) is not None
+            or m in ("Int8", "Int16", "Int32", "Int64")
+        ):
+            return
+        line = el_line(dfn_el) or el_line(p_el)
+        toks = tokenize_inline(p_el, self.ignored)
+        dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == sym.id), -1)
+        after = toks[dfn_idx + 1 :] if dfn_idx >= 0 else toks
+        # Slice to first sentence boundary
+        sent1: list[Tok] = []
+        for t in after:
+            if t.kind == "text" and re.search(r"\.(?:\s|$)", t.val):
+                pre = re.split(r"\.(?:\s+|$)", t.val, maxsplit=1)[0].strip()
+                if pre:
+                    sent1.append(Tok("text", pre))
+                break
+            sent1.append(t)
+        for idx, t in enumerate(sent1):
+            if (
+                t.kind == "text"
+                and re.search(r"\bis\s+an?\s+(?:finite\s+)?(?:ordered\s+)?sequence\s+of(?:\s+(?:the|a|an))?\s*$", t.val, flags=re.I)
+                and idx + 1 < len(sent1)
+                and sent1[idx + 1].kind == "ref"
+            ):
+                rsym = self.reg.resolve_tok(sent1[idx + 1], line, required=False)
+                if rsym is not None and rsym.id != sym.id:
+                    elem_ty = _resolve_sym_as_lean_type(rsym, self.reg)
+                    if elem_ty and elem_ty != "Type":
+                        sym.unit_meta = dict(sym.unit_meta or {})
+                        sym.unit_meta["seq_elem_type"] = elem_ty
+                break
+
     def _extract_union_refs(self, p_el: Element, dfn_id: str) -> list[Tok] | None:
         """Extract variant `<ref>` tokens from first-sentence disjoint-union prose `is [either] a(n) <R1>, ..., or a(n) <Rk>.`."""
         toks = tokenize_inline(p_el, self.ignored)
@@ -1658,6 +1758,18 @@ class SpecCompiler:
             sym = ent.sym
             if ent.explicit_params or sym.params:
                 continue
+            if sym.id in self._equality_algo_divs:
+                eq_parsed = self._parse_type_equality_header(ent.header_p)
+                if eq_parsed is not None:
+                    eq_type_sym, _, eq_tail = eq_parsed
+                    va, vb = self._extract_equality_vars(eq_tail)
+                    sym.params = list(sym.context_params) + [
+                        ParamSpec(name=sanitize_ident(va), type=eq_type_sym.local_name),
+                        ParamSpec(name=sanitize_ident(vb), type=eq_type_sym.local_name),
+                    ]
+                    if not sym.return_type:
+                        sym.return_type = "Bool"
+                    continue
             toks = tokenize_inline(ent.header_p, self.ignored)
             inferred = _infer_params_from_toks(
                 toks,
@@ -2477,7 +2589,7 @@ class SpecCompiler:
                     emitted_structs.add(struct_name)
                     field_specs = struct_field_specs.get(struct_name, [])
                     all_have_defaults = all(f.default is not None for f in field_specs)
-                    default_der = "DecidableEq, Repr, Inhabited" if all_have_defaults else "DecidableEq, Repr"
+                    default_der = "Repr, Inhabited" if all_have_defaults else "Repr"
                     der = el_attr(el, "data-lean-deriving") or default_der
                     self._emit_block(compile_struct(el, struct_name, field_specs, der, self.source_name))
                 continue
@@ -2497,6 +2609,8 @@ class SpecCompiler:
             if tag == "p":
                 dfns = _dfn_list(el, self.ignored)
                 if not dfns:
+                    if unit.scope.opted_in and not el_has_attr(el, "data-lean-ignore"):
+                        self._try_emit_p_type_equality(el, unit)
                     continue
 
                 for d in dfns:
@@ -2539,7 +2653,7 @@ class SpecCompiler:
                             scope_params=(unit.scope.params if unit.scope.kind == "set" else None),
                         )
                         if sym.refined_type:
-                            lines.extend(emit_refinement_struct(sym, self.source_name, el_line(d) or el_line(el)))
+                            lines.extend(emit_refinement_struct(sym, self.source_name, el_line(d) or el_line(el), reg=self.reg))
                         self._emit_block(lines)
                         # If this is the last member of a set-family, emit the `inductive` + `.contains` right after!
                         if sym.member_of and sym.member_of not in emitted_families:
@@ -2578,7 +2692,7 @@ class SpecCompiler:
                             field_specs = struct_field_specs.get(sym.local_name, [])
                             sym.fields = field_specs
                             all_have_defaults = all(f.default is not None for f in field_specs)
-                            default_der = "DecidableEq, Repr, Inhabited" if all_have_defaults else "DecidableEq, Repr"
+                            default_der = "Repr, Inhabited" if all_have_defaults else "Repr"
                             der = el_attr(d, "data-lean-deriving") or el_attr(el, "data-lean-deriving") or default_der
                             self._emit_block(compile_struct(d, sym.local_name, field_specs, der, self.source_name))
                     elif sym.kind == "unit":
@@ -2598,7 +2712,7 @@ class SpecCompiler:
                                 self._consumed_elements.add(id(t_el))
                             lines = compile_declarative_definition(el, d, sym, tail, self.reg, self.ignored, self.source_name)
                             if sym.refined_type:
-                                lines.extend(emit_refinement_struct(sym, self.source_name, el_line(d) or el_line(el)))
+                                lines.extend(emit_refinement_struct(sym, self.source_name, el_line(d) or el_line(el), reg=self.reg))
                             self._emit_block(lines)
                     else:
                         raise CompileError(f"Unsupported lean-kind '{sym.kind}' for '{sym.local_name}'.", source=self.source_name, line=el_line(d))
@@ -2649,6 +2763,184 @@ class SpecCompiler:
             lines, _ = compile_const(h_el, h_el, sym, self.ignored, self.source_name)
             self._emit_block(lines)
 
+    def _extract_type_equality_header_parts(self, p_el: Element) -> tuple[Tok, list[Tok], list[Tok]] | None:
+        """If `p_el` begins with `A[n] <TypeRef>'s [<a>]equality[</a>] ...`, return `(type_ref, toks, tail_toks)`."""
+        toks = tokenize_inline(p_el, self.ignored)
+        idx = 0
+        if idx < len(toks) and toks[idx].kind == "text" and re.fullmatch(r"(?:a|an|the)", toks[idx].val.strip(), flags=re.I):
+            idx += 1
+        if idx + 1 >= len(toks) or toks[idx].kind != "ref" or toks[idx + 1].kind != "text":
+            return None
+        type_ref = toks[idx]
+        poss_txt = toks[idx + 1].val.lstrip()
+        if not poss_txt.startswith("'s"):
+            return None
+        after_s = poss_txt[2:].lstrip()
+        if re.match(r"^equality\b", after_s, flags=re.I):
+            rem = re.sub(r"^equality\b", "", after_s, count=1, flags=re.I).lstrip(" ,")
+            tail_toks = ([Tok("text", rem)] if rem else []) + toks[idx + 2 :]
+            return type_ref, toks, tail_toks
+        if (
+            not after_s
+            and idx + 2 < len(toks)
+            and toks[idx + 2].kind == "ref"
+            and toks[idx + 2].val.strip().lower() == "equality"
+        ):
+            tail_toks = list(toks[idx + 3 :])
+            if tail_toks and tail_toks[0].kind == "text":
+                cleaned = tail_toks[0].val.lstrip(" ,")
+                tail_toks = ([Tok("text", cleaned)] if cleaned else []) + tail_toks[1:]
+            return type_ref, toks, tail_toks
+        return None
+
+    def _looks_like_type_equality_header(self, p_el: Element) -> bool:
+        return self._extract_type_equality_header_parts(p_el) is not None
+
+    def _parse_type_equality_header(self, p_el: Element) -> tuple[Symbol, list[Tok], list[Tok]] | None:
+        """Resolve `A[n] <TypeRef>'s equality ...` to a local non-manual type symbol (skipping built-ins/manual types)."""
+        parts = self._extract_type_equality_header_parts(p_el)
+        if parts is None:
+            return None
+        type_ref, toks, tail_toks = parts
+        line = el_line(p_el)
+        type_sym = self.reg.resolve_tok(type_ref, line, required=False)
+        if type_sym is None:
+            return None
+        if type_sym.spec != self.loaded.shortname or type_sym.manual is not None:
+            return None
+        if type_sym.kind not in ("struct", "sum", "enum", "set-family"):
+            return None
+        return type_sym, toks, tail_toks
+
+    @staticmethod
+    def _extract_equality_vars(tail_toks: list[Tok]) -> tuple[str, str]:
+        """Extract the two `<var>` names from a `given <Type>s <var>a</var> and <var>b</var>` clause."""
+        header_toks = ExprCompiler._toks_before_re(tail_toks, r"\b(?:returns?|is\s+true)\b|:")
+        vs: list[str] = []
+        for t in header_toks:
+            if t.kind == "var" and t.val not in vs:
+                vs.append(t.val)
+        if len(vs) >= 2:
+            return vs[0], vs[1]
+        return "a", "b"
+
+    def _compile_equality_p_body(self, type_sym: Symbol, tail_toks: list[Tok], line: int) -> tuple[str, str, str]:
+        """Compile declarative `<Type>'s equality` paragraph body into `(lean_bool_expr, binder_a, binder_b)`."""
+        va, vb = self._extract_equality_vars(tail_toks)
+        tname = type_sym.local_name
+        env: dict[str, str] = {
+            va: "a",
+            vb: "b",
+            sanitize_ident(va): "a",
+            sanitize_ident(vb): "b",
+            f"_ty_{va}": tname,
+            f"_ty_{vb}": tname,
+            f"_ty_{sanitize_ident(va)}": tname,
+            f"_ty_{sanitize_ident(vb)}": tname,
+        }
+        ec = ExprCompiler(self.reg, self.source_name)
+        tail_txt = " ".join(t.val.lower() for t in tail_toks if t.kind == "text")
+        if re.search(r"\b(?:returns?|is)\s+true\s+if\b", tail_txt):
+            cond_toks = ExprCompiler._toks_after_re(tail_toks, r"\b(?:returns?|is)\s+true\s+if\b")
+            cond_toks = ExprCompiler._toks_before_re(cond_toks, r";\s*otherwise\s+false\b|,?\s+and\s+false\s+otherwise\b")
+            if cond_toks and cond_toks[-1].kind == "text":
+                cl = cond_toks[-1].val.rstrip(" .;")
+                cond_toks = cond_toks[:-1] + ([Tok("text", cl)] if cl else [])
+            if not cond_toks:
+                raise CompileError(
+                    f"Empty condition in `{tname}` equality definition.",
+                    source=self.source_name,
+                    line=line,
+                )
+            cond_e = ec.compile_cond_toks(cond_toks, env, line)
+        elif re.search(r"\breturns?\b", tail_txt):
+            ret_toks = ExprCompiler._toks_after_re(tail_toks, r"\breturns?\b")
+            if ret_toks and ret_toks[-1].kind == "text":
+                cl = ret_toks[-1].val.rstrip(" .;")
+                ret_toks = ret_toks[:-1] + ([Tok("text", cl)] if cl else [])
+            cond_e = ec.compile_expr(ret_toks, env, line)
+        else:
+            raise CompileError(
+                f"Unrecognized `{tname}` equality definition prose.",
+                source=self.source_name,
+                line=line,
+            )
+        ba = "a" if re.search(r"\ba\b", cond_e) else "_a"
+        bb = "b" if re.search(r"\bb\b", cond_e) else "_b"
+        return cond_e, ba, bb
+
+    def _try_emit_p_type_equality(self, el: Element, unit: ScopedUnit) -> None:
+        """Compile an opted-in `<p>` defining a local type's `equality` into `instance : BEq <Type>`."""
+        parsed = self._parse_type_equality_header(el)
+        if parsed is None:
+            return
+        type_sym, _, tail_toks = parsed
+        line = el_line(el)
+        tname = type_sym.local_name
+        tail_full = " ".join(t.val.lower() for t in tail_toks if t.kind in ("text", "ref")).strip(" .")
+
+        # Form 1: `A[n] <TypeRef>'s equality is itemwise equality.`
+        if re.fullmatch(r"is\s+itemwise\s+equality", tail_full):
+            if type_sym.kind != "struct":
+                raise CompileError(
+                    f"`itemwise equality` is only supported for `struct` types, got '{type_sym.kind}' for '{tname}'.",
+                    source=self.source_name,
+                    line=line,
+                )
+            fields = type_sym.fields or []
+            if not fields:
+                binders, body = "_a _b", "true"
+            else:
+                binders = "a b"
+                body = " && ".join(f"(a.{f.name} == b.{f.name})" for f in fields)
+            self._emit_block(
+                [
+                    f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
+                    f"instance : BEq {tname} where",
+                    f"  beq {binders} := {body}",
+                ]
+            )
+            return
+
+        # Bare `<p>A <Type>'s equality, given ...:</p><ol>...</ol>`
+        if unit.following and unit.following[0].tag == "ol":
+            ol = unit.following[0]
+            self._consumed_elements.add(id(ol))
+            va, vb = self._extract_equality_vars(tail_toks)
+            parser = ImperativeParser(self.reg, self.ignored, self.source_name)
+            stmts = parser.parse_ol(ol)
+            ec = ExprCompiler(self.reg, self.source_name)
+            ic = ImperativeCompiler(self.reg, ec, self.source_name, effect="pure", ret_type="Bool")
+            init_env: dict[str, str] = {
+                va: "a",
+                vb: "b",
+                sanitize_ident(va): "a",
+                sanitize_ident(vb): "b",
+            }
+            init_types: dict[str, str] = {va: tname, vb: tname, sanitize_ident(va): tname, sanitize_ident(vb): tname}
+            body_lines = ic.compile_body(stmts, init_env, init_types)
+            joined = "\n".join(body_lines)
+            ba = "a" if re.search(r"\ba\b", joined) else "_a"
+            bb = "b" if re.search(r"\bb\b", joined) else "_b"
+            blk = [
+                f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
+                f"instance : BEq {tname} where",
+                f"  beq {ba} {bb} :=",
+            ]
+            blk.extend("    " + ln for ln in body_lines)
+            self._emit_block(blk)
+            return
+
+        # Form 2: `A[n] <TypeRef>'s equality, given <TypeRef>s |a| and |b|, returns true if <cond>; otherwise false.`
+        cond_e, ba, bb = self._compile_equality_p_body(type_sym, tail_toks, line)
+        self._emit_block(
+            [
+                f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
+                f"instance : BEq {tname} where",
+                f"  beq {ba} {bb} := {cond_e}",
+            ]
+        )
+
     def _emit_algo_div(self, unit: ScopedUnit) -> None:
         div = unit.el
         line = el_line(div)
@@ -2669,6 +2961,28 @@ class SpecCompiler:
             frag = (div.get("id") or sanitize_ident(el_attr(div, "data-algorithm") or f"algo-{line}")).strip()
             sym = self.reg.local_symbols.get(frag)
             if sym is None or sym.manual is not None:
+                return
+            eq_parsed = self._parse_type_equality_header(header_ps[0]) if (header_ps and sym.id in self._equality_algo_divs) else None
+            if eq_parsed is not None:
+                eq_type_sym, _, eq_tail = eq_parsed
+                if ols:
+                    self._emit_imperative_fn(header_ps[0], div, ols[0], sym, unit, container_el=div)
+                else:
+                    cond_e, ba, bb = self._compile_equality_p_body(eq_type_sym, eq_tail, line)
+                    self._emit_block(
+                        [
+                            f"/-- Compiled from `{self.source_name}`:L{line} (`#{sym.id}`). -/",
+                            f"def {sym.local_name} ({ba} : {eq_type_sym.local_name}) ({bb} : {eq_type_sym.local_name}) : Bool :=",
+                            f"  {cond_e}",
+                        ]
+                    )
+                self._emit_block(
+                    [
+                        f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
+                        f"instance : BEq {eq_type_sym.local_name} where",
+                        f"  beq := {sym.local_name}",
+                    ]
+                )
                 return
             if ols:
                 self._emit_imperative_fn(header_ps[0] if header_ps else div, div, ols[0], sym, unit, container_el=div)
@@ -2940,6 +3254,12 @@ class SpecCompiler:
         def emit_one(fn_name: str, fn_params: list[ParamSpec], overrides: dict[str, str]) -> list[str]:
             ec = ExprCompiler(self.reg, self.source_name, inject_overrides=overrides)
             proof_ps = [p for p in fn_params if is_proof_param(p)]
+            lead_id_checks: list[str] = []
+            for ainfo in lead_assert_infos:
+                for id_e in collect_assert_identity_exprs(ainfo):
+                    if id_e not in lead_id_checks:
+                        lead_id_checks.append(id_e)
+            lead_id_lines = [f"let _ := Bikeshed2Lean.isIdentical ({e}) ({e})" for e in lead_id_checks]
             ic = ImperativeCompiler(
                 self.reg,
                 ec,
@@ -2994,7 +3314,7 @@ class SpecCompiler:
                     ),
                     "input",
                 )
-                body_lines = ic.compile_body(stmts, init_env, init_types)
+                body_lines = lead_id_lines + ic.compile_body(stmts, init_env, init_types)
                 body_joined = "\n".join(body_lines)
                 eff_parse_binders = self._format_effective_binders(fn_params, body_joined, extra_used={input_p})
                 out = [
@@ -3023,7 +3343,7 @@ class SpecCompiler:
             full_ret = ic._full_ret_type()
             if fn_name in (sym.local_name, f"{sym.local_name}With") and full_ret:
                 sym.type = format_fn_type(fn_params, full_ret)
-            body_lines = ic.compile_body(stmts, init_env, init_types)
+            body_lines = lead_id_lines + ic.compile_body(stmts, init_env, init_types)
             body_joined = "\n".join(body_lines)
             eff_binders = self._format_effective_binders(fn_params, body_joined)
             out = [

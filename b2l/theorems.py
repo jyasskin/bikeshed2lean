@@ -28,6 +28,7 @@ from .symbols import (
     explicit_params,
     extract_text_typeclasses,
     is_proof_param,
+    seq_like_elem_type,
 )
 
 DEFAULT_PERMITTED_AXIOMS: tuple[str, ...] = ("propext", "Quot.sound", "Classical.choice")
@@ -563,7 +564,7 @@ def _compile_prose_sentence(
             _require_predicate(elem_pred, source_name=source_name, line=line)
             elem_pred_ref = reg.ref_for_lean(elem_pred)
             for fn_sym in fn_syms:
-                spec_ps, _ = _specialize_text_params(fn_sym)
+                spec_ps, ret_ty = _specialize_text_params(fn_sym)
                 data_ps = [p for p in spec_ps if not is_proof_param(p)]
                 if not data_ps:
                     raise CompileError(
@@ -574,14 +575,20 @@ def _compile_prose_sentence(
                 p0_ty = data_ps[0].type or in_carrier
                 v = _var_for_type(p0_ty) if not _is_refined_type_of(p0_ty, in_sym, reg) else _var_for_type(in_carrier)
                 fn_ref = reg.ref_for_lean(fn_sym)
+                call_expr = f"{fn_ref} {v}"
+                seq_call = (
+                    f"(Bikeshed2Lean.SeqLike.toList ({call_expr}))"
+                    if seq_like_elem_type(ret_ty, reg) is not None
+                    else f"({call_expr})"
+                )
                 name = explicit_name or f"{fn_sym.local_name}_all_{elem_pred.local_name}"
                 if _is_refined_type_of(p0_ty, in_sym, reg):
-                    prop = f"({fn_ref} {v}).all {elem_pred_ref} = true"
+                    prop = f"{seq_call}.all {elem_pred_ref} = true"
                     sig = f"({v} : {p0_ty}) : {prop}"
                     wit = _WitnessRecord(name, p0_ty, _normalize_prop_template(prop, v))
                     out_thms.append(make_thm(name, sig, witness=wit))
                 else:
-                    prop = f"({fn_ref} {v}).all {elem_pred_ref} = true"
+                    prop = f"{seq_call}.all {elem_pred_ref} = true"
                     sig = f"({v} : {p0_ty}) (h : {in_pred_ref} {v} = true) : {prop}"
                     out_thms.append(make_thm(name, sig))
             return out_thms

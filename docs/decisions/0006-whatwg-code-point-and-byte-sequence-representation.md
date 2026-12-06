@@ -1,7 +1,7 @@
 # 6. Lean representations of WHATWG code points, strings, and byte sequences
 
 Date: 2026-12-03
-Updated: 2026-12-05
+Updated: 2026-12-06
 
 ## Context
 
@@ -32,11 +32,13 @@ Downstream specifications such as WHATWG URL operate primarily on scalar values 
 
 We adopt the distinct nominal representation with polymorphic text typeclasses:
 
-1. `Infra.CodeUnit := UInt16` (`#code-unit`) and `Infra.ByteSequence := List UInt8` (`#byte-sequence`, with `ByteArray` interop helpers in `Infra/Prelude.lean`).
-2. `structure Infra.CodePoint where val : Fin 0x110000` (`#code-point`) with `toNat`, `ofNat?`, clamped/defaulted `ofNat` (no modular wrap-around), `ofChar`, `toChar?`, `toChar`, `Coe Char CodePoint`, `DecidableEq`, `Ord`, `LT`/`LE`, `Inhabited`, `U+XXXX` `Repr`, and `CharLike CodePoint`.
-3. `abbrev Infra.JSString := List CodeUnit` (`#string` / `#javascript-string`) with `toCodePoints`, `ofCodePoints`, `ofString`, `Coe String JSString`, and `StringLike JSString CodePoint`.
+1. `Infra.CodeUnit := UInt16` (`#code-unit`) and nominal `structure Infra.ByteSequence where data : List UInt8` (`#byte-sequence`, implementing `ValueIdentity` and `SeqLike`, plus `ByteArray` interop helpers in `Infra/Prelude.lean`).
+2. `structure Infra.CodePoint where val : Fin 0x110000` (`#code-point`) with `toNat`, `ofNat?`, clamped/defaulted `ofNat` (no modular wrap-around), `ofChar`, `toChar?`, `toChar`, `Coe Char CodePoint`, `DecidableEq`, `Ord`, `LT`/`LE`, `Inhabited`, `U+XXXX` `Repr`, `ValueIdentity`, and `CharLike CodePoint`.
+3. Nominal `structure Infra.JSString where units : List CodeUnit` (`#string` / `#javascript-string`, never shadowing `_root_.String`) with `toCodePoints`, `ofCodePoints`, `ofString`, `Coe String JSString`, `ValueIdentity`, `SeqLike JSString CodeUnit`, and `StringLike JSString CodePoint`.
 4. `#scalar-value` binds `lean-value-type="Char"` (while compiling polymorphic `Infra.isScalarValue`) and `#scalar-value-string` binds `lean-value-type="String"` (while compiling concrete `Infra.isScalarValueString : JSString → Bool`); `#javascript-string-convert` compiles `Infra.convertToScalarValueString : JSString → String`.
 5. Code-unit operations (`stringLength`, `stringCodeUnitAt`, `stringIs`, `isCodeUnitPrefix`, `stringStartsWith`, `isCodeUnitSuffix`, `stringEndsWith`, `isCodeUnitLessThan`, `codeUnitSubstring{,ByPositions,ToEnd}`, `isScalarValueString`, `convertToScalarValueString`) remain concrete on `Infra.JSString`; code-point predicates and code-point-preserving string operations are polymorphic over `Bikeshed2Lean.CharLike` / `Bikeshed2Lean.StringLike`; `Infra.ASCIIString` and `Infra.IsomorphicString` are generated as proof-carrying refinement structures over `String` (see [ADR 0008](0008-proof-carrying-refinement-types.md) for the refinement codecs `isomorphicDecode`, `isomorphicEncode`, `asciiEncode`, and proof-carrying `asciiDecode`).
+
+Neither `Infra.ByteSequence` nor `Infra.JSString` provides a `Coe` from `List`, so `List` values cannot coerce silently into a `ValueIdentity` wrapper (see [ADR 0012](0012-value-identity-equality-and-future-store-monad.md)).
 
 ## Consequences
 

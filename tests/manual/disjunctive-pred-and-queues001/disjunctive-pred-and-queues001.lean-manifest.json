@@ -44,6 +44,73 @@
         "data-lean-type": "List"
       }
     },
+    "byte-type": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "byte-type",
+      "old_ids": [],
+      "link_texts": [
+        "byte"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "UInt8",
+      "local_name": "UInt8",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "UInt8",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "UInt8"
+      }
+    },
+    "byte-seq-type": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "byte-seq-type",
+      "old_ids": [],
+      "link_texts": [
+        "byte sequence"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.OctetSeq",
+      "local_name": "OctetSeq",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.OctetSeq",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "SynthQueue.OctetSeq"
+      },
+      "unit_meta": {
+        "seq_elem_type": "UInt8"
+      }
+    },
     "code-point-type": {
       "spec": "disjunctive-pred-and-queues001",
       "id": "code-point-type",

@@ -775,7 +775,7 @@ Compiles a specification record into a Lean `structure` with typed fields, infer
 structure Gadget where
   tag : String := ""
   payload : Payload := .list []
-  deriving DecidableEq, Repr, Inhabited
+  deriving Repr, Inhabited
 ```
 
 **Example `.bs` (`<dl>` style):**
@@ -793,7 +793,7 @@ structure Gadget where
 /-- Compiled from `widget.bs`. -/
 structure CounterState where
   total : Nat := 0
-  deriving DecidableEq, Repr, Inhabited
+  deriving Repr, Inhabited
 ```
 
 **Relevant attributes:**
@@ -801,7 +801,7 @@ structure CounterState where
 | Attribute | Effect on `struct` | Explicit vs. inferred |
 | --- | --- | --- |
 | `lean-name` | Names the `structure` (defaults to `PascalCase` on `<dfn>`; **explicit** on `<dl>`). | Optional on `<dfn>`; **explicit** on `<dl>`. |
-| `lean-deriving` *(Proof engineer)* | Overrides `deriving` clauses (default `DecidableEq, Repr`, plus `Inhabited` when all fields have defaults). | Optional override. |
+| `lean-deriving` *(Proof engineer)* | Overrides `deriving` clauses (default `Repr`, plus `Inhabited` when all fields have defaults; `DecidableEq` is omitted by default—see [Section 3.5](#35-identity-is-equality-equals-and-type-equality)). | Optional override. |
 | `lean-type` *(on field `<dfn>`)* | Overrides the inferred Lean type of a specific field. | Optional override. |
 | `lean-ignore` *(on field `<dfn>`)* | Omits a prose-only field from the generated `structure`. | Optional opt-out. |
 
@@ -1510,6 +1510,28 @@ end
 
 ---
 
+### 3.5 Identity (`is`), Equality (`equals`), and Type `equality`
+
+`bikeshed2lean` separates value identity from structural equality (see [ADR 0012](decisions/0012-value-identity-equality-and-future-store-monad.md)):
+
+- **Identity (`is` / `identical to`):**
+  compiles to `Bikeshed2Lean.isIdentical`, guarded by `Bikeshed2Lean.ValueIdentity`.
+  Instances exist for value types (primitives, `Option` of value types, `CharLike` / `StringLike`, generated enums/state enums, and refinement structs over value types; see ADR 0012),
+  and are intentionally omitted for `List`, `Prod`, plain structs, and sum types so accidental reference-identity checks fail Lean typechecking.
+  *(Proof engineer)* Manual nominal sequence types (`A <dfn lean-kind="type" lean-manual="Ns.OctetSeq">octet sequence</dfn> is a sequence of [=octets=].`) should be wrapper `structure`s implementing `ValueIdentity` and `Bikeshed2Lean.SeqLike` (without `Coe` from `List`).
+- **Equality (`equals` / `is equal to` / `<A> and <B> are equal`):**
+  compiles to Lean `==` / `!=` (`BEq`).
+- **Type `equality` definitions (`instance : BEq <Type>`):**
+  Because structs omit `DecidableEq` by default, `equals` on a struct requires an opted-in `equality` definition in one of three forms (inside an opted-in section or marked `<p lean>` / `<div algorithm lean>`):
+  1. **Itemwise:** `<p lean>A [=gadget=]'s [=equality=] is <a for=struct>itemwise equality</a>.</p>`
+  2. **Declarative:** `<p lean>A [=gadget=]'s [=equality=], given [=gadgets=] <var>A</var> and <var>B</var>, returns true if <var>A</var>'s [=gadget/tag=] is <var>B</var>'s [=gadget/tag=]; otherwise false.</p>`
+  3. **Imperative:** `<div algorithm="gadget equality" lean>` with header `A [=gadget=]'s [=equality=], given ...` and `<ol>` steps.
+
+  Emitted `instance : BEq <Type>` blocks are ordered topologically after referenced helpers and before callers,
+  and override `DecidableEq` when a struct explicitly sets `lean-deriving="DecidableEq, ..."`.
+
+---
+
 ## 4. Attribute and Metadata Reference Summary
 
 Bikeshed accepts the author input attributes below (some reflected into published HTML as `data-lean-*` and others internal-only),
@@ -1541,7 +1563,7 @@ and computes three derived-only public HTML attributes automatically on opted-in
 | `lean` | `<section>`, `<h2>`–`<h6>`, `<div>`, `<p>`, `<dfn>`, `<ol>`, `<ul>`, `<dl>`, `<table>`, and `<li>`/`<span>` inside `.theorem` | Optional whenever any other non-ignore `lean-*` attribute is present | Boolean opt-in marker. |
 | `lean-ignore` | Any element | No (explicit opt-out) | Excludes a heading subsection, container, paragraph, `<li>` step, `<dfn>`, `.invariant`, or `.theorem`. |
 | `lean-manual` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | No (explicit manual binding) | Binds verbatim to a hand-written Lean declaration without namespace prefix (reflected via `data-lean-name`). |
-| `lean-deriving` | `<dfn>`, `<table>`, `<dl>` | Defaults to `DecidableEq, Repr` (+ `Inhabited` on defaulted structs) | Comma-separated Lean [`deriving`](https://lean-lang.org/doc/reference/latest/Type-Classes/Deriving-Instances/#deriving-instances) clause list. |
+| `lean-deriving` | `<dfn>`, `<table>`, `<dl>` | Defaults to `Repr` (+ `Inhabited` on defaulted structs) on `struct`, and `DecidableEq, Repr` on `enum` / `sum` / `set-family` | Comma-separated Lean [`deriving`](https://lean-lang.org/doc/reference/latest/Type-Classes/Deriving-Instances/#deriving-instances) clause list. |
 | `lean-spec-name-fn` | `<table>`, `<dl>`, `<ul>` | No (opt-in feature) | Emits `<Enum>.<fn> : <Enum> → String` returning original `<dfn>` strings. |
 | `lean-state-type` | `<div algorithm>`, `<hN dfn algorithm>`, `<dl>`, `<ol>`, `<li>`, `<h2>`–`<h6>` | Yes for sibling `<dl>` / bare-field structs; defaults from algorithm name on state machines | Names a state machine's state enum (and derives its env struct, e.g., `WidgetState` → `WidgetEnv`) or an algorithm's local state struct. |
 | `lean-injectable` | `<div algorithm>`, `<dfn>` | No (opt-in feature) | Dependency-injection wrapper `#id:param:Type[:wrapperName]`. |

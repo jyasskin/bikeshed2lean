@@ -23,27 +23,25 @@ from .symbols import (
     explicit_params,
     extract_text_typeclasses,
     instantiate_sym_return_type,
+    is_bare_type_ctor,
     is_char_like_type,
     is_proof_param,
     is_string_like_type,
     list_elem_type,
+    seq_like_elem_type,
     to_chars_expr,
+    uint_bound,
+    uint_of_nat,
 )
 
 _ORDINAL_IDX: dict[str, int] = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4}
 _WORD_NUMS: dict[str, int] = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
-_UINT_BOUNDS: dict[str, int] = {
-    "UInt8": 256,
-    "UInt16": 65536,
-    "UInt32": 4294967296,
-    "UInt64": 18446744073709551616,
-}
-_UINT_OF_NAT: dict[str, str] = {
-    "UInt8": "UInt8.ofNat",
-    "UInt16": "UInt16.ofNat",
-    "UInt32": "UInt32.ofNat",
-    "UInt64": "UInt64.ofNat",
-}
+_GENERIC_CMP_RE = re.compile(
+    r"^(?:is(?:\s+not)?(?:\s+(?:identical|equal)\s+to)?|"
+    r"are(?:\s+not)?(?:\s+(?:identical|equal)(?:\s+to)?)?|"
+    r"identical(?:\s+to)?|equal(?:\s+to)?|equals|does\s+not\s+equal|do\s+not\s+equal)$",
+    re.I,
+)
 
 
 class ExprCompiler:
@@ -185,6 +183,43 @@ class ExprCompiler:
 
         if full_txt in ("empty string", "the empty string"):
             return "String"
+        # `... converted to a[n] <type>`
+        if "converted to" in full_txt:
+            after_conv = self._toks_after_re(clean, r"\bconverted\s+to\b")
+            conv_ty = self._resolve_converted_target_type(after_conv, line)
+            if conv_ty and not is_bare_type_ctor(conv_ty, self.reg):
+                return conv_ty
+        # `an empty <type-ref>` (e.g. nominal `SeqLike` accumulator; ignore element ref after `of` in `a list of <T>s, initially empty`)
+        if ("empty" in txt or "initially empty" in txt) and not any(t.kind in ("var", "code", "cp", "byte") for t in clean):
+            head_toks = self._toks_before_re(clean, r"\bof\b") if re.search(r"\bof\b", txt) else clean
+            head_txt = " ".join(t.val.lower() for t in head_toks if t.kind == "text")
+            if not re.search(r"\b(?:list|set|map|stack|queue)\b", head_txt):
+                for t in head_toks:
+                    if t.kind == "ref":
+                        rsym = self.reg.resolve_tok(t, line, required=False)
+                        if rsym is not None and rsym.kind == "type":
+                            if rsym.lean_name in ("List", "Array", "ByteArray") or rsym.lean_name.startswith("List ") or rsym.type.startswith("List "):
+                                break
+                            rty = self.reg.ref_for_lean(rsym)
+                            if seq_like_elem_type(rty, self.reg) is not None:
+                                return rty
+                            if rsym.lean_name == "String":
+                                return "String"
+        # Indexed access: `the <var>i</var>th <elem> of <var>seq</var>`
+        if any(t.kind == "text" and t.val.lower().startswith("th") for t in clean) and "of" in txt:
+            vs_idx = [t.val for t in clean if t.kind == "var"]
+            if len(vs_idx) >= 2:
+                seq_ty_i = self._var_type(vs_idx[1], env)
+                if seq_ty_i == "String" and "code unit" in full_txt:
+                    return "UInt16"
+                if seq_ty_i == "String":
+                    return "Char"
+                sl_elem_i = seq_like_elem_type(seq_ty_i, self.reg)
+                if sl_elem_i is not None:
+                    return sl_elem_i
+                lst_elem_i = list_elem_type(seq_ty_i, self.reg)
+                if lst_elem_i is not None:
+                    return lst_elem_i
         # Explicit sum constructor: `an <variant-ref> containing <expr>`
         if len(clean) >= 2 and clean[0].kind == "ref" and clean[1].kind == "text" and re.match(r"^containing\b", clean[1].val, flags=re.I):
             vsym = self.reg.resolve_tok(clean[0], line, required=False)
@@ -508,7 +543,7 @@ class ExprCompiler:
         head_txt = part[0].val.strip().lower() if part[0].kind in ("text", "ref") else ""
         return bool(
             re.match(
-                r"^(?:contains?|does\s+not\s+contain|do\s+not\s+contain|starts?\s+with|does\s+not\s+start|ends?\s+with|does\s+not\s+end|has\b|have\b|does\s+not\s+have|includes?\b|is\b|are\b)",
+                r"^(?:contains?|does\s+not\s+contain|do\s+not\s+contain|starts?\s+with|does\s+not\s+start|ends?\s+with|does\s+not\s+end|has\b|have\b|does\s+not\s+have|includes?\b|equals?\b|does\s+not\s+equal|do\s+not\s+equal|is\b|are\b)",
                 head_txt,
                 flags=re.I,
             )
@@ -641,6 +676,12 @@ class ExprCompiler:
                         should_split = False
                     elif not self._has_clause_verb(rem_toks, self.reg):
                         should_split = False
+                    elif re.search(
+                        r"\bare\s+(?:not\s+)?(?:equal|identical)(?:\s+to\s+each\s+other)?\s*\.?$",
+                        re.split(r"\b(?:and|or)\b", rem_txt, maxsplit=1)[0].strip(),
+                    ) and not self._has_clause_verb(cur + ([Tok("text", before)] if before else []), self.reg):
+                        # Protect plural subjects such as `<A> and <B> are equal` / `<A> and <B> are identical`
+                        should_split = False
                 if should_split:
                     if before:
                         cur.append(Tok("text", before))
@@ -748,11 +789,12 @@ class ExprCompiler:
             pos_e = self._var_expr(vs[0], env)
             seq_e = self._var_expr(vs[1], env) if len(vs) > 1 else self._cs(env)
             seq_ty = self._var_type(vs[1], env) if len(vs) > 1 else ""
-            len_e = (
-                f"{to_chars_expr(seq_e, seq_ty, env)}.length"
-                if (seq_ty == "String" or is_string_like_type(seq_ty, env))
-                else f"{seq_e}.length"
-            )
+            if seq_ty == "String" or is_string_like_type(seq_ty, env):
+                len_e = f"{to_chars_expr(seq_e, seq_ty, env)}.length"
+            elif seq_like_elem_type(seq_ty, self.reg) is not None:
+                len_e = f"(Bikeshed2Lean.SeqLike.toList {seq_e}).length"
+            else:
+                len_e = f"{seq_e}.length"
             neg = "not" in txt or "doesn't" in txt or "does not" in txt
             return f"({pos_e} < {len_e})" if neg else f"({pos_e} ≥ {len_e})"
 
@@ -883,7 +925,8 @@ class ExprCompiler:
                             tail_p = (" " + " ".join(proof_args)) if proof_args else ""
                             call = f"{self._fn_name_for(rsym)} {ctx_prefix}{lhs}{tail_p}"
                             return f"!({call})" if neg else call
-                    if len(exp_ps) == 2 and 0 < idx < len(toks) - 1:
+                    req_exp_ps = [p for p in exp_ps if p.default is None and not p.optional]
+                    if len(req_exp_ps) <= 2 <= len(exp_ps) and 0 < idx < len(toks) - 1:
                         lhs_toks = list(toks[:idx])
                         rhs_toks = list(toks[idx + 1 :])
                         # Defer `is ... <pred> [match] for ...` to `_compile_is_comparison` (handles `or`-lists and multiple targets)
@@ -912,6 +955,8 @@ class ExprCompiler:
                             rhs_ty_2 = self._infer_toks_type(rhs_toks, env, line)
                             lhs, lhs_ty_2 = self._coerce_narrowed_string_like(lhs, lhs_ty_2, exp_ps[0].type, env)
                             rhs, rhs_ty_2 = self._coerce_narrowed_string_like(rhs, rhs_ty_2, exp_ps[1].type, env)
+                            lhs, lhs_ty_2 = self._coerce_seq_like(lhs, lhs_ty_2, exp_ps[0].type)
+                            rhs, rhs_ty_2 = self._coerce_seq_like(rhs, rhs_ty_2, exp_ps[1].type)
                             proof_args = [
                                 self.synthesize_call_proof_arg(
                                     pp.type,
@@ -921,12 +966,17 @@ class ExprCompiler:
                                 )
                                 for pp in proof_ps
                             ]
-                            tail_p = (" " + " ".join(proof_args)) if proof_args else ""
+                            extra_defs = self._trailing_local_default_args(rsym, 2)
+                            tail_parts = extra_defs + proof_args
+                            tail_p = (" " + " ".join(tail_parts)) if tail_parts else ""
                             call = f"{self._fn_name_for(rsym)} {ctx_prefix}{lhs} {rhs}{tail_p}"
                             return f"!({call})" if neg else call
 
-        # 10. General `is` / `is not` / `are` comparisons
-        if re.search(r"\b(?:is|are)\b", text_only):
+        # 10. General `is` / `identical to` / `equals` / `is equal to` / `are` comparisons
+        cmp_scan_txt = " ".join(
+            t.val.lower() for t in toks if t.kind == "text" or self._is_generic_cmp_ref(t, line)
+        )
+        if re.search(r"\b(?:is|are|equals|does\s+not\s+equal|do\s+not\s+equal)\b", cmp_scan_txt):
             return self._compile_is_comparison(toks, env, line)
 
         # 11. Bare boolean expression (e.g. `<var>flag</var>`)
@@ -934,6 +984,63 @@ class ExprCompiler:
             return self._var_expr(toks[0].val, env)
 
         raise CompileError(f"Unrecognized boolean condition: {tok_str(toks)}", source=self.source, line=line)
+
+    def _is_generic_cmp_ref(self, tok: Tok, line: int) -> bool:
+        """Return True if `tok` is a `<ref>` for a generic prose comparison verb (`is`, `identical to`, `equal`, `equals`)."""
+        if tok.kind != "ref":
+            return False
+        if not _GENERIC_CMP_RE.match(tok.val.strip()):
+            return False
+        rsym = self.reg.resolve_tok(tok, line, required=False)
+        if rsym is None:
+            return True
+        if rsym.kind in ("predicate", "alias", "algorithm") and rsym.return_type == "Bool":
+            ctx_names = {cp.name for cp in rsym.context_params}
+            exp_ps = [
+                p
+                for p in rsym.params
+                if not p.implicit and not p.instance and not is_proof_param(p) and p.name not in ctx_names
+            ]
+            if exp_ps:
+                return False
+        return rsym.manual is not None or not rsym.params
+
+    def _atom_arg(self, expr: str) -> str:
+        s = expr.strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.']*|(?:0x[0-9a-fA-F]+|\d+)", s):
+            return s
+        return self._paren(s)
+
+    def _coerce_seq_like(self, expr: str, src_ty: str, dst_ty: str) -> tuple[str, str]:
+        """Coerce between a `List`-backed expression and a nominal `SeqLike` type at explicit call boundaries."""
+        if not src_ty or not dst_ty or src_ty == dst_ty:
+            return expr, src_ty
+        if seq_like_elem_type(dst_ty, self.reg) is not None and list_elem_type(src_ty, self.reg) is not None:
+            return f"(Bikeshed2Lean.SeqLike.ofList {self._atom_arg(expr)})", dst_ty
+        if list_elem_type(dst_ty, self.reg) is not None and seq_like_elem_type(src_ty, self.reg) is not None:
+            return f"(Bikeshed2Lean.SeqLike.toList {self._atom_arg(expr)})", dst_ty
+        return expr, src_ty
+
+    def _resolve_converted_target_type(self, after_toks: list[Tok], line: int) -> str | None:
+        """Resolve the target Lean type in `<expr>, converted to a[n] <type-ref-or-phrase>`."""
+        for t in after_toks:
+            if t.kind == "ref":
+                rsym = self.reg.resolve_tok(t, line, required=False)
+                if rsym is not None and rsym.kind in ("type", "struct", "enum", "sum"):
+                    return self.reg.ref_for_lean(rsym)
+        phrase = " ".join(t.val.lower() for t in after_toks if t.kind in ("text", "ref")).strip(" .,;")
+        phrase = re.sub(r"^(?:a|an|the)\s+", "", phrase).strip()
+        if not phrase:
+            return None
+        # Look up matching registered `kind == "type"` symbol by link text (local spec first, then imported specs).
+        for spec_key in (self.reg.current_spec, *(sp for sp, lt in self.reg.by_text if lt == phrase and sp != self.reg.current_spec)):
+            cands = self.reg.by_text.get((spec_key, phrase))
+            if not cands:
+                continue
+            for sym in cands:
+                if sym.kind == "type":
+                    return self.reg.ref_for_lean(sym)
+        return None
 
     def _is_unary_pred_ref_matching(self, toks: list[Tok], pat: str, line: int) -> bool:
         for idx, t in enumerate(toks):
@@ -983,7 +1090,8 @@ class ExprCompiler:
         got_ref = self.reg.find_refined_type(got)
         if got_ref is not None and (got_ref.refined_base or "String") == "String" and want == "String":
             return f"({expr}).val"
-        coerced, _ = self._coerce_narrowed_string_like(expr, got, want, env)
+        coerced, got = self._coerce_narrowed_string_like(expr, got, want, env)
+        coerced, _ = self._coerce_seq_like(coerced, got, want)
         return coerced
 
     def _emit_is_empty(self, expr: str, lhs_toks: list[Tok], env: dict[str, str], *, negate: bool) -> str:
@@ -1003,6 +1111,9 @@ class ExprCompiler:
         if sum_sym is not None:
             proj = self.project_sum_list(sum_sym, expr, env)
             return f"(!({proj}.isEmpty))" if negate else f"({proj}.isEmpty)"
+        if seq_like_elem_type(ty, self.reg) is not None:
+            lst = f"(Bikeshed2Lean.SeqLike.toList {self._atom_arg(expr)})"
+            return f"(!({lst}.isEmpty))" if negate else f"({lst}.isEmpty)"
         return f"(!({expr}.isEmpty))" if negate else f"({expr}.isEmpty)"
 
     def impossible_sum_branch_proof(self, sum_sym: Symbol, expr: str, env: dict[str, str]) -> str:
@@ -1270,14 +1381,60 @@ class ExprCompiler:
             return " && ".join(f"!{p}" for p in parts)
         return " || ".join(parts)
 
+    def _coalesce_cmp_toks(self, toks: list[Tok], line: int) -> list[Tok]:
+        """Turn generic comparison `<ref>` tokens into text and merge adjacent text tokens for verb matching."""
+        out: list[Tok] = []
+        for t in toks:
+            nt = Tok("text", t.val) if self._is_generic_cmp_ref(t, line) else t
+            if nt.kind == "text" and out and out[-1].kind == "text":
+                sep = " " if (out[-1].val and nt.val and not out[-1].val[-1].isspace() and not nt.val[0].isspace()) else ""
+                out[-1] = Tok("text", out[-1].val + sep + nt.val)
+            else:
+                out.append(nt)
+        return out
+
+    @staticmethod
+    def _emit_cmp(lhs_cmp: str, rhs_cmp: str, *, neg: bool, is_equality: bool) -> str:
+        if is_equality:
+            op = "!=" if neg else "=="
+            return f"({lhs_cmp} {op} {rhs_cmp})"
+        ident_e = f"(Bikeshed2Lean.isIdentical ({lhs_cmp}) ({rhs_cmp}))"
+        return f"!{ident_e}" if neg else ident_e
+
     def _compile_is_comparison(self, toks: list[Tok], env: dict[str, str], line: int) -> str:
-        # Find the first top-level `is` / `are` verb
+        toks = self._coalesce_cmp_toks(toks, line)
+
+        # Symmetric plural form: `<A> and <B> are [not] (equal|identical) [to each other]`
+        if toks and toks[-1].kind == "text":
+            m_sym = re.search(
+                r"\bare\s+(not\s+)?(equal|identical)(?:\s+to\s+each\s+other)?\s*\.?$",
+                toks[-1].val,
+                flags=re.I,
+            )
+            if m_sym:
+                pre_tail = toks[-1].val[: m_sym.start()].strip()
+                subj_toks = toks[:-1] + ([Tok("text", pre_tail)] if pre_tail else [])
+                a_toks = self._toks_before_re(subj_toks, r"\band\b")
+                b_toks = self._toks_after_re(subj_toks, r"\band\b")
+                if a_toks and b_toks:
+                    sym_neg = bool(m_sym.group(1))
+                    sym_kind = m_sym.group(2).lower()
+                    if sym_kind == "equal":
+                        sym_verb = "is not equal to" if sym_neg else "is equal to"
+                    else:
+                        sym_verb = "is not identical to" if sym_neg else "is identical to"
+                    a_expr = self.compile_expr(a_toks, env, line)
+                    return self._compile_single_is(a_expr, a_toks, sym_verb, b_toks, env, line)
+
+        # Find the first top-level comparison verb (`is`, `identical to`, `equals`, `is equal to`, `are`, etc.)
         verb_idx: int | None = None
         verb_match: re.Match[str] | None = None
         verb_pat = re.compile(
             r"\b(?:is\s+not\s+greater\s+than\s+or\s+equal\s+to|is\s+greater\s+than\s+or\s+equal\s+to|"
             r"is\s+less\s+than\s+or\s+equal\s+to|is\s+greater\s+than|is\s+less\s+than|"
-            r"is\s+not\s+equal\s+to|is\s+equal\s+to|"
+            r"is\s+not\s+equal\s+to|is\s+equal\s+to|are\s+not\s+equal\s+to|are\s+equal\s+to|"
+            r"does\s+not\s+equal|do\s+not\s+equal|equals|"
+            r"is\s+not\s+identical\s+to|is\s+identical\s+to|are\s+not\s+identical\s+to|are\s+identical\s+to|"
             r"are\s+not\s+in\s+the\s+ranges|are\s+in\s+the\s+ranges|"
             r"is\s+not\s+in\s+the\s+range|is\s+in\s+the\s+range|"
             r"is\s+not|is|are\s+not|are)\b",
@@ -1305,6 +1462,8 @@ class ExprCompiler:
         if "next two bytes after" in lhs_full and "in the ranges" in verb:
             vs = [t.val for t in lhs_toks if t.kind == "var"]
             seq_e = self._var_expr(vs[-1], env) if vs else "input"
+            seq_ty = self._var_type(vs[-1], env) if vs else ""
+            seq_arg = f"(Bikeshed2Lean.SeqLike.toList {self._atom_arg(seq_e)})" if seq_like_elem_type(seq_ty, self.reg) is not None else seq_e
             idx_v = env.get("_idx", "_idx")
             neg = "not" in verb
             lits = [int(t.meta["int"]) for t in rhs_toks if t.kind == "byte"]
@@ -1314,7 +1473,7 @@ class ExprCompiler:
                 range_clauses.append(f"(0x{lo:02X} ≤ _b && _b ≤ 0x{hi:02X})")
             pred_body = " || ".join(range_clauses)
             pred_fn = f"(fun _b => {pred_body})"
-            check = f"(Bikeshed2Lean.hasTwoFollowing {pred_fn} {seq_e} {idx_v})"
+            check = f"(Bikeshed2Lean.hasTwoFollowing {pred_fn} {seq_arg} {idx_v})"
             return f"!{check}" if neg else check
 
         # Special LHS 2: `any [but the last] item in <list> is <ineq/eq> <rhs>`
@@ -1322,12 +1481,17 @@ class ExprCompiler:
             vs = [t.val for t in lhs_toks if t.kind == "var"]
             if vs:
                 seq_e = self._var_expr(vs[-1], env)
+                sty = self._var_type(vs[-1], env)
+                sl_el = seq_like_elem_type(sty, self.reg)
+                if sl_el is not None:
+                    seq_e = f"(Bikeshed2Lean.SeqLike.toList {self._atom_arg(seq_e)})"
                 if "but the last" in lhs_full:
                     seq_e = f"({seq_e}.dropLast)"
                 sub_env = dict(env)
                 sub_env["_item"] = "_item"
-                sty = self._var_type(vs[-1], env)
-                if sty.startswith("List "):
+                if sl_el is not None:
+                    sub_env["_ty__item"] = sl_el
+                elif sty.startswith("List "):
                     sub_env["_ty__item"] = sty[5:].strip()
                 item_cond = self._compile_single_is("_item", [Tok("var", "_item")], verb, rhs_toks, sub_env, line)
                 return f"({seq_e}.any (fun _item => {item_cond}))"
@@ -1365,23 +1529,42 @@ class ExprCompiler:
                 return f"{self._paren(ca)} && {self._paren(cb)}"
 
         # Factored `X is not A and not B`
-        if verb in ("is not", "are not"):
+        if verb in ("is not", "are not", "is not identical to", "are not identical to", "is not equal to", "are not equal to"):
             rhs_txt_only = " ".join(t.val.lower() for t in rhs_toks if t.kind == "text")
             if re.search(r"\band\s+not\b", rhs_txt_only):
                 a_toks = self._toks_before_re(rhs_toks, r"\band\s+not\b")
                 b_toks = self._toks_after_re(rhs_toks, r"\band\s+not\b")
                 if a_toks and b_toks:
-                    ca = self._compile_single_is(lhs_expr, lhs_toks, "is not", a_toks, env, line)
-                    cb = self._compile_single_is(lhs_expr, lhs_toks, "is not", b_toks, env, line)
+                    ca = self._compile_single_is(lhs_expr, lhs_toks, verb, a_toks, env, line)
+                    cb = self._compile_single_is(lhs_expr, lhs_toks, verb, b_toks, env, line)
                     return f"{self._paren(ca)} && {self._paren(cb)}"
 
-        # Multi-value RHS: `X is [either] A, B, or C` / `X is not A or B`
-        if verb in ("is", "is not", "is equal to", "is not equal to", "are", "are not"):
+        # Multi-value RHS: `X is [either] A, B, or C` / `X is not A or B` / `X is equal to A or B`
+        if verb in (
+            "is",
+            "is not",
+            "are",
+            "are not",
+            "is identical to",
+            "is not identical to",
+            "are identical to",
+            "are not identical to",
+            "is equal to",
+            "is not equal to",
+            "are equal to",
+            "are not equal to",
+            "equals",
+            "does not equal",
+            "do not equal",
+        ):
             alts = self._split_value_or_list(rhs_toks)
             if len(alts) > 1:
+                is_eq_v = "equal" in verb
+                neg_v = "is not equal to" if is_eq_v else "is not"
+                pos_v = "is equal to" if is_eq_v else "is"
                 if "not" in verb:
-                    return " && ".join(self._paren(self._compile_single_is(lhs_expr, lhs_toks, "is not", a, env, line)) for a in alts)
-                return " || ".join(self._paren(self._compile_single_is(lhs_expr, lhs_toks, "is", a, env, line)) for a in alts)
+                    return " && ".join(self._paren(self._compile_single_is(lhs_expr, lhs_toks, neg_v, a, env, line)) for a in alts)
+                return " || ".join(self._paren(self._compile_single_is(lhs_expr, lhs_toks, pos_v, a, env, line)) for a in alts)
 
         return self._compile_single_is(lhs_expr, lhs_toks, verb, rhs_toks, env, line)
 
@@ -1444,22 +1627,35 @@ class ExprCompiler:
         line: int,
     ) -> str:
         neg = "not" in verb
+        is_equality = "equal" in verb
         rhs_txt = " ".join(t.val.lower() for t in rhs_toks if t.kind == "text").strip(" .")
         rhs_refs = [t for t in rhs_toks if t.kind == "ref"]
         lhs_ty = self._infer_toks_type(lhs_toks, env, line)
 
-        # Numeric inequalities (auto-unwrap `Option Nat` / convert `UIntN` to `Nat` when comparing against `Nat`)
+        # Numeric inequalities (auto-unwrap `Option Nat` / convert `UIntN` to `Nat` symmetrically)
         if any(k in verb for k in ("greater than", "less than")):
             rhs = self.compile_expr(rhs_toks, env, line)
-            lhs_num = f"({lhs_expr}.getD 0)" if lhs_ty == "Option Nat" else (f"({lhs_expr}.toNat)" if lhs_ty in _UINT_BOUNDS else lhs_expr)
+            rhs_ty = self._infer_toks_type(rhs_toks, env, line)
+            lhs_is_byte_lit = len(lhs_toks) == 1 and lhs_toks[0].kind == "byte"
+            rhs_is_byte_lit = len(rhs_toks) == 1 and rhs_toks[0].kind == "byte"
+            lhs_num = (
+                f"({lhs_expr}.getD 0)"
+                if lhs_ty == "Option Nat"
+                else (f"({lhs_expr}.toNat)" if (uint_bound(lhs_ty) is not None and not lhs_is_byte_lit) else lhs_expr)
+            )
+            rhs_num = (
+                f"({rhs}.getD 0)"
+                if rhs_ty == "Option Nat"
+                else (f"({rhs}.toNat)" if (uint_bound(rhs_ty) is not None and not rhs_is_byte_lit) else rhs)
+            )
             if "greater than or equal to" in verb:
-                return f"(!({lhs_num} ≥ {rhs}))" if neg else f"({lhs_num} ≥ {rhs})"
+                return f"(!({lhs_num} ≥ {rhs_num}))" if neg else f"({lhs_num} ≥ {rhs_num})"
             if "less than or equal to" in verb:
-                return f"({lhs_num} ≤ {rhs})"
+                return f"({lhs_num} ≤ {rhs_num})"
             if "greater than" in verb:
-                return f"({lhs_num} > {rhs})"
+                return f"({lhs_num} > {rhs_num})"
             if "less than" in verb:
-                return f"({lhs_num} < {rhs})"
+                return f"({lhs_num} < {rhs_num})"
 
         # Range test: `is [not] in the range X to Y, inclusive` (static literals OR dynamic expressions)
         if "in the range" in verb:
@@ -1482,7 +1678,7 @@ class ExprCompiler:
                 hi_e = self.compile_expr(hi_toks, env, line)
                 lo_ty = self._infer_toks_type(lo_toks, env, line)
                 hi_ty = self._infer_toks_type(hi_toks, env, line)
-                if lhs_ty and lhs_ty == lo_ty == hi_ty and lhs_ty in ("UInt8", "UInt16", "UInt32", "Char", "Nat", "Int"):
+                if lhs_ty and lhs_ty == lo_ty == hi_ty and (lhs_ty in ("Char", "Nat", "Int") or uint_bound(lhs_ty) is not None):
                     cond = f"({lo_e} ≤ {lhs_expr} && {lhs_expr} ≤ {hi_e})"
                 else:
                     lhs_n = self._coerce_nat_arith_operand(lhs_expr, lhs_toks, env, line)
@@ -1531,8 +1727,22 @@ class ExprCompiler:
             if rsym is not None:
                 if rsym.kind == "sum" and rsym.member_of and rsym.ctor:
                     cap = rsym.ctor[0].upper() + rsym.ctor[1:]
-                    call = f"({rsym.member_of}.is{cap} {lhs_expr})"
+                    if lhs_ty.startswith("Option "):
+                        call = f"(match {lhs_expr} with | some _v => {rsym.member_of}.is{cap} _v | none => false)"
+                    else:
+                        call = f"({rsym.member_of}.is{cap} {lhs_expr})"
                     return f"!{call}" if neg else call
+                # Manual sum-type variant discriminant check (`its host is an <a>empty host</a>` / `is a <a>domain</a>`)
+                manual_var = self.reg.manual_sum_variants.get(rsym.id)
+                lhs_base_ty = lhs_ty[len("Option ") :].strip() if lhs_ty.startswith("Option ") else lhs_ty
+                if manual_var is not None and (
+                    not lhs_base_ty or lhs_base_ty.split(".")[-1] == manual_var[0].local_name.split(".")[-1]
+                ):
+                    _, mcspec = manual_var
+                    pat_ctor = f".{mcspec.ctor} _" if mcspec.payload_type else f".{mcspec.ctor}"
+                    pat = f"some ({pat_ctor})" if (lhs_ty.startswith("Option ") and mcspec.payload_type) else (f"some {pat_ctor}" if lhs_ty.startswith("Option ") else pat_ctor)
+                    yes_b, no_b = ("false", "true") if neg else ("true", "false")
+                    return f"(match {lhs_expr} with | {pat} => {yes_b} | _ => {no_b})"
                 lhs_sum = self.reg.find_sum_type(lhs_ty)
                 if lhs_sum is not None and ((rhs_refs[0].lt or rhs_refs[0].val).lower().strip() == "list" or rsym.lean_name == "List"):
                     list_c = next((c for c in (lhs_sum.ctors or []) if c.is_list), None)
@@ -1540,17 +1750,15 @@ class ExprCompiler:
                         cap = list_c.ctor[0].upper() + list_c.ctor[1:]
                         call = f"({lhs_sum.local_name}.is{cap} {lhs_expr})"
                         return f"!{call}" if neg else call
-                if rsym.kind == "type" and rsym.lean_name in _UINT_BOUNDS:
-                    bound = _UINT_BOUNDS[rsym.lean_name]
-                    return f"({lhs_expr} ≥ {bound})" if neg else f"({lhs_expr} < {bound})"
+                ub = uint_bound(rsym.lean_name) if rsym.kind == "type" else None
+                if ub is not None:
+                    return f"({lhs_expr} ≥ {ub})" if neg else f"({lhs_expr} < {ub})"
                 # If `lhs` has a set-family/enum type matching `rsym.member_of` and `rsym.ctor` is set, compare constructors!
-                lhs_base_ty = lhs_ty[len("Option ") :].strip() if lhs_ty.startswith("Option ") else lhs_ty
                 if rsym.ctor is not None and rsym.member_of and lhs_base_ty.split(".")[-1] == rsym.member_of.split(".")[-1]:
-                    op = "!=" if neg else "=="
                     rhs_ctor = f"{rsym.member_of}.{rsym.ctor}"
                     if lhs_ty.startswith("Option "):
                         rhs_ctor = f"(some {rhs_ctor})"
-                    return f"({lhs_expr} {op} {rhs_ctor})"
+                    return self._emit_cmp(lhs_expr, rhs_ctor, neg=neg, is_equality=is_equality)
                 if rsym.kind in ("set", "predicate", "lookup-table"):
                     fn = self._fn_name_for(rsym)
                     ctx_names = {cp.name for cp in rsym.context_params}
@@ -1575,11 +1783,10 @@ class ExprCompiler:
                         call = f"({fn} {ctx_prefix}{arg_e}{tail_p})"
                     return f"!{call}" if neg else call
                 if rsym.ctor is not None:
-                    op = "!=" if neg else "=="
                     rhs_ctor = f".{rsym.ctor}"
                     if lhs_ty.startswith("Option "):
                         rhs_ctor = f"(some {rhs_ctor})"
-                    return f"({lhs_expr} {op} {rhs_ctor})"
+                    return self._emit_cmp(lhs_expr, rhs_ctor, neg=neg, is_equality=is_equality)
 
         # `<lhs> is [not] in <set-var>`
         if rhs_txt.startswith("in") and len([t for t in rhs_toks if t.kind == "var"]) == 1:
@@ -1588,11 +1795,10 @@ class ExprCompiler:
             call = f"({sv_expr}.contains {lhs_expr})"
             return f"!{call}" if neg else call
 
-        # Equality `==` / `!=` with CharLike / Refinement / Option / UIntN auto-coercion
+        # Identity (`ValueIdentity`) vs Equality (`BEq`) with CharLike / SeqLike literal / Refinement / Option / UIntN auto-coercion
         if is_char_like_type(lhs_ty, env) and len(rhs_toks) == 1 and rhs_toks[0].kind == "cp":
             cp_v = int(rhs_toks[0].meta["int"])
-            op = "!=" if neg else "=="
-            return f"((CharLike.toNat {lhs_expr}) {op} 0x{cp_v:04X})"
+            return self._emit_cmp(f"CharLike.toNat {lhs_expr}", f"0x{cp_v:04X}", neg=neg, is_equality=is_equality)
         rhs_expr = self.compile_expr(rhs_toks, env, line)
         rhs_ty = self._infer_toks_type(rhs_toks, env, line)
         lhs_cmp = lhs_expr
@@ -1603,11 +1809,16 @@ class ExprCompiler:
             lhs_cmp = f"{lhs_expr}.val"
         elif rhs_ref is not None and (rhs_ref.refined_base or "String") == "String" and lhs_ty == "String":
             rhs_cmp = f"{rhs_expr}.val"
+        elif seq_like_elem_type(lhs_ty, self.reg) is not None and self._is_byte_literal_seq(rhs_toks):
+            rhs_cmp = f"(Bikeshed2Lean.SeqLike.ofList {rhs_expr})"
+        elif seq_like_elem_type(rhs_ty, self.reg) is not None and self._is_byte_literal_seq(lhs_toks):
+            lhs_cmp = f"(Bikeshed2Lean.SeqLike.ofList {lhs_expr})"
         elif lhs_ty.startswith("Option ") and not rhs_ty.startswith("Option ") and rhs_expr != "none":
             inner_ty = lhs_ty[len("Option ") :].strip()
             inner_ref = self.reg.find_refined_type(inner_ty)
-            if inner_ty in _UINT_OF_NAT and rhs_ty in ("Nat", ""):
-                rhs_cmp = f"(some ({_UINT_OF_NAT[inner_ty]} {rhs_expr}))"
+            inner_of_nat = uint_of_nat(inner_ty)
+            if inner_of_nat is not None and rhs_ty in ("Nat", ""):
+                rhs_cmp = f"(some ({inner_of_nat} {self._atom_arg(rhs_expr)}))"
             elif inner_ref is not None and (inner_ref.refined_base or "String") == "String" and rhs_ty == "String":
                 rhs_cmp = f"(some ⟨{rhs_expr}, rfl⟩)"
             else:
@@ -1615,18 +1826,18 @@ class ExprCompiler:
         elif rhs_ty.startswith("Option ") and not lhs_ty.startswith("Option ") and lhs_expr != "none":
             inner_ty = rhs_ty[len("Option ") :].strip()
             inner_ref = self.reg.find_refined_type(inner_ty)
-            if inner_ty in _UINT_OF_NAT and lhs_ty in ("Nat", ""):
-                lhs_cmp = f"(some ({_UINT_OF_NAT[inner_ty]} {lhs_expr}))"
+            inner_of_nat = uint_of_nat(inner_ty)
+            if inner_of_nat is not None and lhs_ty in ("Nat", ""):
+                lhs_cmp = f"(some ({inner_of_nat} {self._atom_arg(lhs_expr)}))"
             elif inner_ref is not None and (inner_ref.refined_base or "String") == "String" and lhs_ty == "String":
                 lhs_cmp = f"(some ⟨{lhs_expr}, rfl⟩)"
             else:
                 lhs_cmp = f"(some ({lhs_expr}))"
-        elif lhs_ty in _UINT_OF_NAT and rhs_ty == "Nat":
-            rhs_cmp = f"({_UINT_OF_NAT[lhs_ty]} {rhs_expr})"
-        elif rhs_ty in _UINT_OF_NAT and lhs_ty == "Nat":
-            lhs_cmp = f"({_UINT_OF_NAT[rhs_ty]} {lhs_expr})"
-        op = "!=" if neg else "=="
-        return f"({lhs_cmp} {op} {rhs_cmp})"
+        elif uint_of_nat(lhs_ty) is not None and rhs_ty == "Nat":
+            rhs_cmp = f"({uint_of_nat(lhs_ty)} {self._atom_arg(rhs_expr)})"
+        elif uint_of_nat(rhs_ty) is not None and lhs_ty == "Nat":
+            lhs_cmp = f"({uint_of_nat(rhs_ty)} {self._atom_arg(lhs_expr)})"
+        return self._emit_cmp(lhs_cmp, rhs_cmp, neg=neg, is_equality=is_equality)
 
     def compile_expr(self, toks: list[Tok], env: dict[str, str], line: int) -> str:
         toks = [Tok(t.kind, t.val, dict(t.meta)) for t in toks]
@@ -1844,13 +2055,21 @@ class ExprCompiler:
         if "two bytes after" in full_txt and "hexadecimal" in full_txt:
             vs = [t.val for t in toks if t.kind == "var"]
             seq_e = self._var_expr(vs[-1], env) if vs else "input"
+            seq_ty = self._var_type(vs[-1], env) if vs else ""
+            seq_lst = f"(Bikeshed2Lean.SeqLike.toList {self._atom_arg(seq_e)})" if seq_like_elem_type(seq_ty, self.reg) is not None else seq_e
             idx_v = env.get("_idx", "_idx")
             dec_ref = next((t for t in toks if t.kind == "ref"), None)
             if dec_ref is not None:
                 dsym = self.reg.resolve_tok(dec_ref, line, required=False)
                 if dsym is not None and dsym.kind == "algorithm":
-                    return f"(Bikeshed2Lean.parseRadixNat 16 ({self._fn_name_for(dsym)} [{seq_e}[{idx_v} + 1]!, {seq_e}[{idx_v} + 2]!]).toList)"
-            return f"(Bikeshed2Lean.hexByteVal ({seq_e}[{idx_v} + 1]!) * 16 + Bikeshed2Lean.hexByteVal ({seq_e}[{idx_v} + 2]!))"
+                    pair_list = f"[{seq_lst}[{idx_v} + 1]!, {seq_lst}[{idx_v} + 2]!]"
+                    d_exps = explicit_params(dsym.params)
+                    if d_exps and seq_like_elem_type(d_exps[0].type, self.reg) is not None:
+                        pair_arg = f"(Bikeshed2Lean.SeqLike.ofList {pair_list})"
+                    else:
+                        pair_arg = pair_list
+                    return f"(Bikeshed2Lean.parseRadixNat 16 ({self._fn_name_for(dsym)} {pair_arg}).toList)"
+            return f"(Bikeshed2Lean.hexByteVal ({seq_lst}[{idx_v} + 1]!) * 16 + Bikeshed2Lean.hexByteVal ({seq_lst}[{idx_v} + 2]!))"
 
         # Radix integer parsing: `mathematical integer value that is represented by <var> in radix-<R/10> ...`
         if "mathematical integer value" in full_txt and "radix-" in full_txt:
@@ -1894,7 +2113,7 @@ class ExprCompiler:
                     num_e = f"({ve}.getD '\\x00').toNat"
                 elif vty == "Char" or is_char_like_type(vty, env):
                     num_e = char_to_nat_expr(ve, vty, env)
-                elif vty in _UINT_BOUNDS:
+                elif uint_bound(vty) is not None:
                     num_e = f"({ve}.toNat)"
                 else:
                     num_e = ve
@@ -1909,6 +2128,8 @@ class ExprCompiler:
                         num_e = f"({ve}.getD '\\x00').toNat"
                     elif vty == "Char" or is_char_like_type(vty, env):
                         num_e = char_to_nat_expr(ve, vty, env)
+                    elif uint_bound(vty) is not None:
+                        num_e = f"({ve}.toNat)"
                     else:
                         num_e = ve
             if num_e is not None:
@@ -1916,7 +2137,7 @@ class ExprCompiler:
                     return f"((Bikeshed2Lean.natToDecList {num_e}).map (fun c => UInt8.ofNat c.toNat))"
                 return f"(String.ofList (Bikeshed2Lean.natToDecList {num_e}))"
 
-        # Queue / byte / string conversions
+        # Queue / nominal SeqLike / string conversions
         if "converted to" in full_txt:
             base_toks = self._toks_before_re(toks, r"\bconverted\s+to\b")
             after_toks = self._toks_after_re(toks, r"\bconverted\s+to\b")
@@ -1924,8 +2145,17 @@ class ExprCompiler:
             if base_toks:
                 base_e = self.compile_expr(base_toks, env, line)
                 base_ty = self._infer_toks_type(base_toks, env, line)
+                dst_conv_ty = self._resolve_converted_target_type(after_toks, line)
+                if dst_conv_ty and seq_like_elem_type(dst_conv_ty, self.reg) is not None:
+                    if base_ty == dst_conv_ty:
+                        return base_e
+                    return f"((Bikeshed2Lean.SeqLike.ofList ({base_e})) : {dst_conv_ty})"
                 if "queue" in after_full or "stream" in after_full:
-                    return f"({base_e}.toList)" if base_ty == "String" else base_e
+                    if base_ty == "String":
+                        return f"({base_e}.toList)"
+                    if seq_like_elem_type(base_ty, self.reg) is not None:
+                        return f"(Bikeshed2Lean.SeqLike.toList {self._atom_arg(base_e)})"
+                    return base_e
                 if "byte sequence" in after_full:
                     return base_e
         if re.search(r"\bas\s+a\s+string\b", full_txt) and not any(t.kind == "ref" and self._is_callable_ref(t, line) for t in toks):
@@ -1995,10 +2225,14 @@ class ExprCompiler:
                             return f"(List.replicate {rsym.fixed_len} ({val_e} : {elem_ty}))"
                         return f"(List.replicate {rsym.fixed_len} {val_e})"
 
-        # `an empty <list/set/map/string/queue-ref>`
+        # `an empty <list/set/map/string/queue/nominal-seq-ref>`
         if ("empty" in txt or "initially empty" in txt) and not any(t.kind in ("var", "code", "cp", "byte") for t in toks):
             ret_is_sl = is_string_like_type(env.get("_ret_ty", ""), env)
-            for t in toks:
+            head_toks = self._toks_before_re(toks, r"\bof\b") if re.search(r"\bof\b", txt) else toks
+            head_txt = " ".join(t.val.lower() for t in head_toks if t.kind == "text")
+            if re.search(r"\b(?:list|set|map|stack|queue)\b", head_txt):
+                return "[]"
+            for t in head_toks:
                 if t.kind != "ref":
                     continue
                 rsym = self.reg.resolve_tok(t, line, required=False)
@@ -2007,6 +2241,9 @@ class ExprCompiler:
                         return "StringLike.empty" if ret_is_sl else '""'
                     if rsym.lean_name in ("List", "Array", "ByteArray") or rsym.lean_name.startswith("List ") or rsym.type.startswith("List "):
                         return "[]"
+                    rty = self.reg.ref_for_lean(rsym)
+                    if seq_like_elem_type(rty, self.reg) is not None:
+                        return f"(Bikeshed2Lean.SeqLike.empty : {rty})"
                 tname = (t.lt or t.val).lower()
                 if tname in ("list", "ordered set", "set", "ordered map", "map", "stack", "queue", "i/o queue", "byte sequence"):
                     return "[]"
@@ -2062,6 +2299,8 @@ class ExprCompiler:
                         return f"(Bikeshed2Lean.firstDiffIndex {a_e}.toList {b_e}.toList)"
                     if is_string_like_type(a_ty, env) and "code unit" not in full_txt:
                         return f"(Bikeshed2Lean.firstDiffIndex (StringLike.toChars {a_e}) (StringLike.toChars {b_e}))"
+                    if seq_like_elem_type(a_ty, self.reg) is not None:
+                        return f"(Bikeshed2Lean.firstDiffIndex (Bikeshed2Lean.SeqLike.toList {self._atom_arg(a_e)}) (Bikeshed2Lean.SeqLike.toList {self._atom_arg(b_e)}))"
                     return f"(Bikeshed2Lean.firstDiffIndex {a_e} {b_e})"
 
         # Single atomic token
@@ -2120,6 +2359,8 @@ class ExprCompiler:
                     return f"({seq_e}.toList[{nat_idx}]!)"
                 if is_string_like_type(seq_ty, env) and "code unit" not in full_txt:
                     return f"((StringLike.toChars {seq_e})[{nat_idx}]!)"
+                if seq_like_elem_type(seq_ty, self.reg) is not None:
+                    return f"((Bikeshed2Lean.SeqLike.toList {self._atom_arg(seq_e)})[{nat_idx}]!)"
                 return f"({seq_e}[{nat_idx}]!)"
 
         # `<seq>[<expr>]` (only when the entire expression is `<var>[...]`, not `<var>[...] × 0x100 + ...`!)
@@ -2140,6 +2381,9 @@ class ExprCompiler:
         if ("last item" in full_txt or "first item" in full_txt) and any(t.kind == "var" for t in toks):
             v = [t.val for t in toks if t.kind == "var"][-1]
             ve = self._var_expr(v, env)
+            vty = self._var_type(v, env)
+            if seq_like_elem_type(vty, self.reg) is not None:
+                ve = f"(Bikeshed2Lean.SeqLike.toList {self._atom_arg(ve)})"
             return f"({ve}.getLast!)" if "last item" in full_txt else f"({ve}.head!)"
 
         # Range expression: `the range [from] <lo> to <hi>, inclusive/exclusive`
@@ -2441,7 +2685,11 @@ class ExprCompiler:
             idx_e = f"({idx_e}.getD 0)"
         elif idx_ty == "Int":
             idx_e = f"({idx_e}.toNat)"
-        return f"({seq_e}.toList[{idx_e}]!)" if seq_ty == "String" else f"({seq_e}[{idx_e}]!)"
+        if seq_ty == "String":
+            return f"({seq_e}.toList[{idx_e}]!)"
+        if seq_like_elem_type(seq_ty, self.reg) is not None:
+            return f"((Bikeshed2Lean.SeqLike.toList {self._atom_arg(seq_e)})[{idx_e}]!)"
+        return f"({seq_e}[{idx_e}]!)"
 
     def _coerce_nat_arith_operand(self, expr: str, toks: list[Tok], env: dict[str, str], line: int) -> str:
         ty = self._infer_toks_type(toks, env, line)
@@ -2453,7 +2701,7 @@ class ExprCompiler:
             return f"(({expr}.getD 0).toNat)"
         if ty == "Char" or is_char_like_type(ty, env):
             return char_to_nat_expr(expr, ty, env)
-        if ty in _UINT_BOUNDS:
+        if uint_bound(ty) is not None:
             if len(toks) == 1 and toks[0].kind == "byte":
                 # Hex numeral like `0x10` in `value × 0x10` or `0x10^(length - 1)` is polymorphic `OfNat`!
                 return f"({expr} : Nat)"
@@ -2657,16 +2905,26 @@ class ExprCompiler:
             eff_sum = self.reg.find_sum_type(eff_ty)
             if eff_sum is not None:
                 return f"({self.project_sum_list(eff_sum, eff_expr, env)}.length)", "Nat"
+            if seq_like_elem_type(eff_ty, self.reg) is not None:
+                return f"((Bikeshed2Lean.SeqLike.toList {self._atom_arg(eff_expr)}).length)", "Nat"
             return f"({eff_expr}.length)", "Nat"
         if prop_txt == "code point length":
             return f"({to_chars_expr(eff_expr, eff_ty, env, force_string_like=(eff_ty != 'String'))}.length)", "Nat"
         if prop_txt == "value":
             return f"({char_to_nat_expr(eff_expr, eff_ty, env)})", "Nat"
         if prop_txt == "indices":
+            if seq_like_elem_type(eff_ty, self.reg) is not None:
+                return f"(List.range (Bikeshed2Lean.SeqLike.toList {self._atom_arg(eff_expr)}).length)", "List Nat"
             return f"(List.range {eff_expr}.length)", "List Nat"
         if prop_txt == "last item":
+            sl_et = seq_like_elem_type(eff_ty, self.reg)
+            if sl_et is not None:
+                return f"((Bikeshed2Lean.SeqLike.toList {self._atom_arg(eff_expr)}).getLast!)", sl_et
             return f"({eff_expr}.getLast!)", (eff_ty[5:].strip() if eff_ty.startswith("List ") else "")
         if prop_txt == "first item":
+            sl_et = seq_like_elem_type(eff_ty, self.reg)
+            if sl_et is not None:
+                return f"((Bikeshed2Lean.SeqLike.toList {self._atom_arg(eff_expr)}).head!)", sl_et
             return f"({eff_expr}.head!)", (eff_ty[5:].strip() if eff_ty.startswith("List ") else "")
         if prop_txt == "first two code points":
             return f"(String.ofList ({eff_expr}.toList.take 2))", "String"
@@ -2792,7 +3050,8 @@ class ExprCompiler:
                     sub_ty = self._infer_toks_type(sub_toks, env, line)
                     if exp_ps:
                         sub_e, sub_ty = _coerce_string_char_list(sub_e, sub_ty, exp_ps[0].type)
-                        sub_e, _ = self._coerce_narrowed_string_like(sub_e, sub_ty, exp_ps[0].type, env)
+                        sub_e, sub_ty = self._coerce_narrowed_string_like(sub_e, sub_ty, exp_ps[0].type, env)
+                        sub_e, _ = self._coerce_seq_like(sub_e, sub_ty, exp_ps[0].type)
                     args.append(sub_e)
                     args.extend(self._trailing_local_default_args(call_sym, 1))
                     return f"({self._fn_name_for(call_sym)} {' '.join(args)})"
@@ -2810,7 +3069,8 @@ class ExprCompiler:
                         if exp_ps[si].type == "Nat" and sty == "Int":
                             se = f"({se}.toNat)"
                         else:
-                            se, _ = self._coerce_narrowed_string_like(se, sty, exp_ps[si].type, env)
+                            se, sty = self._coerce_narrowed_string_like(se, sty, exp_ps[si].type, env)
+                            se, _ = self._coerce_seq_like(se, sty, exp_ps[si].type)
                     args.append(se)
                 args.extend(self._trailing_local_default_args(call_sym, len(segs)))
                 return f"({self._fn_name_for(call_sym)} {' '.join(args)})"
@@ -2835,6 +3095,7 @@ class ExprCompiler:
             owner_e, owner_ty = pre_owner_arg
             if exp_ps:
                 owner_e, owner_ty = self._coerce_narrowed_string_like(owner_e, owner_ty, exp_ps[0].type, env)
+                owner_e, owner_ty = self._coerce_seq_like(owner_e, owner_ty, exp_ps[0].type)
             add_pos_arg(owner_e, owner_ty)
 
         while i < n_args:
@@ -2892,6 +3153,7 @@ class ExprCompiler:
                 aty = self._infer_toks_type(arg_toks[i : i + 3], env, line)
                 if pos_idx < len(exp_ps):
                     ae, aty = self._coerce_narrowed_string_like(ae, aty, exp_ps[pos_idx].type, env)
+                    ae, aty = self._coerce_seq_like(ae, aty, exp_ps[pos_idx].type)
                 add_pos_arg(ae, aty)
                 i += 3
                 continue
@@ -2918,6 +3180,7 @@ class ExprCompiler:
                     else:
                         ae, aty = _coerce_string_char_list(ae, aty, exp_ty)
                         ae, aty = self._coerce_narrowed_string_like(ae, aty, exp_ty, env)
+                        ae, aty = self._coerce_seq_like(ae, aty, exp_ty)
                         w_sym = self.reg.find_wrapper_type(aty)
                         if w_sym is not None and w_sym.refined_base and exp_ty.split(".")[-1] == w_sym.refined_base.split(".")[-1]:
                             ae = f"{ae}.val"
@@ -3243,12 +3506,18 @@ class ExprCompiler:
         m_eq_lhs = re.match(r"^([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*=", first_disj)
         if m_eq_lhs and len(disjs) >= 2:
             lhs_e = m_eq_lhs.group(1)
-            case_close_arms: list[str] = ["(simp_all +zetaDelta; done)"]
+            case_close_arms: list[str] = [
+                "(simp_all +zetaDelta; done)",
+                "(simp_all +zetaDelta [BEq.beq]; done)",
+            ]
+            if simp_defs:
+                defs_s = ", ".join(simp_defs)
+                case_close_arms.append(f"(simp_all +zetaDelta [{defs_s}]; done)")
+                case_close_arms.append(f"(simp_all +zetaDelta [{defs_s}, BEq.beq]; done)")
+            case_close_arms.append("(simp_all +zetaDelta [bne, BEq.beq]; done)")
             if simp_defs:
                 defs_s = ", ".join(simp_defs)
                 case_close_arms.append(f"(simp_all +zetaDelta [{defs_s}, bne, BEq.beq]; done)")
-                case_close_arms.append(f"(simp_all +zetaDelta [{defs_s}]; done)")
-            case_close_arms.append("(simp_all +zetaDelta [bne, BEq.beq]; done)")
             arms.append(
                 f"((cases _hc : {lhs_e}) <;> (try simp_all +zetaDelta) <;> (try split) <;> (first | {' | '.join(case_close_arms)}))"
             )

@@ -38,6 +38,8 @@ instance : DecidableEq SmallStr := fun a b =>
   | isTrue h => isTrue (by cases a; cases b; cases h; rfl)
   | isFalse h => isFalse (fun heq => h (congrArg SmallStr.val heq))
 
+instance : Bikeshed2Lean.ValueIdentity SmallStr where
+
 instance : Repr SmallStr where
   reprPrec s prec := reprPrec s.val prec
 
@@ -85,11 +87,11 @@ def ItemPayload.isList : ItemPayload → Bool
 structure ItemRec where
   tag : String := ""
   payload : ItemPayload := .list []
-  deriving DecidableEq, Repr, Inhabited
+  deriving Repr, Inhabited
 
 /-- Compiled from `assert-and-invariants001.bs`:L34 (`#item-is-tagged`). -/
 def ItemRec.isTagged (x : ItemRec) : Bool :=
-  (x.tag == "list")
+  (Bikeshed2Lean.isIdentical (x.tag) ("list"))
 
 /-- Invariant compiled from `assert-and-invariants001.bs`:L37. -/
 def ItemRec.Invariant (u : ItemRec) : Prop :=

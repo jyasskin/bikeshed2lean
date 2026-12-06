@@ -18,11 +18,13 @@ inductive ScanErr where
   | badChar
   deriving DecidableEq, Repr
 
+instance : Bikeshed2Lean.ValueIdentity ScanErr where
+
 /-- Compiled from `state-machine001.bs`:L19. -/
 structure ScanOut where
   word : String := ""
   count : Nat := 0
-  deriving DecidableEq, Repr, Inhabited
+  deriving Repr, Inhabited
 
 /-- Compiled from `state-machine001.bs`:L23 (`#alpha-cp`). -/
 def isAlphaCp (c : Char) : Bool :=
@@ -34,6 +36,8 @@ inductive ScanState where
   | headAlt
   | tail
   deriving DecidableEq, Repr, Inhabited
+
+instance : Bikeshed2Lean.ValueIdentity ScanState where
 
 def ScanState.rank : ScanState → Nat
   | .head => 2

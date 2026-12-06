@@ -1,5 +1,7 @@
 module
 
+public import Bikeshed2Lean.Identity
+
 /-!
 # Polymorphic Character and String Sequence Typeclasses
 
@@ -15,7 +17,7 @@ Contains zero specification-specific names or definitions.
 namespace Bikeshed2Lean
 
 /-- Abstraction for character-like element types with numeric code values. -/
-class CharLike (C : Type) extends BEq C, Inhabited C where
+class CharLike (C : Type) extends ValueIdentity C, Inhabited C where
   /-- Numeric code value of the character-like element. -/
   toNat : C → Nat
   /-- Construct an element from its numeric code value (total; out-of-range
@@ -26,7 +28,7 @@ class CharLike (C : Type) extends BEq C, Inhabited C where
 
 /-- Abstraction for string-like sequences whose logical elements have type `C`
     (determined functionally from `S` via `outParam`). -/
-class StringLike (S : Type) (C : outParam Type) extends BEq S, Inhabited S where
+class StringLike (S : Type) (C : outParam Type) extends ValueIdentity S, Inhabited S where
   /-- Decode a sequence into its list of logical elements. -/
   toChars : S → List C
   /-- Encode a list of logical elements back into a sequence. -/

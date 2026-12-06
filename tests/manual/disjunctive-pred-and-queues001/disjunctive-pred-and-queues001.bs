@@ -11,6 +11,8 @@ Lean-Namespace: SynthQueue
 </pre>
 
 <p>A <dfn export id="stream-buf" lean-kind="type" lean-manual="SynthQueue.StreamBuf" lean-type="List">stream buf</dfn> is a list.</p>
+<p>A <dfn export id="byte-type" lean-kind="type" lean-manual="UInt8">byte</dfn> is an 8-bit unit.</p>
+<p>A <dfn export id="byte-seq-type" lean-kind="type" lean-manual="SynthQueue.OctetSeq">byte sequence</dfn> is a sequence of [=bytes=].</p>
 <p>A <dfn export id="code-point-type" lean-kind="type" lean-manual="Char">code point</dfn> is a character.</p>
 <p>A <dfn export id="mode-tag" lean-kind="type" lean-manual="SynthQueue.ModeTag">mode tag</dfn> identifies a codec.</p>
 <p>The <dfn export id="end-marker" lean-kind="const" lean-manual="none">end-marker</dfn> ends a stream.</p>

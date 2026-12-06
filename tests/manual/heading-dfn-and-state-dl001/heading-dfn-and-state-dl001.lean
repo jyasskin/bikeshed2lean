@@ -21,11 +21,11 @@ structure PacketState where
   packetBytesNeeded : Nat := 0
   packetLower : UInt8 := 0x80
   packetUpper : UInt8 := 0xBF
-  deriving DecidableEq, Repr, Inhabited
+  deriving Repr, Inhabited
 
 /-- Compiled from `heading-dfn-and-state-dl001.bs`:L20 (`#packet-decoder`). -/
 def packetDecoder (state : PacketState) (pipe : Pipe UInt8) (byte : Option UInt8) : StepOut Char × Pipe UInt8 × PacketState :=
-  if (byte.isNone) && (state.packetBytesNeeded != 0) then
+  if (byte.isNone) && (!(Bikeshed2Lean.isIdentical (state.packetBytesNeeded) (0))) then
     let state_1 := { state with packetBytesNeeded := 0 }
     (StepOut.err, pipe, state_1)
   else
@@ -33,7 +33,7 @@ def packetDecoder (state : PacketState) (pipe : Pipe UInt8) (byte : Option UInt8
     | none =>
       (StepOut.done, pipe, state)
     | some byte_2 =>
-      if (state.packetBytesNeeded == 0) then
+      if (Bikeshed2Lean.isIdentical (state.packetBytesNeeded) (0)) then
         if (0x00 ≤ byte_2 && byte_2 ≤ 0x7F) then
           ((Char.ofNat (byte_2.toNat)), pipe, state)
         else
@@ -43,9 +43,9 @@ def packetDecoder (state : PacketState) (pipe : Pipe UInt8) (byte : Option UInt8
             (StepOut.cont, pipe, state_26)
           else
             if (0xE0 ≤ byte_2 && byte_2 ≤ 0xEF) then
-              if (byte_2 == 0xE0) then
+              if (Bikeshed2Lean.isIdentical (byte_2) (0xE0)) then
                 let state_14 := { state with packetLower := 0xA0 }
-                if (byte_2 == 0xED) then
+                if (Bikeshed2Lean.isIdentical (byte_2) (0xED)) then
                   let state_15 := { state_14 with packetUpper := 0x9F }
                   let state_16 := { state_15 with packetBytesNeeded := 2 }
                   let state_17 := { state_16 with packetAccum := ((byte_2.toNat) &&& 0xf) }
@@ -55,7 +55,7 @@ def packetDecoder (state : PacketState) (pipe : Pipe UInt8) (byte : Option UInt8
                   let state_19 := { state_18 with packetAccum := ((byte_2.toNat) &&& 0xf) }
                   (StepOut.cont, pipe, state_19)
               else
-                if (byte_2 == 0xED) then
+                if (Bikeshed2Lean.isIdentical (byte_2) (0xED)) then
                   let state_20 := { state with packetUpper := 0x9F }
                   let state_21 := { state_20 with packetBytesNeeded := 2 }
                   let state_22 := { state_21 with packetAccum := ((byte_2.toNat) &&& 0xf) }
@@ -66,9 +66,9 @@ def packetDecoder (state : PacketState) (pipe : Pipe UInt8) (byte : Option UInt8
                   (StepOut.cont, pipe, state_24)
             else
               if (0xF0 ≤ byte_2 && byte_2 ≤ 0xF4) then
-                if (byte_2 == 0xF0) then
+                if (Bikeshed2Lean.isIdentical (byte_2) (0xF0)) then
                   let state_3 := { state with packetLower := 0x90 }
-                  if (byte_2 == 0xF4) then
+                  if (Bikeshed2Lean.isIdentical (byte_2) (0xF4)) then
                     let state_4 := { state_3 with packetUpper := 0x8F }
                     let state_5 := { state_4 with packetBytesNeeded := 3 }
                     let state_6 := { state_5 with packetAccum := ((byte_2.toNat) &&& 0x7) }
@@ -78,7 +78,7 @@ def packetDecoder (state : PacketState) (pipe : Pipe UInt8) (byte : Option UInt8
                     let state_8 := { state_7 with packetAccum := ((byte_2.toNat) &&& 0x7) }
                     (StepOut.cont, pipe, state_8)
                 else
-                  if (byte_2 == 0xF4) then
+                  if (Bikeshed2Lean.isIdentical (byte_2) (0xF4)) then
                     let state_9 := { state with packetUpper := 0x8F }
                     let state_10 := { state_9 with packetBytesNeeded := 3 }
                     let state_11 := { state_10 with packetAccum := ((byte_2.toNat) &&& 0x7) }

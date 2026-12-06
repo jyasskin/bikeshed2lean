@@ -35,7 +35,9 @@ from .symbols import (
     extract_text_typeclasses,
     format_fn_type,
     format_params_sig,
+    is_value_identity_base_type,
     parse_lean_params,
+    uint_bound,
 )
 
 
@@ -401,7 +403,13 @@ def compile_set(
     ]
 
 
-def emit_refinement_struct(sym: Symbol, source: str, line: int) -> list[str]:
+def emit_refinement_struct(
+    sym: Symbol,
+    source: str,
+    line: int,
+    *,
+    reg: SymbolRegistry | None = None,
+) -> list[str]:
     """Emit a proof-carrying refinement structure and standard instances for a `lean-refined-type` predicate/set."""
     assert sym.refined_type is not None
     rname = sym.refined_type
@@ -431,15 +439,26 @@ def emit_refinement_struct(sym: Symbol, source: str, line: int) -> list[str]:
         "  match decEq a.val b.val with",
         "  | isTrue h => isTrue (by cases a; cases b; cases h; rfl)",
         f"  | isFalse h => isFalse (fun heq => h (congrArg {rname}.val heq))",
-        "",
-        f"instance : Repr {rname} where",
-        "  reprPrec s prec := reprPrec s.val prec",
-        "",
-        f"instance : Coe {rname} {base_ty} := ⟨{rname}.val⟩",
-        "",
-        f"def {rname}.of? (v : {base_ty}) : Option {rname} :=",
-        f"  if h : {pred} v = true then some ⟨v, h⟩ else none",
     ]
+    if is_value_identity_base_type(base_ty, reg):
+        out.extend(
+            [
+                "",
+                f"instance : Bikeshed2Lean.ValueIdentity {rname} where",
+            ]
+        )
+    out.extend(
+        [
+            "",
+            f"instance : Repr {rname} where",
+            "  reprPrec s prec := reprPrec s.val prec",
+            "",
+            f"instance : Coe {rname} {base_ty} := ⟨{rname}.val⟩",
+            "",
+            f"def {rname}.of? (v : {base_ty}) : Option {rname} :=",
+            f"  if h : {pred} v = true then some ⟨v, h⟩ else none",
+        ]
+    )
     if base_ty == "String":
         out.extend(
             [
@@ -466,6 +485,9 @@ def compile_set_family(
     for _, ctor in members:
         lines.append(f"  | {ctor}")
     lines.append(f"  deriving {deriving}")
+    if "DecidableEq" in deriving or "BEq" in deriving:
+        lines.append("")
+        lines.append(f"instance : Bikeshed2Lean.ValueIdentity {family_name} where")
     lines.append("")
     lines.append(f"def {family_name}.contains : {family_name} → {elem_type} → Bool")
     for sym, ctor in members:
@@ -492,6 +514,9 @@ def compile_enum(
     for c in ctors:
         lines.append(f"  | {c.ctor}")
     lines.append(f"  deriving {deriving}")
+    if "DecidableEq" in deriving or "BEq" in deriving:
+        lines.append("")
+        lines.append(f"instance : Bikeshed2Lean.ValueIdentity {enum_name} where")
     if spec_name_fn:
         lines.append("")
         lines.append(f"def {enum_name}.{spec_name_fn} : {enum_name} → String")
@@ -514,7 +539,7 @@ def _format_table_val(raw_text: str, val_type: str, line: int, source: str) -> s
         return "none"
     if inner_ty == "String":
         val = lean_str(txt.strip('"'))
-    elif inner_ty in ("Nat", "Int", "UInt8", "UInt16", "UInt32", "UInt64"):
+    elif inner_ty in ("Nat", "Int") or uint_bound(inner_ty) is not None:
         if not re.match(r"^-?(?:0x[0-9a-fA-F]+|\d+)$", txt):
             raise CompileError(
                 f"Expected numeric table value for type '{inner_ty}', got {txt!r}",

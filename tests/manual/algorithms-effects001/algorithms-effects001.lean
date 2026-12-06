@@ -18,6 +18,8 @@ inductive EffErr where
   | badInput
   deriving DecidableEq, Repr
 
+instance : Bikeshed2Lean.ValueIdentity EffErr where
+
 /-- Compiled from `algorithms-effects001.bs`:L20 (`#alpha-cp`). -/
 def isAlphaCp (c : Char) : Bool :=
   (0x0061 ≤ c.toNat && c.toNat ≤ 0x007A)
@@ -25,7 +27,7 @@ def isAlphaCp (c : Char) : Bool :=
 /-- Compiled from `algorithms-effects001.bs`:L21. -/
 structure CounterBox where
   count : Nat := 0
-  deriving DecidableEq, Repr, Inhabited
+  deriving Repr, Inhabited
 
 /-- Compiled from `algorithms-effects001.bs`:L26 (`#find-first`). -/
 def findFirst (xs : List Nat) : Option Nat :=
@@ -36,7 +38,7 @@ def findFirst (xs : List Nat) : Option Nat :=
 
 /-- Compiled from `algorithms-effects001.bs`:L34 (`#check-nonzero`). -/
 def checkNonZero (n : Nat) : Except String Nat :=
-  if (n == 0) then
+  if (Bikeshed2Lean.isIdentical (n) (0)) then
     Except.error default
   else
     Except.ok (n)
@@ -44,7 +46,7 @@ def checkNonZero (n : Nat) : Except String Nat :=
 /-- Compiled from `algorithms-effects001.bs`:L42 (`#parse-nonempty`). -/
 def parseNonEmpty (input : String) : Bikeshed2Lean.ParseOutcome EffErr String :=
   Bikeshed2Lean.runParseM (do
-    if _h_if_1 : ((input == "")) then do
+    if _h_if_1 : ((Bikeshed2Lean.isIdentical (input) (""))) then do
       Bikeshed2Lean.MonadParse.recordError .badInput
       Bikeshed2Lean.MonadParse.fail
     else do

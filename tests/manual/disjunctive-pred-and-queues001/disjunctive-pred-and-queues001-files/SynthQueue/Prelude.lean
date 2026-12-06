@@ -31,12 +31,24 @@ inductive FaultPolicy where
   | numeric
   deriving DecidableEq, Repr, Inhabited
 
+structure OctetSeq where
+  data : List UInt8
+  deriving DecidableEq, Repr, Inhabited
+
+instance : Bikeshed2Lean.ValueIdentity OctetSeq where
+
+instance : Bikeshed2Lean.SeqLike OctetSeq UInt8 where
+  toList := OctetSeq.data
+  ofList := OctetSeq.mk
+
 inductive ModeTag where
   | modeA
   | modeB
   | modeC
   | fallback
   deriving DecidableEq, Repr, Inhabited
+
+instance : Bikeshed2Lean.ValueIdentity ModeTag where
 
 structure Driver (α β : Type) where
   runAll : StreamBuf α → StreamBuf β → FaultPolicy → Status β × StreamBuf α × StreamBuf β

@@ -14,6 +14,7 @@ Active decisions live directly in this directory; unapproved proposals belong in
 - [0009 — Prose sum types, `.invariant` blocks, and fail-closed `Assert:` proofs](0009-prose-sum-types-invariants-and-assert-proofs.md)
 - [0010 — Lean `module` migration and 5-layer specification package layout](0010-lean-module-five-layer-package-layout.md)
 - [0011 — Git-based `Lean-Import`, `Lean-Root`, managed `lakefile.toml`, and Lake manifest discovery](0011-git-lean-imports-managed-lakefile-and-manifest-discovery.md)
+- [0012 — Value identity (`ValueIdentity`), structural equality (`BEq`), and future `Store` monad](0012-value-identity-equality-and-future-store-monad.md)
 
 ## Obsolete Decisions
 

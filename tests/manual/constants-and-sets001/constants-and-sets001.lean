@@ -63,6 +63,8 @@ inductive TokenBand where
   | extended
   deriving DecidableEq, Repr
 
+instance : Bikeshed2Lean.ValueIdentity TokenBand where
+
 def TokenBand.contains : TokenBand → Char → Bool
   | .base => isBaseBand
   | .extended => isExtendedBand

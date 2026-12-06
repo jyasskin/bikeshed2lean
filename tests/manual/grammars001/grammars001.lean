@@ -62,7 +62,7 @@ def isSmallRange (s : String) : Prop :=
 
 /-- Compiled from `grammars001.bs`:L29 (`#tagged`). -/
 def isTagged (mode : String) (s : String) : Prop :=
-  (if (mode == "fast") then (isWord s) else (isPair s))
+  (if (Bikeshed2Lean.isIdentical (mode) ("fast")) then (isWord s) else (isPair s))
 
 end SynthGram
 

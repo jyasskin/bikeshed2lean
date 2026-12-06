@@ -64,15 +64,21 @@ inductive TblKind where
   | one
   deriving DecidableEq, Repr
 
+instance : Bikeshed2Lean.ValueIdentity TblKind where
+
 /-- Compiled from `html-reflection001.bs`:L59. -/
 inductive DlKind where
   | two
   deriving DecidableEq, Repr
 
+instance : Bikeshed2Lean.ValueIdentity DlKind where
+
 /-- Compiled from `html-reflection001.bs`:L64. -/
 inductive UlKind where
   | three
   deriving DecidableEq, Repr
+
+instance : Bikeshed2Lean.ValueIdentity UlKind where
 
 end SynthHtml
 

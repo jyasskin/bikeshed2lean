@@ -26,18 +26,11 @@ from .dom import (
 )
 from .codegen import _resolve_sym_as_lean_type
 from .expr import ExprCompiler
-from .symbols import ParamSpec, Symbol, SymbolRegistry, explicit_params, extract_text_typeclasses, is_proof_param, parse_lean_params
+from .symbols import ParamSpec, Symbol, SymbolRegistry, explicit_params, extract_text_typeclasses, is_proof_param, parse_lean_params, uint_bound
 
 _WORD_COUNTS: dict[str, int] = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-}
-
-_UINT_BOUNDS: dict[str, tuple[int, int]] = {
-    "UInt8": (0, 255),
-    "UInt16": (0, 65535),
-    "UInt32": (0, 4294967295),
-    "UInt64": (0, 18446744073709551615),
 }
 
 
@@ -984,8 +977,10 @@ class GrammarCompiler:
             for t in toks:
                 if t.kind == "ref":
                     rsym = self.reg.resolve_tok(t, line, required=False)
-                    if rsym is not None and rsym.lean_name in _UINT_BOUNDS:
-                        lo, hi = _UINT_BOUNDS[rsym.lean_name]
+                    if rsym is not None and uint_bound(rsym.lean_name) is not None:
+                        ub = uint_bound(rsym.lean_name)
+                        assert ub is not None
+                        lo, hi = 0, ub - 1
                         return GExpr("num_range", {"radix": radix, "lo": lo, "hi": hi})
 
         # 8b. `a [decimal|hex|octal] integer/number between lo and hi[, inclusive]`
