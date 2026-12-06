@@ -3739,7 +3739,7 @@ class ImperativeCompiler:
         line = st.line
         if term is None:
             raise CompileError(
-                "`While` loop is missing a termination measure; add a `<p class=\"note\">Termination: ...</p>` note.",
+                '`While` loop is missing a termination measure; add a `Note: Termination: ...` or `<p class="note">Termination: ...</p>` note.',
                 source=self.source,
                 line=line,
             )
@@ -4828,7 +4828,7 @@ class ImperativeCompiler:
         line = st.line
         if term is None:
             raise CompileError(
-                "`While` loop in ParseM is missing a termination measure; add a `<p class=\"note\">Termination: ...</p>` note.",
+                '`While` loop in ParseM is missing a termination measure; add a `Note: Termination: ...` or `<p class="note">Termination: ...</p>` note.',
                 source=self.source,
                 line=line,
             )

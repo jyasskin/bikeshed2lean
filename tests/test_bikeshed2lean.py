@@ -4550,5 +4550,137 @@ Invariant: A <a for=/>box</a>'s <a for=box>label</a> dances merrily in the rain.
         self.assertIn("Scoped 'lean-params' on <h2> requires an active 'lean-kind'", str(ctx.exception))
 
 
+class TestPass27DefaultPathsAndTerminationShorthand(unittest.TestCase):
+    """Tests for T1 metadata-derived default CLI paths and T2 `Note: Termination:` shorthand."""
+
+    def test_default_output_paths_from_metadata_with_and_without_theorems(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Starter spec without theorems, default Lean-Root (`lean`), sibling Prelude.lean
+            starter_dir = root / "starter"
+            starter_dir.mkdir()
+            (starter_dir / "lean" / "ToyDef").mkdir(parents=True)
+            (starter_dir / "lean" / "ToyDef" / "Prelude.lean").write_text("module\n", encoding="utf-8")
+            starter_bs = starter_dir / "toy-def.bs"
+            starter_bs.write_text(
+                make_spec(
+                    """
+<section id="s-sets" lean>
+<h2>Sets</h2>
+<p>A <dfn export id="c-dig">tiny digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+</section>
+""",
+                    shortname="toy-def",
+                    extra_meta="Lean-Namespace: ToyDef\n",
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(b2l_cli.main(["--input", str(starter_bs)]), 0)
+            gen_path = starter_dir / "lean" / "ToyDef" / "Generated.lean"
+            man_path = starter_dir / "lean" / "toy-def.lean-manifest.json"
+            ch_path = starter_dir / "lean" / "ToyDef" / "Challenge.lean"
+            cmp_path = starter_dir / "lean" / "comparator.json"
+            self.assertTrue(gen_path.is_file())
+            self.assertTrue(man_path.is_file())
+            self.assertFalse(ch_path.exists())
+            self.assertFalse(cmp_path.exists())
+            self.assertIn("public import ToyDef.Prelude", gen_path.read_text(encoding="utf-8"))
+            self.assertEqual(b2l_cli.main(["--input", str(starter_bs), "--check"]), 0)
+
+            # Explicit `--output` only writes `--output` (backward compatible).
+            explicit_out = starter_dir / "custom" / "OnlyOut.lean"
+            self.assertEqual(b2l_cli.main(["--input", str(starter_bs), "--output", str(explicit_out)]), 0)
+            self.assertTrue(explicit_out.is_file())
+            self.assertFalse((starter_dir / "custom" / "toy-def.lean-manifest.json").exists())
+
+            # 2. Spec with custom `Lean-Root: formal` and an opted-in theorem emits Challenge.lean & comparator.json.
+            thm_dir = root / "thm"
+            thm_dir.mkdir()
+            thm_bs = thm_dir / "toy-thm.bs"
+            thm_body = """
+<section id="s-sets" lean>
+<h2>Sets</h2>
+<p>A <dfn export id="c-a">tiny digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+<p>A <dfn export id="c-b">wide digit</dfn> is a code point in the range U+0030 (0) to U+0046 (F), inclusive.</p>
+</section>
+"""
+            thm_bs.write_text(
+                make_spec(
+                    thm_body
+                    + '<p class="theorem" lean>Every <a>tiny digit</a> is a <a>wide digit</a>.</p>\n',
+                    shortname="toy-thm",
+                    extra_meta="Lean-Namespace: ToyThm\nLean-Root: formal\n",
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(b2l_cli.main(["--input", str(thm_bs)]), 0)
+            f_gen = thm_dir / "formal" / "ToyThm" / "Generated.lean"
+            f_man = thm_dir / "formal" / "toy-thm.lean-manifest.json"
+            f_ch = thm_dir / "formal" / "ToyThm" / "Challenge.lean"
+            f_cmp = thm_dir / "formal" / "comparator.json"
+            self.assertTrue(f_gen.is_file())
+            self.assertTrue(f_man.is_file())
+            self.assertTrue(f_ch.is_file())
+            self.assertTrue(f_cmp.is_file())
+            self.assertEqual(b2l_cli.main(["--input", str(thm_bs), "--check"]), 0)
+
+            # Removing the theorem while Challenge.lean/comparator.json exist on disk still triggers `--check` drift.
+            thm_bs.write_text(
+                make_spec(
+                    thm_body,
+                    shortname="toy-thm",
+                    extra_meta="Lean-Namespace: ToyThm\nLean-Root: formal\n",
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(b2l_cli.main(["--input", str(thm_bs), "--check"]), 1)
+
+            # 3. Missing Lean-Namespace with omitted `--output` fails closed.
+            no_ns_bs = root / "no-ns.bs"
+            no_ns_bs.write_text(
+                make_spec(
+                    '<p><dfn export id="x" lean>tiny digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>\n',
+                    shortname="no-ns",
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(b2l_cli.main(["--input", str(no_ns_bs)]), 1)
+
+    def test_markdown_note_termination_shorthand_compiles_and_typechecks(self) -> None:
+        bs = make_spec(
+            """
+<section id="s-alg" lean>
+<h2>Loop</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">code point</dfn> is a character.</p>
+<p>A <dfn export id="c-sp">blank</dfn> is U+0020 SPACE.</p>
+<div algorithm>
+<p>To <dfn export id="fn-skip">skip prefix</dfn>, given a <a>string</a> <var>input</var>:</p>
+<ol>
+  <li>Let <var>position</var> be a pointer for <var>input</var>.</li>
+  <li>Let <var>result</var> be the empty string.</li>
+  <li>
+    <p>While <var>position</var> does not point past the end of <var>input</var> and the code point at <var>position</var> within <var>input</var> is a <a>blank</a>:</p>
+
+    Note: Termination: each iteration strictly decreases remaining code points in <var>input</var>.
+
+    <ol>
+      <li>Append the code point at <var>position</var> within <var>input</var> to <var>result</var>.</li>
+      <li>Advance <var>position</var> to the next code point.</li>
+    </ol>
+  </li>
+  <li>Return <var>result</var>.</li>
+</ol>
+</div>
+</section>
+""",
+            shortname="note-term",
+            extra_meta="Lean-Namespace: NoteTerm\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs, source_name="note-term.bs")
+        self.assertIn("def skipPrefix", lean_code)
+        typecheck_lean(lean_code)
+
+
 if __name__ == "__main__":
     unittest.main()

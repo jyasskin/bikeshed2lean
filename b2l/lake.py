@@ -19,12 +19,18 @@ END_DEPS_MARKER = "# END bikeshed2lean-deps"
 def resolve_lakefile_path(
     output_path: Path | None,
     explicit_lakefile: Path | None,
+    *,
+    lean_root_dir: Path | None = None,
 ) -> Path | None:
-    """Resolve `lakefile.toml` from explicit `--lakefile` or auto-detected `<output>/../../lakefile.toml`."""
+    """Resolve `lakefile.toml` from explicit `--lakefile`, `<output>/../../lakefile.toml`, or `<lean_root_dir>/lakefile.toml`."""
     if explicit_lakefile is not None:
         return explicit_lakefile.resolve()
     if output_path is not None:
         cand = output_path.resolve().parent.parent / "lakefile.toml"
+        if cand.is_file():
+            return cand
+    if lean_root_dir is not None:
+        cand = lean_root_dir.resolve() / "lakefile.toml"
         if cand.is_file():
             return cand
     return None

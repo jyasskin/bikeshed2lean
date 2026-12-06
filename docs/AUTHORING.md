@@ -1,7 +1,7 @@
 # Spec Author's Guide to `bikeshed2lean`
 
-This guide explains how to annotate a Bikeshed (`.bs`) specification so that `bikeshed2lean` compiles its normative prose into total Lean 4 definitions and a cross-spec JSON symbol manifest,
-while Bikeshed emits clean, validated HTML5 `data-lean-*` attributes aligned with [`spec-dfn-contract`](https://github.com/speced/spec-dfn-contract).
+This guide explains how to annotate a Bikeshed (`.bs`) specification so that `bikeshed2lean` compiles its normative prose into [Lean 4](https://lean-lang.org/) definitions and a cross-spec JSON symbol manifest (`*.lean-manifest.json`; see [ADR 0003](decisions/0003-cross-spec-symbol-manifest-and-resolution.md)),
+while patched Bikeshed emits clean, validated HTML5 `data-lean-*` attributes into `<spec>.html` aligned with [`spec-dfn-contract`](https://github.com/speced/spec-dfn-contract).
 
 For architecture decisions, manifest design, and Bikeshed patch rationale, see [docs/decisions/README.md](decisions/README.md).
 For installation and CLI setup, see [README.md](../README.md).
@@ -10,9 +10,41 @@ For installation and CLI setup, see [README.md](../README.md).
 
 ## 1. Quick Start, Minimal Recipes, and Failure Modes
 
-### 1.1 Metadata and Lake Project Setup
+### 1.1 Prerequisites and Who Does What
 
-Add `Lean-Namespace`, optional `Lean-Root`, and any `Lean-Import` entries for normatively cited upstream compiled specs to `<pre class="metadata">`:
+> [!IMPORTANT]
+> **Patched Bikeshed is required.**
+> Stock upstream Bikeshed, the W3C spec-generator web service, and stock CI actions reject `Lean-*` metadata keys and `lean-*` attributes,
+> so until the Lean patch is upstreamed, build your specification's HTML with the patched `bikeshed` binary and publish that generated output.
+> Before running the commands below:
+>
+> - Install Lean 4 via [`elan`](https://lean-lang.org/install/) (which bundles [Lake](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/), Lean 4's build tool and package manager; for Lean `v4.36.0`, `lake --version` reports `5.0.0`).
+> - Install both the [patched Bikeshed fork](https://github.com/jyasskin/bikeshed/tree/bikeshed2lean) and `bikeshed2lean` into a virtual environment (see [README Setup](../README.md#setup)), typically laid out as sibling directories:
+>
+>   ```text
+>   workspace/
+>   ├── bikeshed/       # patched Bikeshed checkout
+>   ├── bikeshed2lean/  # contains .venv/ created by README Setup
+>   └── widget/         # your specification repository (contains widget.bs)
+>   ```
+>
+>   From inside `widget/`, activate that shared environment (`source ../bikeshed2lean/.venv/bin/activate`) before running `bikeshed`, `bikeshed2lean`, or `lake ... env` (`lake env` runs a command with Lake's package environment configured).
+>   Do **not** create or commit a `.venv/` inside your specification repo (or add `.venv/` to `.gitignore` if you keep one locally).
+> - In CI, install patched Bikeshed, `bikeshed2lean`, `elan`, and `bubblewrap` and run the check sequence in [Section 1.5](#15-compilation-built-in-checks-ci-and-failure-mode-triage).
+
+**Division of labor (and working solo):**
+- **Spec editors** own the `.bs` prose, add `lean-*` annotations, and run **Stage 1** (HTML build via `bikeshed`) and **Stage 2** (`bikeshed2lean` compilation and `--check`; see [Section 1.5](#15-compilation-built-in-checks-ci-and-failure-mode-triage)).
+- **Proof engineers** own the hand-written Lean modules ([`Prelude.lean`, `Spec.lean`, `Proofs/*.lean`, `Solution.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout)), add internal [`lean-signature`](#41-valid-author-input-attributes) overrides on complex theorems when prose alone is not enough, and run **Stage 3** (`lake build`) and **Stage 4** ([`lake comparator`](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#lake-comparator), Lake's theorem-checking tool).
+- **Working as a solo spec editor without a proof engineer:**
+  You can defer Stages 3–4 while drafting prose and annotations.
+  Before merging into a repo without formal proofs yet, Stages 1–2 (`bikeshed` + `bikeshed2lean --check`) must pass;
+  once a spec repo has a Lean package and proofs in CI, Stages 1–4 all run on every change.
+
+### 1.2 Metadata, Lake Package Layout, and File Lifecycle
+
+#### Document Metadata
+
+Add `Lean-Namespace` to `<pre class="metadata">`:
 
 ```html
 <pre class="metadata">
@@ -23,72 +55,176 @@ Status: LS
 ED: https://example.test/widget/
 Editor: Spec Author
 Lean-Namespace: Widget
-Lean-Root: lean
-Lean-Import: UpstreamCore https://example.test/upstream-core main lean
 </pre>
 ```
 
-- Every `Lean-Import` spec must appear in Bikeshed's normative bibliography (either via a `[[!SPEC]]` citation or a normative link whose target matches the upstream manifest's shortname or base URL),
-  or `bikeshed2lean` fails closed with `CompileError`.
-- See [Section 4.3](#43-document-metadata-keys) for exact metadata syntax (including `Invariant Class` and `Theorem Class` customization).
+- `Lean-Namespace` sets the Lean namespace wrapping generated declarations (`Widget` above).
+- Optional `Lean-Root` names the Lean package directory relative to the directory containing the `.bs` file (defaults to `lean`).
+- **Only if your spec normatively cites another compiled specification**, also add a `Lean-Import` line (repeatable):
 
-In `lean/lakefile.toml`, enable package-level `warningAsError = true`, depend on `Bikeshed2Lean`, and keep the managed `# BEGIN/END bikeshed2lean-deps` block for `Lean-Import` synchronization:
+  ```text
+  Lean-Import: UpstreamCore https://example.test/upstream-core main lean
+  ```
 
-```toml
-name = "widget"
-defaultTargets = ["Widget"]
-leanOptions = { warningAsError = true }
+  Each `Lean-Import` takes 2 to 4 whitespace-separated tokens:
+  `<Namespace>` (matching the upstream spec's `Lean-Namespace`),
+  `<git-url>` (an HTTPS/SSH Git URL; see [Lake Git dependencies](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#Requiring-Packages-from-Git)),
+  optional `<rev>` (branch, tag, or commit; when omitted, Lake defaults to `master`),
+  and optional `<subDir>` (Lean package directory in that repo; defaults to `lean`, or `.` for the repo root).
+  Every `Lean-Import` spec must appear in Bikeshed's normative bibliography (either via a `[[!SPEC]]` citation or a normative link whose target matches the upstream `*.lean-manifest.json`'s shortname or base URL),
+  or `bikeshed2lean` exits `1` with `CompileError: <file>:<line>: ...`.
+- See [Section 4.3](#43-document-metadata-keys) for the complete metadata reference.
 
-[[require]]
-name = "Bikeshed2Lean"
-git = "https://github.com/jyasskin/bikeshed2lean"
-rev = "bikeshed2lean"
-subDir = "lean"
+#### Starter Lean Lake Package (`lean/`)
 
-# BEGIN bikeshed2lean-deps
-# END bikeshed2lean-deps
+When starting from a brand-new spec repository containing only `widget.bs`, create three starter files under `lean/` (or whatever path `Lean-Root` names) plus `.gitignore`.
+Substitute your specification's metadata values for the placeholders below:
 
-[[lean_lib]]
-name = "Widget"
-```
+| Metadata Value | Where It Goes in Starter Files |
+| --- | --- |
+| `Lean-Namespace` (e.g. `Widget`) | `[[lean_lib]] name = "Widget"`, `defaultTargets = ["Widget"]`, filename `lean/Widget.lean`, and `public import Widget.Generated` |
+| `Shortname` (e.g. `widget`) | `name = "widget"` in `lean/lakefile.toml` (and generated `lean/widget.lean-manifest.json`) |
 
-- For multi-repo or offline local development without editing `lakefile.toml`,
-  keep a `lean/lake-manifest.json` file alongside `lakefile.toml` and override dependencies in the gitignored `lean/.lake/package-overrides.json` (each `"dir"` resolves relative to `lean/` and sets `"inherited": false`).
-- If a sibling `Prelude.lean` file sits next to `--output`, `bikeshed2lean` automatically emits `public import <Namespace>.Prelude`.
+1. **`lean/lean-toolchain`** (copy from `bikeshed2lean` so the Lean version matches `Bikeshed2Lean`):
 
-### 1.2 Opting In, Naming Defaults, and Writing for Human Readers
+   ```bash
+   mkdir -p lean
+   cp ../bikeshed2lean/lean/lean-toolchain lean/lean-toolchain
+   ```
+
+2. **`lean/lakefile.toml`** (human-created; see [Lake's TOML configuration reference](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#lake-config-toml) for `defaultTargets`, `leanOptions`, `[[require]]`, `subDir`, and `[[lean_lib]]`):
+
+   ```toml
+   name = "widget"
+   defaultTargets = ["Widget"]
+   leanOptions = { warningAsError = true }
+
+   [[require]]
+   name = "Bikeshed2Lean"
+   git = "https://github.com/jyasskin/bikeshed2lean"
+   rev = "bikeshed2lean"
+   subDir = "lean"
+
+   # BEGIN bikeshed2lean-deps
+   # END bikeshed2lean-deps
+
+   [[lean_lib]]
+   name = "Widget"
+   ```
+
+   When `lakefile.toml` lives at `<Lean-Root>/lakefile.toml` (or is passed via `--lakefile`),
+   `bikeshed2lean` keeps the `[[require]]` entries between `# BEGIN bikeshed2lean-deps` and `# END bikeshed2lean-deps` synchronized with `Lean-Import:` metadata.
+   If you omit those marker comments and declare at least one `Lean-Import`, `bikeshed2lean` inserts the block right before `[[lean_lib]]` (and `--check` reports missing markers as drift only when the spec declares a `Lean-Import`).
+
+3. **`lean/Widget.lean`** (human-created top-level library entry point for `[[lean_lib]] name = "Widget"`):
+
+   ```lean
+   module
+
+   public import Widget.Generated
+   ```
+
+   Once proof engineers add `Prelude.lean`, `Spec.lean`, and `Solution.lean`, `lean/Widget.lean` re-exports those too (see [Section 3.4](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout)).
+
+4. **`.gitignore`**:
+   Add `/lean/.lake/` (compiled Lake build artifacts, fetched Git dependencies, and local override files) and `widget.html` (if you do not publish HTML directly from the repository):
+
+   ```gitignore
+   /lean/.lake/
+   widget.html
+   ```
+
+#### Default Output Paths and CLI Flags
+
+When you run `bikeshed2lean --input widget.bs` without explicit output flags, `bikeshed2lean` derives all output paths relative to the `.bs` file's directory from `Lean-Root` (default `lean`), `Lean-Namespace`, and `Shortname`:
+
+- `lean/Widget/Generated.lean` (override with `--output <path>`)
+- `lean/widget.lean-manifest.json` (override with `--manifest-out <path>`)
+- `lean/Widget/Challenge.lean` and `lean/comparator.json` whenever the spec has opted-in [`.theorem` blocks](#33-normative-theorem-blocks-challengelean-and-lake-comparator) or those files already exist (override with `--challenge-out` / `--comparator-out`)
+
+Pass `--check` in CI to verify that every generated file and the managed `lakefile.toml` dependency block on disk match a fresh compilation without modifying disk (if any file differs — called *drift* — `bikeshed2lean` prints a unified diff and exits `1`).
+Pass `--lakefile <path>` only if your `lakefile.toml` does not sit at `<Lean-Root>/lakefile.toml`.
+
+#### `lean/lake-manifest.json`, Adding a Dependency, and Local Overrides
+
+Run `lake --dir lean update` to fetch `[[require]]` dependencies and generate [`lean/lake-manifest.json`](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#--tech-term-manifest) (see [`lake update`](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#update)).
+**Commit the pinned `lean/lake-manifest.json`** — [`lake comparator`](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#lake-comparator) (the theorem checker in [Section 3.3](#33-normative-theorem-blocks-challengelean-and-lake-comparator)) exits `2` without it, and Lake reports `error: missing manifest; use \`lake update\` to generate one` whenever `lakefile.toml` requires packages missing from the manifest.
+
+**Adding a new `Lean-Import` dependency later:**
+1. Add the `Lean-Import:` line and a normative citation (`[[!SPEC]]` or normative link) to `widget.bs`.
+2. Run `bikeshed2lean --input widget.bs` to rewrite the `# BEGIN/END bikeshed2lean-deps` block in `lean/lakefile.toml`.
+3. Run `lake --dir lean update` to fetch the new package and update `lean/lake-manifest.json`, then commit both `lean/lakefile.toml` and `lean/lake-manifest.json`.
+
+For local-only multi-repo or offline development using sibling checkouts without editing `lakefile.toml`,
+see [Appendix A: Offline and Local Multi-Repo Lake Setup](#appendix-a-offline-and-local-multi-repo-lake-setup).
+
+#### File Lifecycle Summary
+
+| File | Created / Updated By | Git Status |
+| --- | --- | --- |
+| `<spec>.bs` | Spec editor | Commit |
+| `<spec>.html` | `bikeshed spec <spec>.bs <spec>.html` | Usually `.gitignore` (unless published from repo) |
+| `lean/lean-toolchain` | Copied from `bikeshed2lean/lean/lean-toolchain` | Commit |
+| `lean/lakefile.toml` | Human-created; `# BEGIN/END bikeshed2lean-deps` synced by `bikeshed2lean` | Commit |
+| `lean/lake-manifest.json` | `lake --dir lean update` | Commit |
+| `lean/package-overrides.example.json` | Optional human-created template (see [Appendix A](#appendix-a-offline-and-local-multi-repo-lake-setup); contributors run `cp lean/package-overrides.example.json lean/.lake/package-overrides.json`) | Commit |
+| `lean/.lake/` (incl. `package-overrides.json`) | Lake builds + local developer overrides | `.gitignore` (`/lean/.lake/`) |
+| `lean/<NS>/Generated.lean` | `bikeshed2lean --input <spec>.bs` | Commit (verify with `--check`) |
+| `lean/<shortname>.lean-manifest.json` | `bikeshed2lean --input <spec>.bs` | Commit (verify with `--check`) |
+| `lean/<NS>/Challenge.lean` | `bikeshed2lean --input <spec>.bs` *(when opted-in [`.theorem` blocks](#33-normative-theorem-blocks-challengelean-and-lake-comparator) exist)* | Commit (verify with `--check`) |
+| `lean/comparator.json` | `bikeshed2lean --input <spec>.bs` *(when opted-in [`.theorem` blocks](#33-normative-theorem-blocks-challengelean-and-lake-comparator) exist)* | Commit (verify with `--check`) |
+| `lean/<NS>/Prelude.lean` | Proof engineer *(optional; pre-`Generated` manual defs)* | Commit |
+| `lean/<NS>/Spec.lean` | Proof engineer *(post-`Generated` spec helpers; required if `Challenge.lean` exists)* | Commit |
+| `lean/<NS>/Proofs/*.lean`, `lean/<NS>/Solution.lean` | Proof engineer *(proofs and public verified theorems)* | Commit |
+| `lean/<NS>.lean` | Human-created top-level library entry point | Commit |
+
+### 1.3 Opting In, Naming Defaults, and Writing for Human Readers
 
 Specification content is **opted out by default**,
 so you can formalize one section or definition at a time without touching surrounding prose.
 
+> [!IMPORTANT]
+> **Strict checking inside opted-in scopes and on `Invariant:` blocks:**
+> - Inside an opted-in section or heading scope, **every** `<dfn>` paragraph is compiled (unrecognized descriptive definitions default to `predicate` and fail Stage 2 with `CompileError`).
+>   Expect to add `lean-ignore` to prose-only `<dfn>` paragraphs inside opted-in sections.
+> - Plain Markdown `Invariant:` blocks about an opted-in local `struct` or `sum` type are compiled automatically **even outside opted-in sections**; add `lean-ignore` to any prose-only invariant you do not want compiled.
+
 - **Write clear prose for human readers first.**
   Never distort specification prose to satisfy a compiler pattern.
   When a definition, invariant, step, or theorem cannot be expressed naturally without awkward wording,
-  keep the human-readable prose and use an escape hatch (`lean-ignore`, `lean-manual`, or `lean-signature` on `.theorem` blocks).
-- **Opt in** with bare `lean` on a `<section>`, heading (`<h2>`–`<h6>`), container, `<p>`, `<dfn>`, or `<div algorithm>`.
+  keep the human-readable prose and use an escape hatch ([`lean-ignore`](#41-valid-author-input-attributes), [`lean-manual`](#41-valid-author-input-attributes), or [`lean-signature`](#41-valid-author-input-attributes) on [`.theorem` blocks](#33-normative-theorem-blocks-challengelean-and-lake-comparator)).
+- **Opt in** with bare [`lean`](#41-valid-author-input-attributes) on `<section>`, HTML headings (`<h2>`–`<h6>`), `<div>`, `<table>`, `<dl>`, `<ul>`, `<ol>`, `<p>`, `<dfn>`, or `<div algorithm>`.
   Bare `lean` is optional whenever the same element already carries any other `lean-*` attribute except `lean-ignore`.
   (If you later remove other `lean-*` attributes from an element in an unopted section because the compiler now infers them, keep bare `lean` so it stays opted in.)
+- **Opting in Markdown-headed sections:**
+  Bikeshed Markdown headings (`Tokens {#tokens}` + `===`) cannot carry HTML attributes.
+  To opt in a section that uses a Markdown heading, either switch that heading to HTML (`<h2 id="tokens" lean>Tokens</h2>`) or wrap the section in `<section lean>...</section>`.
+- **Explicit `id="..."` attributes on `<dfn>` are optional:**
+  Bikeshed auto-generates anchor IDs from definition text, and `bikeshed2lean` accepts them directly;
+  examples below show explicit `id="..."` attributes only to illustrate stable manifest anchor keys (use explicit `id` or `oldids` if you want cross-spec manifest keys to stay stable across wording edits).
 - **Heading and container scopes:**
-  A Lean attribute on a non-`<dfn>` heading (`<h2>`–`<h6>`) applies until the next heading of equal or higher level;
+  A Lean attribute on a heading without `dfn` (`<h2>`–`<h6>`) applies until the next heading of equal or higher level;
   a sub-heading with `lean-ignore` suspends opt-in for that subsection only (including `.invariant` and `.theorem` blocks inside it).
-  Container-level `lean-params` and `lean-type` on a heading, `<section>`, or non-algorithm `<div>` **require an active `lean-kind`** on that element or an enclosing scope (otherwise Bikeshed reports a fatal error rather than silently ignoring them).
+  Container-level [`lean-params`](#41-valid-author-input-attributes) and [`lean-type`](#41-valid-author-input-attributes) on a heading, `<section>`, or non-algorithm `<div>` **require an active [`lean-kind`](#41-valid-author-input-attributes)** on that element or an enclosing scope (otherwise Bikeshed reports a fatal error rather than silently ignoring them).
 - **Rely on inference and default naming first:**
-  All **20** author input attributes are optional unless noted, and explicit values always override inference.
-  When `lean-name` is omitted, Bikeshed derives deterministic local names from the `<dfn>` text:
-  - `set` → `isPascalCase` (preserving an existing leading `is`).
-  - `type`, `struct`, `enum`, `sum`, `set-family`, `grammar` → `PascalCase`.
-  - `const`, `predicate`, `algorithm`, `state-machine`, `unit`, `lookup-table`, `alias`, struct fields, and enum/sum/state constructors → `lowerCamelCase`.
+  Author input attributes are optional unless noted, and explicit values always override inference.
+  When `lean-name` is omitted, Bikeshed derives deterministic local names from the `<dfn>` text (by construct kind from [Section 2](#2-authoring-guide-for-all-lean-kinds)):
+  - `set` → `is` + PascalCase (e.g., `digit rune` → `isDigitRune`; preserves an existing leading `is`, e.g., `is empty` → `isEmpty`).
+  - `type`, `struct`, `enum`, `sum`, `set-family`, `grammar` → PascalCase (e.g., `widget record` → `WidgetRecord`).
+  - `const`, `predicate`, `algorithm`, `state-machine`, `unit`, `lookup-table`, `alias`, struct fields, and enum/sum/state constructors → lowerCamelCase (e.g., `max retries` → `maxRetries`).
 - **Skipped automatically (no `lean-ignore` needed):**
   explanatory `<p>` paragraphs without `<dfn>` (unless consumed by a grammar rule or lookup table),
   `<dfn><var>...</var></dfn>` parameter-definition wrappers,
   unannotated `Theorem:` / `.theorem` blocks,
   `<pre>`, `<script>`, `<style>`,
   and non-normative elements (`.note`, `.example`, `.warning`, `.xxx`, `.non-normative`, `.informative`, `.domintro`),
-  **except** `<p class="note">Termination: ...</p>` notes for loops and state machines.
+  **except** [`Termination:` notes](#31-termination-notes) for loops and state machines.
 
-### 1.3 Copy-Pasteable Minimal Recipes
+### 1.4 Copy-Pasteable Minimal Recipes
 
 #### Recipe A: Opt In a New Standalone Spec
+
+Starting from a repo with `widget.bs` and the starter files under `lean/` from [Section 1.2](#12-metadata-lake-package-layout-and-file-lifecycle) (with `source ../bikeshed2lean/.venv/bin/activate` active):
 
 ```html
 <!-- widget.bs -->
@@ -109,20 +245,35 @@ Lean-Namespace: Widget
 ```
 
 ```bash
-# Generate Lean + JSON manifest (also runs built-in HTML-reflection parity check)
-lake --dir lean env bikeshed2lean \
-  --input widget.bs \
-  --output lean/Widget/Generated.lean \
-  --manifest-out lean/widget.lean-manifest.json
+# 0. One-time Lake dependency resolution (creates lean/lake-manifest.json;
+#    if offline, follow Appendix A instead)
+lake --dir lean update
 
-# Build Lean (enforcing warningAsError = true) and verify HTML builds cleanly
+# 1. Stage 1 — Build published HTML with patched Bikeshed (writes widget.html)
+bikeshed spec widget.bs widget.html
+
+# 2. Stage 2 — Compile to Lean + JSON manifest (writes lean/Widget/Generated.lean
+#    and lean/widget.lean-manifest.json, and checks in memory that HTML matches the manifest)
+lake --dir lean env bikeshed2lean --input widget.bs
+
+# 3. Stage 3 — Typecheck the generated Lean package (enforcing warningAsError = true)
 lake --dir lean build
-bikeshed --no-update --die-on warning --dry-run --print plain spec widget.bs -
 ```
+
+After these commands succeed, your workspace has:
+- `widget.html` (generated HTML with normalized `data-lean-*` attributes),
+- `lean/lake-manifest.json` (commit),
+- `lean/Widget/Generated.lean` (commit), and
+- `lean/widget.lean-manifest.json` (commit).
+
+If a hand-written `lean/Widget/Prelude.lean` file sits next to the generated `lean/Widget/Generated.lean` (the `--output` path),
+`bikeshed2lean` automatically adds `public import Widget.Prelude` to `lean/Widget/Generated.lean` (see [Section 3.4](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout)).
 
 #### Recipe B: Opt In a Single Algorithm in an Unopted Section
 
 ```html
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+
 <div algorithm lean>
 <p>To <dfn export id="op-echo">echo tag</dfn> given a [=string=] <var>input</var>:</p>
 <ol>
@@ -131,66 +282,83 @@ bikeshed --no-update --die-on warning --dry-run --print plain spec widget.bs -
 </div>
 ```
 
+*(If your spec imports a `string` type from an upstream spec via `Lean-Import`, you do not need the local `<dfn>` for `string`.)*
+
 #### Recipe C: Add a Type Invariant in Plain Markdown
 
-Plain `Invariant:` works anywhere in the spec (even outside an opted-in section) whenever its subject is an opted-in local `struct` or `sum`:
+Plain Markdown `Invariant:` works anywhere in the spec—even outside an opted-in section—whenever its subject is an opted-in local `struct` or `sum`:
 
 ```markdown
-Invariant: A [=gadget=]'s [=gadget/tag=] is not the empty string.
+<h2 lean>Records</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="st-box">box</dfn> is a struct.</p>
+<p>A [=box=]'s <dfn export for="box" id="f-box-label">label</dfn> is a [=string=]. It is initially the empty string.</p>
+
+<h2>Additional Requirements</h2>
+
+Invariant: A [=box=]'s [=box/label=] is not the empty string.
 ```
 
-#### Recipe D: Opt In a Theorem and Verify Proofs with `lake comparator`
+*(For opting in normative `Theorem:` blocks and running `lake comparator`, see the proof-engineer workflow in [Section 3.3](#33-normative-theorem-blocks-challengelean-and-lake-comparator).)*
 
-```html
-<p class="theorem" lean>Every [=digit string=] is a [=token string=].</p>
-```
+### 1.5 Compilation, Built-In Checks, CI, and Failure-Mode Triage
+
+Run `bikeshed2lean` through `lake --dir lean env` whenever the spec has a `lean/` Lake project:
+it automatically discovers upstream `*.lean-manifest.json` files from Lake packages (using `LEAN_SRC_PATH`, set automatically by `lake env`, or `lake-manifest.json` + `.lake/package-overrides.json`),
+synchronizes `# BEGIN/END bikeshed2lean-deps` in `lakefile.toml`,
+and runs patched Bikeshed in-process to check in memory that the serialized HTML matches the JSON manifest (writing no HTML file).
+If a standalone spec has no `Lean-Import` entries and no Lake project, you can also run `bikeshed2lean --input <spec>.bs` directly (skipping Lake manifest discovery).
+Reserve repeatable `--import-manifest <path>` flags for hand-authored or non-Lean external manifests (see [ADR 0003](decisions/0003-cross-spec-symbol-manifest-and-resolution.md) for the JSON manifest format).
+
+**Minimal CI install and check sequence (Linux runner):**
 
 ```bash
-# Generate Generated.lean, manifest, Challenge.lean, and comparator.json
-lake --dir lean env bikeshed2lean \
-  --input widget.bs \
-  --output lean/Widget/Generated.lean \
-  --manifest-out lean/widget.lean-manifest.json \
-  --challenge-out lean/Widget/Challenge.lean \
-  --comparator-out lean/comparator.json
+# Install Lean 4 (elan) and bubblewrap (for lake comparator's sandbox)
+curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+export PATH="$HOME/.elan/bin:$PATH"
+sudo apt-get update && sudo apt-get install -y bubblewrap
 
-# Verify no drift in CI, build Lean, and judge Solution.lean against Challenge.lean
-lake --dir lean env bikeshed2lean \
-  --input widget.bs \
-  --output lean/Widget/Generated.lean \
-  --manifest-out lean/widget.lean-manifest.json \
-  --challenge-out lean/Widget/Challenge.lean \
-  --comparator-out lean/comparator.json \
-  --check
+# Install patched Bikeshed and bikeshed2lean in an isolated venv
+python3 -m venv /tmp/b2l-venv
+source /tmp/b2l-venv/bin/activate
+pip install "git+https://github.com/jyasskin/bikeshed.git@bikeshed2lean" "git+https://github.com/jyasskin/bikeshed2lean.git@bikeshed2lean"
+bikeshed update
+
+# Stage 1: HTML build with patched Bikeshed
+bikeshed spec widget.bs widget.html
+# Stage 2: Verify zero drift on Generated.lean, manifest, optional Challenge.lean / comparator.json, and lakefile.toml
+lake --dir lean env bikeshed2lean --input widget.bs --check
+# Stage 3: Typecheck all Lean modules under warningAsError = true
 lake --dir lean build
+# Stage 4 (once theorems exist): Verify Solution.lean against Challenge.lean
 (cd lean && lake comparator)
 ```
 
-### 1.4 Compilation, Built-In Checks, and Failure-Mode Triage
+When a build fails, the failing stage tells you who acts and which escape hatch applies:
 
-Run `bikeshed2lean` through `lake --dir lean env` whenever the spec has a `lean/` Lake project:
-it automatically discovers upstream `*.lean-manifest.json` files from Lake packages (via `LEAN_SRC_PATH` or `lake-manifest.json` + `.lake/package-overrides.json`),
-synchronizes `# BEGIN/END bikeshed2lean-deps` in `lakefile.toml`,
-and runs a **built-in HTML-reflection parity check** on Bikeshed's serialized HTML (verifying zero leaked internal `lean*`/`bs-lean*` attributes, zero `data-lean-*` on `.theorem` blocks, and exact 1-to-1 parity between HTML `data-lean-*` attributes and `manifest["symbols"]`).
-Reserve repeatable `--import-manifest <path>` flags for external or hand-authored non-Lean manifests (such as external algorithm or IDL oracle manifests).
-
-When a build fails, the failing tool tells you which layer and escape hatch applies:
-
-| Stage | Command | Typical Failures | Spec Editor / Proof Engineer Fix |
+| Stage & Owner | Command | Typical Failures | Fix / Escape Hatch |
 | --- | --- | --- | --- |
-| **1. HTML build** | `bikeshed --die-on warning --dry-run spec ...` | Unknown `lean-*` typo, invalid `lean-kind`/`lean-effect`, `Lean-Root`/`Lean-Import` syntax error, scoped `lean-params`/`lean-type` without `lean-kind`, invalid `lean-signature` (`:=`, `sorry`, unbalanced delimiters, outside `.theorem`), broken autolink. | Fix attribute spelling/placement or metadata; HTML build never runs Lean. |
-| **2. Compiler & HTML parity** | `lake --dir lean env bikeshed2lean ... [--check]` | Unrecognized prose/step/invariant/theorem, unresolved link, missing `Termination:` note, missing normative citation for `Lean-Import`, HTML-reflection leak/mismatch, or `--check` drift. | Prefer fixing links/notes or using `lean-ignore` (skip prose-only item), `lean-manual` (hand-written def in `Prelude.lean`), or `lean-name` + `lean-signature` (for `.theorem` items); re-run generation on `--check` drift. |
-| **3. Lean typecheck** | `lake --dir lean build` | Type mismatch, unprovable `Assert:` / termination step, or any Lean warning (rejected by `warningAsError = true`). | Add missing `lean-type` / `lean-ret` / `lean-params` hint, adjust `Prelude.lean` / `Spec.lean`, or fix the warning. |
-| **4. Proof audit** | `(cd lean && lake comparator)` | Statement mismatch between `Challenge.lean` and `Solution.lean` (remember `lake comparator` checks types syntactically and does **not** unfold `abbrev`s!), forbidden axiom, or `sorry` in `Solution.lean`. | Align `Solution.lean` theorem types syntactically with `Challenge.lean` and finish proofs without `sorry`/extra axioms. |
+| **1. HTML build** *(Spec editor)* | `bikeshed spec <spec>.bs <spec>.html` | Unknown `lean-*` typo, invalid [`lean-kind`](#41-valid-author-input-attributes)/[`lean-effect`](#41-valid-author-input-attributes), `Lean-Root`/`Lean-Import` syntax error, scoped `lean-params`/`lean-type` without `lean-kind`, invalid `lean-signature` (`:=`, `sorry`, unbalanced delimiters, outside `.theorem`), broken autolink. | Fix attribute spelling/placement or metadata; Bikeshed never runs Lean. |
+| **2. Compiler & HTML check** *(Spec editor)* | `lake --dir lean env bikeshed2lean --input <spec>.bs [--check]` | Exits `1` with `CompileError: <file>:<line>: ...` on unrecognized prose/step/invariant/theorem, unresolved link, missing [`Termination:` note](#31-termination-notes), missing normative citation for `Lean-Import`, HTML/manifest mismatch, or `--check` drift. | Fix links or add a `Termination:` note; use `lean-ignore` (skip prose-only item), `lean-manual` (hand-written def in [`Prelude.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout)), or `lean-name` + `lean-signature` (for `.theorem` items); re-run without `--check` on drift. If an HTML/manifest mismatch occurs, the error lists the offending element ID and attributes — this indicates a Bikeshed/`bikeshed2lean` inconsistency rather than an authoring mistake; report it as a bug. |
+| **3. Lean typecheck** *(Proof engineer)* | `lake --dir lean build` | Type mismatch, unprovable `Assert:` / termination step, or any Lean warning (rejected by `warningAsError = true`). | Add a `lean-type` / `lean-ret` / `lean-params` hint, adjust [`Prelude.lean` / `Spec.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout), or fix the warning. |
+| **4. Proof audit** *(Proof engineer)* | `(cd lean && lake comparator)` *(uses `cd lean` because `lake comparator` reads `comparator.json` from the current directory by default)* | Exit `1`: theorem statement mismatch between `Challenge.lean` and [`Solution.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout) (see [Section 3.3](#33-normative-theorem-blocks-challengelean-and-lake-comparator)), forbidden axiom, or `sorry` in `Solution.lean`. Exit `2`: missing `lean/lake-manifest.json` or `bubblewrap` (`bwrap`) unavailable. | Align `Solution.lean` theorem statements verbatim with `Challenge.lean` and finish proofs cleanly. On exit `2`, run `lake --dir lean update` (or, when offline, use the local-only setup in [Appendix A](#appendix-a-offline-and-local-multi-repo-lake-setup)) and install `bubblewrap` (e.g., `sudo apt install bubblewrap` on Debian/Ubuntu) — or run `(cd lean && lake comparator --inadvisably-no-sandbox)` for local unsandboxed checks. |
 
 ---
 
-## 2. Authoring Guide for All 14 `lean-kind`s
+## 2. Authoring Guide for All `lean-kind`s
 
-Every opted-in definition belongs to one of 14 `lean-kind` values.
+Every opted-in definition belongs to one of the `lean-kind` values below.
 Except where noted (`type` with `lean-manual`, `grammar`, and pure-union `set`s without literals),
 you can omit `lean-kind` and let Bikeshed and `bikeshed2lean` infer it from standard Bikeshed markup and prose.
-The tables below list only kind-specific attributes (see [Section 1.2](#12-opting-in-naming-defaults-and-writing-for-human-readers) for default `lean-name` derivation and [Section 4](#4-attribute-and-metadata-reference-summary) for the full reference).
+The tables below list only kind-specific attributes (see [Section 1.3](#13-opting-in-naming-defaults-and-writing-for-human-readers) for default `lean-name` derivation and [Section 4](#4-attribute-and-metadata-reference-summary) for the full reference);
+rows marked *(Proof engineer)* are optional Lean-level tuning that spec editors can skip.
+
+> [!NOTE]
+> **About the Section 2 examples:**
+> Snippets in Sections 2.1–2.14 are excerpts from one shared illustrative spec (`widget.bs`),
+> building on earlier definitions (`string`, `rune`, `list`, `RangeError` in §2.1; `c`, `EOF code point` in §2.2; `digit rune`, `upper rune`, `lower rune` in §2.3; `gadget` in §2.9)
+> plus hand-written helpers shown in [Section 3.4](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout) (`TagOracle`, `accept tag`).
+> For complete, self-contained, end-to-end compiled `.bs` + `.lean` files you can inspect and run directly, see [`tests/manual/`](../tests/manual/).
 
 ---
 
@@ -205,7 +373,7 @@ Write a normal `<dfn>` sentence and supply both `lean-kind="type"` and `lean-man
   add `lean-type="List"` so `bikeshed2lean` enables `String ↔ List Char` conversions and list operations on values of that type.
 - For a manual wrapper over a generated refinement type,
   write `is a [non-empty] [=refined-type=]` in the `<dfn>` sentence;
-  `bikeshed2lean` automatically records `"refined_base"` in the manifest.
+  `bikeshed2lean` automatically records `"refined_base"` in the JSON symbol manifest (see [ADR 0003](decisions/0003-cross-spec-symbol-manifest-and-resolution.md) for the manifest schema).
 - For manual sum/inductive constructors,
   write `lean-kind="const"`, `lean-manual="<Ns>.<Type>.<ctor>"`, and `lean-ctor="<ctor>"`;
   Bikeshed derives `data-lean-member-of="<Type>"`,
@@ -215,8 +383,11 @@ Write a normal `<dfn>` sentence and supply both `lean-kind="type"` and `lean-man
 **Example `.bs`:**
 
 ```html
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
 <p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">rune</dfn> is a scalar character.</p>
-<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> holds ordered elements.</p>
+<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> holds ordered elements.
+A [=list=] <var>list</var> <dfn export for="list" id="op-list-contains" lean-kind="algorithm" lean-manual="List.contains" lean-params="{α : Type} [BEq α] (list : List α) (item : α)" lean-ret="Bool">contains</dfn> <var>item</var> if <var>item</var> is an element of <var>list</var>.</p>
+<p>A <dfn export id="t-range-err" lean-kind="type" lean-manual="String">RangeError</dfn> is an error type.</p>
 <p>A <dfn export id="t-nonempty-tok" lean-kind="type" lean-manual="Widget.NonEmptyToken">non-empty token</dfn> is a non-empty [=token text=].</p>
 
 <p>A <dfn export id="t-step-res" lean-kind="type" lean-manual="Widget.StepOut">step result</dfn> is one of:</p>
@@ -225,7 +396,7 @@ Write a normal `<dfn>` sentence and supply both `lean-kind="type"` and `lean-man
 
 **Effect on Lean / manifest:**
 No Lean declaration is emitted in `Generated.lean` (the types live in Lean core or `Widget/Prelude.lean`).
-In `widget.lean-manifest.json`, `#t-cp` binds to `Char`, `#t-nonempty-tok` records `"refined_base": "Widget.TokenText"`,
+In `widget.lean-manifest.json` ([ADR 0003](decisions/0003-cross-spec-symbol-manifest-and-resolution.md)), `#t-cp` binds to `Char`, `#t-nonempty-tok` records `"refined_base": "Widget.TokenText"`,
 and `#t-step-err` records `"member_of": "StepOut"`, `"ctor": "err"`, and `"value_type": "Option Char"`.
 
 **Relevant attributes:**
@@ -243,7 +414,7 @@ and `#t-step-err` records `"member_of": "StepOut"`, `"ctor": "err"`, and `"value
 ### 2.2 `const`
 
 Compiles a named literal constant (`String`, `Char`, `UInt8`, `Nat`, `Int`, or `Bool`),
-or binds a manual constant / object slot (such as `this`, current character `c`, or an internal slot `r0`).
+or binds a manual constant / object slot (such as `this`, current character `c`, or an internal slot `g0`).
 
 **How to structure prose/DOM:**
 Write `The <dfn>name</dfn> is "<code>literal</code>".` (or a single `U+XXXX`, `0xHH`, integer, or boolean literal with no `<var>` or `<a>` references).
@@ -258,7 +429,7 @@ Bikeshed automatically infers `lean-kind="const"` and derives `lowerCamelCase` f
 **Generated Lean 4:**
 
 ```lean
-/-- Compiled from `widget.bs`:L25 (`#c-delim`). -/
+/-- Compiled from `widget.bs` (`#c-delim`). -/
 def defaultDelimiter : String :=
   ":"
 ```
@@ -267,7 +438,8 @@ def defaultDelimiter : String :=
 
 ```html
 <p>The <dfn export id="c-cur" lean-kind="const" lean-manual="c">c</dfn> is the current code point.</p>
-<p>A <dfn export id="slot-this" lean-kind="const" lean-manual="this">this</dfn> object has:</p>
+<p>The <dfn export id="c-eof" lean-kind="const" lean-manual="none">EOF code point</dfn> marks the end of input.</p>
+<p>Each widget object (referred to as <dfn id="slot-this" lean-kind="const" lean-manual="this">this</dfn> inside setter steps) has an associated:</p>
 <ul>
   <li><dfn export id="slot-gadget" lean-kind="const" lean-manual="g0">gadget</dfn>: a [=gadget=].</li>
 </ul>
@@ -305,27 +477,32 @@ Write a sentence defining membership with `U+XXXX` / `0xHH` literals, inclusive 
 
 ```html
 <p>A <dfn export id="s-digit">digit rune</dfn> is a [=rune=] in the range U+0030 (0) to U+0039 (9), inclusive.</p>
-<p>A <dfn export id="s-letter">lower rune</dfn> is a [=rune=] in the range U+0061 (a) to U+007A (z), inclusive.</p>
+<p>An <dfn export id="s-upper">upper rune</dfn> is a [=rune=] in the range U+0041 (A) to U+005A (Z), inclusive.</p>
+<p>A <dfn export id="s-lower">lower rune</dfn> is a [=rune=] in the range U+0061 (a) to U+007A (z), inclusive.</p>
 <p>An <dfn export id="s-alnum" lean-kind="set">alnum rune</dfn> is a [=digit rune=] or a [=lower rune=].</p>
 ```
 
 **Generated Lean 4:**
 
 ```lean
-/-- Compiled from `widget.bs`:L29 (`#s-digit`). -/
+/-- Compiled from `widget.bs` (`#s-digit`). -/
 def isDigitRune (c : Char) : Bool :=
   (0x0030 ≤ c.toNat && c.toNat ≤ 0x0039)
 
-/-- Compiled from `widget.bs`:L30 (`#s-letter`). -/
+/-- Compiled from `widget.bs` (`#s-upper`). -/
+def isUpperRune (c : Char) : Bool :=
+  (0x0041 ≤ c.toNat && c.toNat ≤ 0x005A)
+
+/-- Compiled from `widget.bs` (`#s-lower`). -/
 def isLowerRune (c : Char) : Bool :=
   (0x0061 ≤ c.toNat && c.toNat ≤ 0x007A)
 
-/-- Compiled from `widget.bs`:L31 (`#s-alnum`). -/
+/-- Compiled from `widget.bs` (`#s-alnum`). -/
 def isAlnumRune (c : Char) : Bool :=
   isDigitRune c || isLowerRune c
 ```
 
-*Optional polymorphic sets (for foundational library specs):*
+*Optional polymorphic sets (Proof engineer — for foundational library specs):*
 to make a section of sets generic over both `Char` and refined character types,
 put `lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)"` on the enclosing heading (`<h3>`) or `<dfn>`.
 
@@ -335,11 +512,11 @@ put `lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)"` on the enclo
 | --- | --- | --- |
 | `lean-kind="set"` | Compiles as a character/byte membership predicate and derives `is<PascalCase>` naming. | Inferred when `U+XXXX`/`0xHH` appears or inside a `set-family`; **explicit** for pure unions of sets or heading scopes. |
 | `lean-type` | Sets concrete element type (`Char`, `UInt8`, or shorthand `CharLike`). | Defaults to `Char` (or `UInt8` for `0xHH` byte sets); optional override (inheritable from a container with `lean-kind="set"`). |
-| `lean-params` | Explicit binder list for optional polymorphic `[CharLike C]` sets. | Inferred for concrete `Char`/`UInt8` sets; **explicit** for polymorphic binders (inheritable from a container with `lean-kind="set"`). |
+| `lean-params` *(Proof engineer)* | Explicit binder list for optional polymorphic `[CharLike C]` sets. | Inferred for concrete `Char`/`UInt8` sets; **explicit** for polymorphic binders (inheritable from a container with `lean-kind="set"`). |
 | `lean-value-type` | Lean value type when this set is referenced in type position (e.g. a refined subset represented as `Char`). | Optional (inferred from `lean-refined-type` if present). |
-| `lean-refined-type` | Also generates a proof-carrying refinement `structure` for values satisfying the set. | **Explicit** when a refinement struct is desired. |
+| `lean-refined-type` *(Proof engineer)* | Also generates a proof-carrying refinement `structure` for values satisfying the set. | **Explicit** when a refinement struct is desired. |
 | `lean-ctor` | Constructor name when this `set` is a member of a `set-family`. | Optional (defaults to lowerCamelCase of `<dfn>` text). |
-| `lean-deriving` | Overrides `deriving` clauses on the enclosing `set-family` enum if set on a member. | Optional override. |
+| `lean-deriving` *(Proof engineer)* | Overrides `deriving` clauses on the enclosing `set-family` enum if set on a member. | Optional override. |
 
 ---
 
@@ -364,11 +541,11 @@ and keeps member `lean-kind="set"` even when you supply `lean-ctor`.
 **Generated Lean 4:**
 
 ```lean
-/-- Compiled from `widget.bs`:L35 (`#s-mask-base`). -/
+/-- Compiled from `widget.bs` (`#s-mask-base`). -/
 def inBaseMask (c : Char) : Bool :=
   c == ' ' || c == '%'
 
-/-- Compiled from `widget.bs`:L36 (`#s-mask-ext`). -/
+/-- Compiled from `widget.bs` (`#s-mask-ext`). -/
 def inExtendedMask (c : Char) : Bool :=
   inBaseMask c || c == ':'
 
@@ -389,7 +566,7 @@ def EscapeMask.contains : EscapeMask → Char → Bool
 | --- | --- | --- |
 | `lean-kind="set-family"` | Marks the family umbrella `<dfn>`. | Inferred from `is a set of code points/bytes` or `is one of:`; optional override. |
 | `lean-type` | Element type passed to `.contains` (`Char` or `UInt8`). | Defaults to `Char`; optional override. |
-| `lean-deriving` | `deriving` clauses on the generated `inductive` (default `DecidableEq, Repr`). | Optional override. |
+| `lean-deriving` *(Proof engineer)* | `deriving` clauses on the generated `inductive` (default `DecidableEq, Repr`). | Optional override. |
 | `lean-ctor` *(on member `set`s)* | Names each enum constructor cleanly (e.g. `base`, `extended`). | Optional override (defaults to lowerCamelCase of member `<dfn>` text). |
 
 ---
@@ -418,17 +595,17 @@ Compiles a `Bool`-returning predicate over strings, lists, structs, or other val
 **Generated Lean 4 (key declarations):**
 
 ```lean
-/-- Compiled from `widget.bs`:L40 (`#p-token`). -/
+/-- Compiled from `widget.bs` (`#p-token`). -/
 def isTokenText (s : String) : Bool :=
   s.toList.all (fun c => isDigitRune c)
 
-/-- Refinement type compiled from `widget.bs`:L40 (`#p-token`). -/
+/-- Refinement type compiled from `widget.bs` (`#p-token`). -/
 structure TokenText where
   val : String
   valid : isTokenText val = true := by decide
 -- Plus generated `TokenText.ext`, `DecidableEq`, `Repr`, `Coe TokenText String`, `of?`, and `toList`.
 
-/-- Compiled from `widget.bs`:L41 (`#p-valid-code`). -/
+/-- Compiled from `widget.bs` (`#p-valid-code`). -/
 def isValidCode (s : String) : Bool :=
   (((s.toList.length) == 2)) && ((s.startsWith "w"))
 
@@ -436,7 +613,7 @@ def isValidCodeList (cs : List Char) : Bool :=
   isValidCode (String.ofList cs)
 ```
 
-*Optional polymorphic predicates:*
+*Optional polymorphic predicates (Proof engineer):*
 for reusable foundation specs whose string predicates should work over both `String` and refined string types,
 add `lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)"` on the `<dfn>`.
 
@@ -445,10 +622,10 @@ add `lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)"` on the `<
 | Attribute | Effect on `predicate` | Explicit vs. inferred |
 | --- | --- | --- |
 | `lean-kind="predicate"` | Marks a `Bool` predicate. | Inferred by default for declarative predicates; optional override. |
-| `lean-params` | Explicit parameter binders (only needed for optional polymorphic `{S C : Type} [StringLike S C] [CharLike C]` binders or type overrides). | Inferred for concrete subjects and `<type-ref> <var>`. |
-| `lean-refined-type` | Emits proof-carrying `structure <Ident>` + standard coercion/extensionality helpers. | **Explicit** when generating a refinement type. |
+| `lean-params` *(Proof engineer)* | Explicit parameter binders (only needed for optional polymorphic `{S C : Type} [StringLike S C] [CharLike C]` binders or type overrides). | Inferred for concrete subjects and `<type-ref> <var>`. |
+| `lean-refined-type` *(Proof engineer)* | Emits proof-carrying `structure <Ident>` + standard coercion/extensionality helpers. | **Explicit** when generating a refinement type. |
 | `lean-value-type` | Lean type used when the predicate `<dfn>` is referenced as a type noun. | Defaults to `<Namespace>.<RefinedType>` when `lean-refined-type` is set; optional override (e.g. `String`). |
-| `lean-list-helper` | Also emits `def <name> (cs : List Char) : Bool` on `<ul>`-based `String` predicates. | **Explicit** when a `List Char` wrapper is desired. |
+| `lean-list-helper` *(Proof engineer)* | Also emits `def <name> (cs : List Char) : Bool` on `<ul>`-based `String` predicates. | **Explicit** when a `List Char` wrapper is desired. |
 | `lean-context-params` | Ambient context parameters threaded to callers. | Propagated transitively from callees; optional override. |
 
 ---
@@ -475,7 +652,7 @@ and derives `lowerCamelCase` `data-lean-ctor` names (e.g. `empty-widget` → `em
 **Generated Lean 4:**
 
 ```lean
-/-- Compiled from `widget.bs`:L57. -/
+/-- Compiled from `widget.bs`. -/
 inductive ParseErr where
   | emptyWidget
   | badRune
@@ -494,30 +671,31 @@ def ParseErr.specName : ParseErr → String
 | `lean-kind="enum"` | Marks container as an enumeration. | Inferred on `<table>`/`<dl>`/`<ul>` with `lean-name` + `<dfn>`s; optional override. |
 | `lean-ctor` *(on member `<dfn>`)* | Overrides derived `lowerCamelCase` constructor name. | Optional override. |
 | `lean-spec-name-fn` *(on container)* | Emits `<Enum>.<fn> : <Enum> → String` returning each constructor's original `<dfn>` text. | **Explicit** when needed. |
-| `lean-deriving` *(on container)* | Overrides `deriving` clauses (default `DecidableEq, Repr`). | Optional override. |
+| `lean-deriving` *(on container; Proof engineer)* | Overrides `deriving` clauses (default `DecidableEq, Repr`). | Optional override. |
 
 ---
 
 ### 2.7 `sum`
 
-Compiles a prose tagged-union definition into a Lean `inductive`, `Inhabited` instance, per-variant `is<Ctor>` discriminators, and `@[simp]` constructor/complement lemmas that power flow-sensitive `match` narrowing.
+Compiles a prose tagged-union definition into a Lean `inductive`, `Inhabited` instance, and per-variant `is<Ctor>` discriminators
+(proof engineers: see [ADR 0009](decisions/0009-prose-sum-types-invariants-and-assert-proofs.md) for the automatically generated helper lemmas).
 
 **How to structure prose/DOM:**
-Write `A <dfn>parent name</dfn> is either a(n) <dfn for="parent name">variant name</dfn> (<payload type>) or a list of [zero or more] <elem type>s.` in a single `<p>`.
-Bikeshed detects `is either` together with a sibling `<dfn for="parent name">` and automatically infers `lean-kind="sum"` on both the parent and variant,
+Write `A <dfn>parent name</dfn> is either ... or ...` in a single `<p>` using sibling `<dfn for="parent name">` variant definitions (two or more named variants are supported, or a named variant paired with an unnamed `a list of [zero or more] <elem type>s` alternative, which defaults to constructor `.list`).
+Bikeshed detects `is either` together with a sibling `<dfn for="parent name">` and automatically infers `lean-kind="sum"` on both the parent and variants,
 deriving `data-lean-member-of` and `data-lean-ctor` (stripping trailing words shared with the parent name, so `raw payload` for `widget payload` becomes `.raw`).
 
 **Example `.bs`:**
 
 ```html
-<p>A <dfn export id="sum-payload" lean-name="Payload">widget payload</dfn> is either an
+<p>A <dfn export id="sum-payload" lean-name="Payload">widget payload</dfn> is either a
 <dfn export for="widget payload" id="sum-payload-raw">raw payload</dfn> (a [=string=]) or a list of zero or more [=string=]s.</p>
 ```
 
 **Generated Lean 4 (key declarations):**
 
 ```lean
-/-- Compiled from `widget.bs`:L71 (`#sum-payload`). -/
+/-- Compiled from `widget.bs` (`#sum-payload`). -/
 inductive Payload where
   | raw (val : String)
   | list (val : List String)
@@ -532,7 +710,6 @@ def Payload.isRaw : Payload → Bool
 def Payload.isList : Payload → Bool
   | .list _ => true
   | _ => false
--- Plus generated `@[simp]` constructor/complement lemmas for proof automation.
 ```
 
 **Relevant attributes:**
@@ -541,7 +718,7 @@ def Payload.isList : Payload → Bool
 | --- | --- | --- |
 | `lean-kind="sum"` | Compiles as a prose tagged union. | Inferred from `is either` + sibling `<dfn for="...">`; optional override (keep bare `lean` if in an unopted section). |
 | `lean-ctor` *(on variant `<dfn>`)* | Overrides derived constructor name. | Optional override. |
-| `lean-deriving` | Overrides `deriving` clauses (default `DecidableEq, Repr`). | Optional override. |
+| `lean-deriving` *(Proof engineer)* | Overrides `deriving` clauses (default `DecidableEq, Repr`). | Optional override. |
 
 ---
 
@@ -574,14 +751,14 @@ with its <dfn export id="lt-weight">default weight</dfn> (null or a number) in t
 **Generated Lean 4:**
 
 ```lean
-/-- Compiled from `widget.bs`:L63 (`#lt-weight`). -/
+/-- Compiled from `widget.bs` (`#lt-weight`). -/
 def defaultWeight (key : String) : Option Nat :=
   match key with
   | "alpha" => some 10
   | "beta" => none
   | _ => none
 
-/-- Compiled from `widget.bs`:L63 (`#lt-tag`). -/
+/-- Compiled from `widget.bs` (`#lt-tag`). -/
 def reservedTag (key : String) : Bool :=
   key == "alpha" || key == "beta"
 ```
@@ -609,18 +786,20 @@ Compiles a specification record into a Lean `structure` with typed fields, infer
    Write `<dl lean-name="CounterState">` containing `<dt><dfn>field</dfn></dt>` and `<dd>... initially ...</dd>` (multiple `<dt>`s may share one `<dd>`).
    Bikeshed infers `lean-kind="struct"` on the `<dl>` from `initially` in `<dd>` and derives `data-lean-field` and `data-lean-member-of` on each `<dt><dfn>`.
 
-**Example `.bs` (paragraph style):**
+**Example `.bs` (paragraph style, plus helper predicates used in later examples):**
 
 ```html
-<p>A <dfn export id="st-gadget" lean-name="Gadget" lean-deriving="DecidableEq, Repr, Inhabited">gadget</dfn> is a struct.</p>
+<p>A <dfn export id="st-gadget" lean-name="Gadget">gadget</dfn> is a struct.</p>
 <p>A [=gadget=]'s <dfn export for="gadget" id="f-gadget-tag">tag</dfn> is a [=string=]. It is initially the empty string.</p>
 <p>A [=gadget=]'s <dfn export for="gadget" id="f-gadget-payload">payload</dfn> is a [=widget payload=]. It is initially « ».</p>
+<p>A [=gadget=] <dfn export for="gadget" id="p-gadget-raw" lean-name="Gadget.hasRaw">has a raw payload</dfn> if its [=gadget/payload=] is a [=widget payload/raw payload=].</p>
+<p>A [=gadget=] <dfn export for="gadget" id="p-gadget-reserved" lean-name="Gadget.isReserved">is reserved</dfn> if its [=gadget/tag=] is a [=reserved tag=].</p>
 ```
 
 **Generated Lean 4:**
 
 ```lean
-/-- Compiled from `widget.bs`:L73. -/
+/-- Compiled from `widget.bs`. -/
 structure Gadget where
   tag : String := ""
   payload : Payload := .list []
@@ -639,7 +818,7 @@ structure Gadget where
 **Generated Lean 4:**
 
 ```lean
-/-- Compiled from `widget.bs`:L162. -/
+/-- Compiled from `widget.bs`. -/
 structure CounterState where
   total : Nat := 0
   deriving DecidableEq, Repr, Inhabited
@@ -651,7 +830,7 @@ structure CounterState where
 | --- | --- | --- |
 | `lean-kind="struct"` | Marks the struct `<dfn>` or `<dl>` container. | Inferred from `<dfn>X</dfn> is a struct` or `<dl lean-name="...">` with `initially` in `<dd>`; optional override. |
 | `lean-name` | Names the `structure` (defaults to `PascalCase` on `<dfn>`; **explicit** on `<dl>`). | Optional on `<dfn>`; **explicit** on `<dl>`. |
-| `lean-deriving` | Overrides `deriving` clauses (default `DecidableEq, Repr`, plus `Inhabited` when all fields have defaults). | Optional override. |
+| `lean-deriving` *(Proof engineer)* | Overrides `deriving` clauses (default `DecidableEq, Repr`, plus `Inhabited` when all fields have defaults). | Optional override. |
 | `lean-type` *(on field `<dfn>`)* | Overrides the inferred Lean type of a specific field. | Optional override. |
 | `lean-ignore` *(on field `<dfn>`)* | Omits a prose-only field from the generated `structure`. | Optional opt-out. |
 
@@ -679,14 +858,14 @@ Compiles an escaped or composite token unit used inside writing grammars (`lean-
 **Generated Lean 4:**
 
 ```lean
-/-- Compiled from `widget.bs`:L85 (`#u-esc`). -/
+/-- Compiled from `widget.bs` (`#u-esc`). -/
 def escapedRuneList (cs : List Char) : Bool :=
   Bikeshed2Lean.hasPairMatching '%' isDigitRune cs
 
 def escapedRune (s : String) : Bool :=
   escapedRuneList s.toList
 
-/-- Compiled from `widget.bs`:L86 (`#u-tok`). -/
+/-- Compiled from `widget.bs` (`#u-tok`). -/
 def tokenUnit (excluded : Char → Bool) (cs : List Char) : Bool :=
   Bikeshed2Lean.matchesEscapedUnits isLowerRune '%' isDigitRune excluded cs
 ```
@@ -701,7 +880,8 @@ def tokenUnit (excluded : Char → Bool) (cs : List Char) : Bool :=
 
 ### 2.11 `grammar`
 
-Compiles declarative writing-grammar rules into topologically ordered Lean 4 `Prop` definitions (`... (s : String) : Prop`),
+Compiles declarative writing-grammar rules into Lean 4 `Prop` definitions (`... (s : String) : Prop`),
+automatically ordered so rules can appear in any reading order in prose,
 with automatic `lean-context-params` propagation, optional `Option <Struct>` context discovery, and auto-detected piece-count measures.
 
 **How to structure prose/DOM:**
@@ -716,13 +896,17 @@ Supported grammar prose includes:
 - `<dl class="switch">` conditional branches,
 - negative lookaheads (`that does not start with ...`),
 - decimal ranges (`a decimal integer between 0 and 255, inclusive`),
-- predicate filters (`must be an [=oracle-accepted tag=]`),
-- optional context preconditions (`requires a non-null [=base gadget=]`, `when a non-null [=base gadget=] is given`, `switching on [=base gadget=]`, `if [=base gadget=] has ...`) — which automatically synthesize `(base : Option Gadget)` and propagate it to dependent rules without writing `lean-context-params`!
-- piece-count measure paragraphs (`The <dfn>piece count</dfn> of a [=valid chunks=] is the number of [=valid chunk=]s it contains[, plus 2].`), which automatically synthesize `(measure : Nat)` on subject rules.
+- predicate filters (`must be an [=oracle-accepted tag=]`, defined below using `accept tag` from [Section 3.4](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout)),
+- optional context preconditions (`requires a non-null [=base gadget=]`, `when a non-null [=base gadget=] is given`, `switching on [=base gadget=]`, `if [=base gadget=] has ...`, where `base gadget` is an optional [=gadget=] from [Section 2.9](#29-struct)) — which automatically synthesize `(base : Option Gadget)` and propagate it to dependent rules without writing `lean-context-params`,
+- piece-count measure paragraphs (`The <dfn>piece count</dfn> of a [=valid chunk list=] is the number of [=valid chunk=]s it contains[, plus 2].`), which automatically synthesize `(measure : Nat)` on subject rules.
 
 **Example `.bs`:**
 
 ```html
+<!-- Helper predicate and optional context noun used by the grammar below -->
+<p>A [=string=] <var>s</var> is an <dfn export id="p-oracle-tag">oracle-accepted tag</dfn> if running [=accept tag=] on <var>s</var> returns true.</p>
+<p>A <dfn export id="t-base-gadget">base gadget</dfn> is null or a [=gadget=].</p>
+
 <h3 id="sec-grammar" lean-kind="grammar">Writing Grammar</h3>
 
 <p>A <dfn export id="g-word">valid word</dfn> is one or more [=token unit=]s.</p>
@@ -736,25 +920,25 @@ Supported grammar prose includes:
 ```
 
 Notice that **zero** `lean-context-params` attributes are written here:
-`(oracle : TagOracle)` propagates automatically from `oracleAcceptedTag` (which calls `accept tag`),
-and `(base : Option Gadget)` is discovered automatically from `requires a non-null [=base gadget=]` and propagated to `ValidWidgetString`!
+`(oracle : TagOracle)` propagates automatically from `oracleAcceptedTag` (which calls `accept tag`, defined in [Section 3.4](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout)),
+and `(base : Option Gadget)` is discovered automatically from `requires a non-null [=base gadget=]` and propagated to `ValidWidgetString`.
 
 **Generated Lean 4:**
 
 ```lean
-/-- Compiled from `widget.bs`:L99 (`#g-word`). -/
+/-- Compiled from `widget.bs` (`#g-word`). -/
 def ValidWord (s : String) : Prop :=
   tokenUnit (fun _ => false) s.toList = true ∧ s ≠ ""
 
-/-- Compiled from `widget.bs`:L100 (`#g-tag`). -/
+/-- Compiled from `widget.bs` (`#g-tag`). -/
 def ValidTag (oracle : TagOracle) (s : String) : Prop :=
   oracleAcceptedTag oracle s = true
 
-/-- Compiled from `widget.bs`:L101 (`#g-rel`). -/
+/-- Compiled from `widget.bs` (`#g-rel`). -/
 def RelativeWidgetString (oracle : TagOracle) (base : Option Gadget) (s : String) : Prop :=
   base.isSome = true ∧ (∃ (s1 : String) (s2 : String), (ValidTag oracle s1) ∧ (ValidWord s2) ∧ s = s1 ++ "/" ++ s2)
 
-/-- Compiled from `widget.bs`:L102 (`#g-widget`). -/
+/-- Compiled from `widget.bs` (`#g-widget`). -/
 def ValidWidgetString (oracle : TagOracle) (base : Option Gadget) (s : String) : Prop :=
   (ValidTag oracle s) ∨ (RelativeWidgetString oracle base s)
 ```
@@ -773,13 +957,13 @@ keep the readable prose and bind it via `lean-manual` (or skip it with `lean-ign
 
 ### 2.12 `algorithm`
 
-Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>` definitions, single-sentence imperative or declarative `<p>` algorithms, and anonymous `<div algorithm="... setter">` blocks into total Lean 4 `def`s.
+Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>` definitions, single-sentence imperative or declarative `<p>` algorithms, and anonymous `<div algorithm="... setter">` blocks into Lean 4 `def`s.
 
 **How to structure prose/DOM:**
 - **`lean-kind="algorithm"`** is inferred automatically on `<div algorithm>` (without a state-machine `<dl>`), `<hN dfn algorithm>`, `<ol>`-backed `<p>`s, `To <dfn>...</dfn>` paragraphs, and value-returning declarative `<p>`s (`is the result of ...`, `<obj>'s <dfn>...</dfn> is the ...`).
 - **`lean-params`** is inferred from `<type-ref> <var>`, `<Container> of <Elem> <var>`, plain-text type phrases, `<var>` nested inside `<dfn>`, `<var>` names matching registered concrete types, `(default ...)` optional parameters, and Web IDL setter slots (`[=this=]'s [=gadget=]` + `the given value`).
-  Supply explicit `lean-params` when you need polymorphic `{α : Type}` / `[StringLike S C]` binders, custom parameter types overriding the prose noun, or `<var ignore>` / handler-state conventions.
-- **`lean-effect`** is inferred via a call-graph fixpoint across all 8 effects:
+  Supply explicit `lean-params` when you need polymorphic `{α : Type}` / `[StringLike S C]` binders, custom parameter types overriding the prose noun, or `<var ignore>` (Bikeshed's syntax for a variable name that is not referenced again in the algorithm) / handler-state conventions.
+- **`lean-effect`** is inferred automatically across callers and callees:
   1. `except`: throws an exception (`throw a [=RangeError=]`), inferring the error type from the thrown `<type-ref>`.
   2. `parse`: records an error enum constructor or transitively calls a `parse` algorithm, inferring the error enum type automatically.
   3. `option`: returns `failure` (without error constructors) or transitively calls an `option` algorithm.
@@ -792,20 +976,25 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
   Supply explicit `lean-ret` for refined return-type upgrades (such as upgrading `String` to a generated refinement type like `TokenText`), polymorphic return types, or dependent return types.
 - **`lean-state-type`** (on non-state-machine algorithms) is inferred from a local `<dl>` struct placed between a heading-hosted `<hN dfn algorithm>` and its `<ol>`, or from bare (non-possessive) references to fields of a unique local struct inside the `<ol>`.
 - **`lean-context-params`** propagates transitively across every caller (algorithms, setters, state machines, and grammar rules) from a single root declaration.
+- **`lean-injectable`** is optional and mainly useful for proof engineers:
+  put it on an algorithm that calls a helper (`#target-id`) when proofs or callers need to substitute a different implementation of that helper without rewriting the algorithm.
 
 **Example `.bs` (covering `lean-elem-fn`, `mut-pos`, `mut-self` + leading `Assert:`, `parse` + `lean-injectable` + propagated `oracle`, `except`, and heading-hosted `<h4 dfn algorithm>` + `<dl>` struct):**
 
 ```html
 <!-- Single-sentence range-shift with lean-elem-fn -->
-<p>To <dfn export id="op-lower" lean-name="lowercaseString" lean-elem-fn="lowerRune">lowercase</dfn> a [=string=], replace all [=upper rune=]s in the string with their corresponding code point in [=lower rune=].</p>
+<p>To <dfn export id="op-lower" lean-name="lowercaseString" lean-elem-fn="lowerRune">lowercase</dfn> a [=string=], replace all [=upper rune=]s in the string with their corresponding [=lower rune=]s.</p>
 
 <!-- Inferred mut-pos -->
 <div algorithm>
-<p>To <dfn export id="op-collect-digits">collect digits</dfn> from a [=string=] <var>input</var> given a [=position variable=] <var>position</var>:</p>
+<p>To <dfn export id="op-collect-digits">collect digits</dfn> from a [=string=] <var>input</var> given a position variable <var>position</var>:</p>
 <ol>
   <li>Let <var>result</var> be the empty string.</li>
-  <li>While <var>position</var> is not past the end of <var>input</var> and the code point at <var>position</var> in <var>input</var> is a [=digit rune=]:
-    <p class="note">Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.</p>
+  <li>
+    <p>While <var>position</var> is not past the end of <var>input</var> and the code point at <var>position</var> in <var>input</var> is a [=digit rune=]:</p>
+
+    Note: Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.
+
     <ol>
       <li>Append the code point at <var>position</var> in <var>input</var> to <var>result</var>.</li>
       <li>Advance <var>position</var> by 1.</li>
@@ -815,11 +1004,11 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
 </ol>
 </div>
 
-<!-- Inferred mut-self with leading Assert: proof parameter + preservation theorem -->
+<!-- Inferred mut-self with leading Assert: proof parameter -->
 <div algorithm>
 <p>To <dfn export id="op-shorten" lean-name="Gadget.shorten">shorten</dfn> a [=gadget=] <var>g</var>:</p>
 <ol>
-  <li>Assert: <var>g</var> does not have a [=gadget/raw payload=].</li>
+  <li>Assert: <var>g</var> does not [=gadget/has a raw payload|have a raw payload=].</li>
   <li>Let <var>items</var> be <var>g</var>'s [=gadget/payload=].</li>
   <li>Remove <var>items</var>'s last item, if any.</li>
 </ol>
@@ -829,13 +1018,13 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
 <div algorithm>
 <p>To <dfn export id="op-parse-tag">parse tag</dfn> given a [=string=] <var>input</var>:</p>
 <ol>
-  <li>If <var>input</var> is the empty string, then [=empty-widget=] error, return failure.</li>
-  <li>If the result of running [=accept tag=] on <var>input</var> is false, then [=bad-rune=] error, return failure.</li>
+  <li>If <var>input</var> is the empty string, then record an [=empty-widget=] error and return failure.</li>
+  <li>If the result of running [=accept tag=] on <var>input</var> is false, then record a [=bad-rune=] error and return failure.</li>
   <li>Return <var>input</var>.</li>
 </ol>
 </div>
 
-<div algorithm lean-injectable="#op-parse-tag:tagFn:TagOracle → String → ParseOutcome ParseErr String">
+<div algorithm lean-injectable="#op-parse-tag:tagFn:TagOracle → String → Bikeshed2Lean.ParseOutcome ParseErr String">
 <p>To <dfn export id="op-parse-labeled">parse labeled</dfn> given a [=string=] <var>input</var>:</p>
 <ol>
   <li>Return the result of running [=parse tag=] on <var>input</var>.</li>
@@ -852,15 +1041,15 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
 </div>
 
 <!-- Heading-hosted algorithm with inferred lean-state-type from sibling <dl> -->
-<h4 dfn algorithm export id="op-step-counter" lean-name="stepCounter" lean-params="(st : CounterState) (b : UInt8)" lean-ret="Nat × CounterState">Step counter</h4>
-<p>A counter has an associated:</p>
-<dl lean-name="CounterState">
-  <dt><dfn id="cs-total">total</dfn></dt>
+<h4 dfn algorithm export id="op-step-tracker" lean-name="stepTracker" lean-params="(st : StepTracker)" lean-ret="Nat × StepTracker">Step tracker</h4>
+<p>Each tracker maintains an associated:</p>
+<dl lean-name="StepTracker">
+  <dt><dfn id="st-steps">steps</dfn></dt>
   <dd>A number, initially 0.</dd>
 </dl>
 <ol>
-  <li>Set [=total=] to [=total=] + 1.</li>
-  <li>Return [=total=].</li>
+  <li>Set [=steps=] to [=steps=] + 1.</li>
+  <li>Return [=steps=].</li>
 </ol>
 ```
 
@@ -878,7 +1067,7 @@ def Gadget.shorten (g : Gadget) (_h_assert_1 : Gadget.hasRaw g = false) : Gadget
 def parseTag (oracle : TagOracle) (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String := ...
 
 def parseLabeledWith
-    (tagFn : TagOracle → String → ParseOutcome ParseErr String)
+    (tagFn : TagOracle → String → Bikeshed2Lean.ParseOutcome ParseErr String)
     (oracle : TagOracle) (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String := ...
 
 def parseLabeled (oracle : TagOracle) (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String :=
@@ -886,39 +1075,44 @@ def parseLabeled (oracle : TagOracle) (input : String) : Bikeshed2Lean.ParseOutc
 
 def requireNonEmpty (input : String) : Except String String := ...
 
-def stepCounter (st : CounterState) (_b : UInt8) : Nat × CounterState := ...
+def stepTracker (st : StepTracker) : Nat × StepTracker := ...
 ```
+
+> [!WARNING]
+> **Leading `Assert:` steps add caller proof obligations.**
+> Any `Assert:` step at the start of an algorithm's `<ol>` (like `Gadget.shorten` above) becomes an extra proof parameter on the generated Lean function that every caller must satisfy.
+> If an assertion is only a human sanity check that callers are not meant to prove formally, mark that specific list item `<li lean-ignore>` (see [Section 3.2](#32-normative-invariant-blocks-and-assert-steps)).
 
 **Relevant attributes:**
 
 | Attribute | Effect on `algorithm` | Explicit vs. inferred |
 | --- | --- | --- |
 | `lean-kind="algorithm"` | Compiles as a Lean `def`. | Inferred on `<div algorithm>`, `<hN dfn algorithm>`, `<ol>`-backed `<p>`, and `To <dfn>`; **explicit** only to override an enclosing `grammar`/`set` scope or on `lean-manual`. |
-| `lean-params` | Explicit parameter binder list. | Inferred for concrete `<type-ref> <var>`, `<Container> of <Elem>`, setters, and subjects; **explicit** for polymorphic `{...}` binders or type overrides. |
-| `lean-ret` | Return payload type (inside `Option`/`Except`/`ParseOutcome`/`× Nat` for effectful algorithms). | Inferred from header prose, `<ol>` returns, and effect defaults; **explicit** for refined return upgrades or polymorphic/dependent return types. |
-| `lean-effect` | Calling convention (`pure`, `option`, `except`, `parse`, `mut-pos`, `mut-self`, `mut-queue`). | Inferred for all except `mut-queue`; optional override. |
+| `lean-params` *(Proof engineer for polymorphic binders)* | Explicit parameter binder list. | Inferred for concrete `<type-ref> <var>`, `<Container> of <Elem>`, setters, and subjects; **explicit** for polymorphic `{...}` binders or type overrides. |
+| `lean-ret` *(Proof engineer for refined/dependent returns)* | Return payload type (inside `Option`/`Except`/`ParseOutcome`/`× Nat` for effectful algorithms). | Inferred from header prose, `<ol>` returns, and effect defaults; **explicit** for refined return upgrades or polymorphic/dependent return types. |
+| `lean-effect` *(Proof engineer for `mut-queue`)* | Calling convention (`pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, `mut-queue`). | Inferred for all except `mut-queue`; optional override. |
 | `lean-context-params` | Ambient parameters threaded into this function and all callers. | Propagated transitively; **explicit** only at the root declaration (usually a `lean-manual` oracle helper). |
 | `lean-state-type` | Local state struct name for bare field reads/writes. | Inferred from sibling `<dl>` struct or unique bare local struct field refs; optional override. |
 | `lean-type` *(on `<var>`)* | Overrides a local or parameter `<var>`'s type (e.g. `lean-type="Int"` for signed countdowns). | Optional override. |
-| `lean-elem-fn` | Also emits the element-level helper on range-shift sequence transforms. | **Explicit** when the helper is desired. |
-| `lean-list-helper` | Also emits a `List Char` helper on byte-hex formatting algorithms. | **Explicit** when the helper is desired. |
-| `lean-injectable` | Syntax `"#target-id:paramName:ParamType[:wrapperName]"`; emits `<wrapperName>` (default `<name>With`) taking `paramName` plus default `<name>`. | **Explicit** when dependency injection is desired. |
+| `lean-elem-fn` *(Proof engineer)* | Also emits the element-level helper on range-shift sequence transforms. | **Explicit** when the helper is desired. |
+| `lean-list-helper` *(Proof engineer)* | Also emits a `List Char` helper on byte-hex formatting algorithms. | **Explicit** when the helper is desired. |
+| `lean-injectable` *(Proof engineer)* | Syntax `"#target-id:paramName:ParamType[:wrapperName]"`; emits `<wrapperName>` (default `<name>With`) taking `paramName` plus default `<name>`, letting callers or proofs swap out `#target-id`. | **Explicit** when dependency injection is desired. |
 | `lean-ignore` *(on `<li>`)* | Skips an individual step inside `<ol>`. | Optional opt-out. |
 
 ---
 
 ### 2.13 `state-machine`
 
-Compiles a `<div algorithm>` containing a `<dl class="switch">` (or `<dl>` introduced by `state machine` prose) into:
-- a state enum (`<StateType>`) with `rank` from the visible `Termination:` note,
-- a local environment `structure` (`<EnvType>`, derived deterministically from `state_type`: `<Prefix>Env` when `state_type` ends with `State` and has length `> 5`, otherwise `<state_type>Env`) synthesized from pre-loop variables,
-- per-state `StepM` handlers and proven `StateStepProgress` / `StateStepProgressInv` lemmas via `spec_advances`, and
-- a total driver (`Bikeshed2Lean.runStateMachine`, or state-indexed `Bikeshed2Lean.runStateMachineInv` with `<driver>_stateAssert`, `<driver>_inv`, `<driver>_initPre`, and `<driver>_InvBundle` whenever the primary struct has an `Invariant:` or the machine has `<ol>`/`<dd>` `Assert:` steps).
+Compiles a `<div algorithm>` containing a `<dl class="switch">` (or `<dl>` introduced by `state machine` prose) into a state enum (`<StateType>` with `rank` from the visible `Termination:` note),
+a local environment record (`<EnvType>`) holding the pre-loop variables,
+per-state step handlers with machine-checked termination,
+and a driver function.
+*(Proof engineers: see [ADR 0004](decisions/0004-polymorphic-state-machine-and-parser-dialect.md) and [ADR 0009](decisions/0009-prose-sum-types-invariants-and-assert-proofs.md) for the generated `StepM` handlers, progress lemmas, and state-invariant bundles.)*
 
 **How to structure prose/DOM:**
 - Write a `<div algorithm>` containing `switching on <var>state</var>` followed by a `<dl class="switch">` whose `<dt><dfn>` elements name each state (multiple `<dt>`s may share a single `<dd>`).
 - Bikeshed infers `lean-kind="state-machine"` automatically on the `<div algorithm>` and normalizes every `<dt><dfn>` state with `data-lean-kind="enum"`, `data-lean-member-of="<StateType>"`, and `data-lean-ctor` (stripping any trailing word `state`).
-- Provide the visible `<p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: ...</p>` note right above the `<dl>`.
+- Provide the visible termination note (`Note: Termination: ...` or `<p class="note">Termination: ...</p>`) right above the `<dl>` giving a numeric rank for each state.
 - Error enum types and `lean-context-params` are inferred automatically from referenced error constructors and callees.
 
 **Example `.bs`:**
@@ -930,15 +1124,18 @@ Compiles a `<div algorithm>` containing a `<dl class="switch">` (or `<dl>` intro
   <li>Let <var>gadget</var> be a new [=gadget=].</li>
   <li>Let <var>buffer</var> be the empty string.</li>
   <li>Let <var>state</var> be [=tag state=].</li>
+  <li>Let <var>pointer</var> be a pointer for <var>input</var>, and let [=c=] be the code point at <var>pointer</var> within <var>input</var> (or the [=EOF code point=] when past the end), advancing <var>pointer</var> by 1 after each iteration.</li>
   <li>
     <p>Keep running the following state machine by switching on <var>state</var>:</p>
-    <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: tag state = 2, body state = 1.</p>
+
+    Note: Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: tag state = 2, body state = 1.
+
     <dl class="switch">
       <dt><dfn id="st-tag">tag state</dfn></dt>
       <dd>
         <ol>
           <li>Assert: <var>buffer</var> is a [=token text=].</li>
-          <li>If [=c=] is the EOF code point, then set <var>gadget</var>'s [=gadget/tag=] to <var>buffer</var> and return.</li>
+          <li>If [=c=] is the [=EOF code point=], then set <var>gadget</var>'s [=gadget/tag=] to <var>buffer</var> and return.</li>
           <li>Otherwise, if [=c=] is U+003A (:):
             <ol>
               <li>Set <var>gadget</var>'s [=gadget/tag=] to <var>buffer</var>.</li>
@@ -953,7 +1150,7 @@ Compiles a `<div algorithm>` containing a `<dl class="switch">` (or `<dl>` intro
       <dt><dfn id="st-body">body state</dfn></dt>
       <dd>
         <ol>
-          <li>If [=c=] is the EOF code point, then return.</li>
+          <li>If [=c=] is the [=EOF code point=], then return.</li>
           <li>Otherwise, append [=c=] to <var>buffer</var>.</li>
         </ol>
       </dd>
@@ -967,7 +1164,7 @@ Compiles a `<div algorithm>` containing a `<dl class="switch">` (or `<dl>` intro
 **Generated Lean 4 (key declarations):**
 
 ```lean
-/-- State enum for `parseWidget` (`widget.bs`:L173). -/
+/-- State enum for `parseWidget` (`widget.bs`). -/
 inductive WidgetState where
   | tag
   | body
@@ -982,9 +1179,7 @@ structure WidgetEnv where
   buffer : String := ""
   deriving Repr
 
--- Plus generated per-state step handlers, termination proofs, and invariant bundle:
-def parseWidgetWith (w : parseWidgetWith_InvBundle) (input : String) :
-    Bikeshed2Lean.StateMachineResult ParseErr WidgetEnv := ...
+-- Plus per-state step handlers, termination proofs, and the `parseWidget` driver function.
 ```
 
 **Relevant attributes:**
@@ -992,10 +1187,10 @@ def parseWidgetWith (w : parseWidgetWith_InvBundle) (input : String) :
 | Attribute | Effect on `state-machine` | Explicit vs. inferred |
 | --- | --- | --- |
 | `lean-kind="state-machine"` | Compiles as a state-machine driver + step handlers. | Inferred from `<dl class="switch">` or `state machine` `<dl>` with `<dt><dfn>` states; optional override. |
-| `lean-state-type` | Names the generated state enum (propagated as `data-lean-member-of` to `<dt><dfn>` states) and determines the generated environment struct name (`<Prefix>Env` if ending in `State` with length `> 5`, e.g. `WidgetState` → `WidgetEnv`, otherwise `<state_type>Env`). | Optional (defaults from algorithm name); **explicit** to choose a clean type pair like `WidgetState` / `WidgetEnv`. |
+| `lean-state-type` | Names the generated state enum (propagated as `data-lean-member-of` to `<dt><dfn>` states) and derives the environment struct name (e.g., `WidgetState` → `WidgetEnv`). | Optional (defaults from algorithm name); **explicit** to choose a clean type pair like `WidgetState` / `WidgetEnv`. |
 | `lean-params` | Explicit driver parameter binders (including `(default ...)` optional args). | Inferred from header `<p>`; optional override. |
 | `lean-context-params` | Ambient parameters threaded to step handlers and driver. | Propagated transitively from callees; optional override. |
-| `lean-injectable` | Emits an injectable `<name>With` variant replacing a called parser with a parameter. | **Explicit** when dependency injection is desired. |
+| `lean-injectable` *(Proof engineer)* | Emits an injectable `<name>With` variant replacing a called parser with a parameter. | **Explicit** when dependency injection is desired. |
 | `lean-ctor` *(on `<dt><dfn>`)* | Overrides derived state constructor name (which strips trailing `state`). | Optional override. |
 | `lean-ignore` *(on `<li>`)* | Skips an individual step. | Optional opt-out. |
 
@@ -1017,34 +1212,34 @@ Bikeshed automatically infers `lean-kind="alias"` for all four standard spec idi
 
 ```html
 <p>A [=string=] <var>input</var> <dfn export id="p-is-empty-tok">is blank</dfn> if <var>input</var> is the empty string.
-A [=string=] <var>input</var> <dfn export id="p-is-not-empty-tok">is not blank</dfn> if it is not [=is blank=].</p>
-<p><dfn export id="a-syn-blank">is empty text</dfn> is a synonym for [=is blank=].</p>
+A [=string=] <var>input</var> <dfn export id="p-is-not-empty-tok">is not blank</dfn> if it is not [=is blank|blank=].</p>
+<p>An <dfn export id="a-syn-blank" lean-name="isEmptyText">empty text</dfn> is a synonym for a [=string=] that [=is blank=].</p>
 
 <p>A [=list=] <var>small</var> is a <dfn export id="p-subset" lean-name="isSubset" lean-params="{α : Type} [BEq α] (small : List α) (big : List α)">subset</dfn> of another [=list=] <var>big</var>
 (and conversely, <var>big</var> is a <dfn export id="a-superset" lean-name="isSuperset">superset</dfn> of <var>small</var>)
-if, for each <var>item</var> of <var>small</var>, <var>big</var> [=contains=] <var>item</var>.</p>
+if, for each <var>item</var> of <var>small</var>, <var>big</var> [=list/contains=] <var>item</var>.</p>
 ```
 
 **Generated Lean 4:**
 
 ```lean
-/-- Compiled from `widget.bs`:L48 (`#p-is-empty-tok`). -/
+/-- Compiled from `widget.bs` (`#p-is-empty-tok`). -/
 def isBlank (input : String) : Bool :=
   (input == "")
 
-/-- Compiled from `widget.bs`:L49 (`#p-is-not-empty-tok`). -/
+/-- Compiled from `widget.bs` (`#p-is-not-empty-tok`). -/
 def isNotBlank (input : String) : Bool :=
   !(isBlank input)
 
-/-- Compiled from `widget.bs`:L50 (`#a-syn-blank`). -/
+/-- Compiled from `widget.bs` (`#a-syn-blank`). -/
 def isEmptyText (input : String) : Bool :=
   isBlank input
 
-/-- Compiled from `widget.bs`:L53 (`#p-subset`). -/
+/-- Compiled from `widget.bs` (`#p-subset`). -/
 def isSubset {α : Type} [BEq α] (small : List α) (big : List α) : Bool :=
   (small).all (fun item => (big.contains item))
 
-/-- Compiled from `widget.bs`:L53 (`#a-superset`). -/
+/-- Compiled from `widget.bs` (`#a-superset`). -/
 def isSuperset {α : Type} [BEq α] (big : List α) (small : List α) : Bool :=
   isSubset small big
 ```
@@ -1061,45 +1256,47 @@ def isSuperset {α : Type} [BEq α] (big : List α) (small : List α) : Bool :=
 
 ### 3.1 `Termination:` Notes
 
-Lean 4 requires every recursive `while` loop and state machine to be total.
-`bikeshed2lean` reads visible `<p class="note">Termination: ...</p>` elements (placed inside the `<li>` containing a `While` loop, or right before a state machine's `<dl class="switch">`) and fails closed if a loop lacks one.
-Both Unicode minus (`−`, U+2212) and ASCII hyphen (`-`) are accepted.
+Every opted-in algorithm step beginning "While" and every state machine needs a visible note explaining why it ends (loops written with "For each" over a finite sequence do not need one).
+The note stays visible to human readers by design so termination reasoning is part of the published specification;
+`bikeshed2lean` parses the note against the fixed forms below (not arbitrary free-form prose), looking inside the `<li>` containing a "While" step (or right before a state machine's `<dl class="switch">`), and exits `1` with `CompileError: <file>:<line>: ...` if a required note is missing or unrecognized.
+Both Bikeshed's Markdown shorthand (`Note: Termination: ...`, separated by blank lines inside a list item) and `<p class="note">Termination: ...</p>` are accepted,
+as are both Unicode minus (`−`, U+2212) and ASCII hyphen (`-`).
 
-All **6** recognized `Termination:` forms (parsed in `b2l/stmt.py`):
+Recognized `Termination:` forms:
 
 1. **State-machine lexicographic measure** *(state machines only)*:
-   ```html
-   <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: tag state = 2, body state = 1.</p>
+   ```markdown
+   Note: Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: tag state = 2, body state = 1.
    ```
    Accepts `remaining code points`, `remaining bytes`, or `remaining items`.
    The state names must match the `<dt><dfn>` texts in the `<dl>` (case-insensitively), and the integers become `<StateType>.rank`.
 
-2. **Remaining elements in a sequence** *(pure `mut-pos` and `ParseM` loops)*:
-   ```html
-   <p class="note">Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.</p>
+2. **Remaining elements in a sequence** *(pure `mut-pos` and `parse` loops)*:
+   ```markdown
+   Note: Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.
    ```
    Accepts `remaining bytes`, `remaining code points`, `remaining code units`, or `remaining items` (with optional `the number of`).
 
 3. **Bounded subtraction (`N − var`)**:
-   ```html
-   <p class="note">Termination: each iteration strictly decreases 8 − <var>slotIndex</var>.</p>
+   ```markdown
+   Note: Termination: each iteration strictly decreases 8 − <var>slotIndex</var>.
    ```
 
 4. **Queue consumer with optional pending error** *(paired with `lean-effect="mut-queue"` calls)*:
-   ```html
-   <p class="note">Termination: each iteration strictly decreases the length of <var>itemQueue</var> plus 1 if <var>pendingError</var> is non-null.</p>
+   ```markdown
+   Note: Termination: each iteration strictly decreases the length of <var>itemQueue</var> plus 1 if <var>pendingError</var> is non-null.
    ```
 
 5. **Sequence length difference (`length − var`, with optional `+ N` offset and optional linked `length` function)**:
-   ```html
-   <p class="note">Termination: each iteration strictly decreases <var>input</var>'s [=code point length=] + 1 − <var>position</var>.</p>
+   ```markdown
+   Note: Termination: each iteration strictly decreases <var>input</var>'s [=code point length=] + 1 − <var>position</var>.
    ```
    Also accepts `the [code point] length of <var>input</var> [+ N] − <var>position</var>`.
-   When `length` or `code point length` is an `<a>` link to a compiled length function, `bikeshed2lean` emits calls to that linked function in the termination proof.
+   When `length` or `code point length` is an `<a>` link to a compiled length function, `bikeshed2lean` emits calls to that linked function in the termination proof in `Generated.lean`.
 
 6. **Direct decreasing variable** *(supports `Nat` and signed `Int`, emitting `.toNat` for `Int` variables compared with `< 0` or annotated `lean-type="Int"`)*:
-   ```html
-   <p class="note">Termination: each iteration strictly decreases <var>remaining</var>.</p>
+   ```markdown
+   Note: Termination: each iteration strictly decreases <var>remaining</var>.
    ```
 
 ---
@@ -1112,19 +1309,19 @@ Patched Bikeshed adds a dedicated `.invariant` block (leaving `<assert>` and inl
 Plain Markdown `Invariant:` works **anywhere** in a specification—even outside an opted-in section—whenever its subject is an opted-in local `struct` or `sum` (including manual disjoint-union `type`s and intermediate unions, or when citing a variant directly):
 
 ```markdown
-Invariant: A [=is reserved|reserved=] [=gadget=]'s [=gadget/payload=] is always a list, i.e., it is never a [=widget payload/raw payload=].
+Invariant: A [=gadget/is reserved|reserved=] [=gadget=]'s [=gadget/payload=] is always a list, i.e., it is never a [=widget payload/raw payload=].
 ```
 
-- You do **not** need `<p class="invariant" lean>` outside opted-in sections unless you want a fail-closed check that the block's subject resolves.
+- Plain Markdown `Invariant:` compiles automatically even outside opted-in sections; add `<p class="invariant" lean>` only if you want `bikeshed2lean` to error when the block's subject does not resolve to an opted-in local type.
 - Add `lean-ignore` to an individual `.invariant` block (or an enclosing heading/section) to skip a prose-only invariant.
 - Explanatory `, i.e., ...` glosses are stripped automatically, so editors can keep human-readable clarifications alongside normative prose.
-- **Do not distort prose for the compiler:** if an invariant cannot be stated cleanly in natural prose, mark it `lean-ignore` and record the corresponding property in `<Namespace>/Spec.lean` or `Solution.lean`.
+- **Do not distort prose for the compiler:** if an invariant cannot be stated cleanly in natural prose, mark it `lean-ignore` and record the corresponding property in [`<Namespace>/Spec.lean` or `Solution.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout).
 
 Bikeshed renders `.invariant` with its built-in `style-invariant` stylesheet (customizable via `Invariant Class`).
-`bikeshed2lean` resolves the subject local `struct` or `sum` (including manual sum types defined by disjoint-union prose such as `A <dfn>T</dfn> is a <V1>, ..., or a <Vk>.`, with optional `lean-ctor` overrides, or intermediate union types forwarding to sub-variants) and compiles every active `.invariant` block for that type into `<Type>.Invariant`, scheduled topologically after all helper predicates and grammar rules it references and before state-machine/setter callers:
+`bikeshed2lean` resolves the subject local `struct` or `sum` (including manual sum types defined by disjoint-union prose such as `A <dfn>T</dfn> is a <V1>, ..., or a <Vk>.`, with optional `lean-ctor` overrides, or intermediate union types forwarding to sub-variants) and compiles every active `.invariant` block for that type into `<Type>.Invariant`, ordered automatically after any helper predicates and grammar rules it references and before state-machine/setter callers:
 
 ```lean
-/-- Invariant compiled from `widget.bs`:L81. -/
+/-- Invariant compiled from `widget.bs`. -/
 def Gadget.Invariant (u : Gadget) : Prop :=
   (Gadget.isReserved u = true → Payload.isList u.payload = true)
 ```
@@ -1148,17 +1345,22 @@ Type invariants describe completed, post-parse records:
 state-machine parsers assume the invariant on read-only base inputs and entry records,
 not on the mutating output record mid-parse while its fields are still being populated.
 
-Opted-in `.invariant` blocks are fail-closed:
-if an opted-in `.invariant` does not reference a local `struct` or `sum` type (or contains unrecognized prose), compilation fails with a `CompileError` unless you mark the block `lean-ignore`.
+Opted-in `.invariant` blocks are strictly checked:
+if an opted-in `.invariant` does not reference a local `struct` or `sum` type (or contains unrecognized prose), `bikeshed2lean` exits `1` with `CompileError: <file>:<line>: ...` unless you mark the block `lean-ignore`.
 
 #### Algorithm `Assert:` Steps
 
-`bikeshed2lean` compiles normative `Assert:` list items fail-closed in three contexts:
+> [!WARNING]
+> **Leading `Assert:` steps change the Lean function signature.**
+> Any `Assert:` step placed before the first non-assert step in an algorithm's `<ol>` becomes an explicit proof parameter that every caller must prove.
+> If an assertion is meant only as prose documentation rather than a formal caller precondition, mark that list item `<li lean-ignore>`.
+
+`bikeshed2lean` compiles normative `Assert:` list items in three contexts (exiting `1` with `CompileError: <file>:<line>: ...` if an assertion cannot be compiled):
 
 1. **Leading algorithm `Assert:` steps** (before the first non-assert step in an `<ol>`):
    compiled into proof parameters (`(_h_assert_1 : ...)`) on the generated Lean function (with automatic proof discharge at call sites when possible).
-   For `mut-self` algorithms asserting a struct sum-predicate (like `Gadget.shorten` above),
-   `bikeshed2lean` automatically narrows the sum field and emits a preservation theorem.
+   For `mut-self` algorithms asserting a struct sum-predicate (like `Gadget.shorten` in [Section 2.12](#212-algorithm)),
+   `bikeshed2lean` automatically narrows the sum field and emits a preservation theorem in `Generated.lean`.
 2. **Mid-algorithm `Assert:` steps** (inside a loop or branch):
    compiled into an inline proof step (including closed `set-family` inclusion checks).
 3. **State-machine `<ol>` and `<dd>` `Assert:` steps:**
@@ -1179,11 +1381,82 @@ Unannotated `.theorem` blocks remain prose-only and are ignored by `bikeshed2lea
 Spec editors write clear, human-readable theorem statements;
 proof engineers opt them into Lean verification, add internal `lean-signature` escape hatches only where prose alone is insufficient, and write the proofs in `<NS>/Solution.lean` (never twist specification prose just to match a prose pattern).
 
-To compile theorem obligations into `<NS>/Challenge.lean` (`--challenge-out`) and `comparator.json` (`--comparator-out`, both supporting `--check`),
-opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean-signature` on `<p class="theorem">`, `<div class="theorem">`, or child `<li>` / `<p>` / `<span>` items:
+#### Proof Engineer Recipe: Opt In a Theorem and Verify Proofs with `lake comparator`
+
+Building on `digit rune` and `alnum rune` from [Section 2.3](#23-set):
+
+1. **Annotate the theorem in `widget.bs`:**
+
+   ```html
+   <p class="theorem" lean>Every [=digit rune=] is an [=alnum rune=].</p>
+   ```
+
+2. **Create minimal `lean/Widget/Spec.lean` and `lean/Widget/Solution.lean`** (see [Section 3.4](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout) for the full 5-layer layout):
+
+   ```lean
+   -- lean/Widget/Spec.lean
+   module
+
+   public import Widget.Generated
+   ```
+
+   ```lean
+   -- lean/Widget/Solution.lean
+   module
+
+   public import Widget.Spec
+
+   namespace Widget
+
+   public theorem isAlnumRune_of_isDigitRune (c : Char) (h : isDigitRune c = true) :
+       isAlnumRune c = true := by
+     simp [isAlnumRune, h]
+
+   end Widget
+   ```
+
+3. **Generate `lean/Widget/Challenge.lean` and `lean/comparator.json`, build, and audit with `lake comparator`:**
+
+   ```bash
+   # Default paths emit Generated.lean, widget.lean-manifest.json,
+   # plus lean/Widget/Challenge.lean and lean/comparator.json whenever opted-in theorems exist
+   lake --dir lean env bikeshed2lean --input widget.bs
+
+   # Build the Lean package (enforcing warningAsError = true)
+   lake --dir lean build
+
+   # Judge Widget.Solution against Widget.Challenge (built into Lake)
+   (cd lean && lake comparator)
+
+   # CI only: verify zero drift on Generated.lean, manifest, Challenge.lean, comparator.json, and lakefile.toml
+   lake --dir lean env bikeshed2lean --input widget.bs --check
+   ```
+
+   The generated `lean/comparator.json` follows Lake's [`comparator.json` schema](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#lake-comparator-config):
+
+   ```json
+   {
+     "challenge_module": "Widget.Challenge",
+     "solution_module": "Widget.Solution",
+     "theorem_names": [
+       "Widget.isAlnumRune_of_isDigitRune"
+     ],
+     "permitted_axioms": [
+       "propext",
+       "Quot.sound",
+       "Classical.choice"
+     ]
+   }
+   ```
+
+   *(Note: [`lake comparator`](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#lake-comparator) is built into Lake; run `lake help comparator` for all options and exit codes `0` accepted / `1` rejected / `2` setup error. Its [sandbox](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#lake-comparator-requirements) requires `bubblewrap` (`bwrap`, e.g., `sudo apt install bubblewrap` on Debian/Ubuntu) with unprivileged user namespaces on Linux; in local environments without `bwrap`, run `(cd lean && lake comparator --inadvisably-no-sandbox)`.)*
+
+#### Theorem Compilation Rules
+
+Opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean-signature` on `<p class="theorem">`, `<div class="theorem">`, or child `<li>` / `<p>` / `<span>` items:
 
 - **Prose compilation (primary path):**
-  `bikeshed2lean` compiles natural-language theorem prose directly into `public theorem ... := by sorry` obligations:
+  `bikeshed2lean` compiles natural-language theorem prose directly into `public theorem ... := by sorry` obligations in `<NS>/Challenge.lean`:
   - **Subtype containment:** `Every <a>A</a> is a(n) <a>B</a>.`
   - **Input-refinement preservation** (single or multi-function `or`/`and` lists):
     `Applying <a>f1</a>, <a>f2</a>, or <a>f3</a> to a(n) <a>A</a> returns a(n) <a>B</a>.`,
@@ -1200,7 +1473,7 @@ opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean
   - **Zero-error grammar equivalence:**
     `For any <a>InputType</a>, [running] the <a>parser</a> [with <i>flag</i> set to false/true] succeeds with no <a>error-type</a> if and only if the input is [the empty string or] a <a>Grammar</a>.`
     Follow-up sentences or adjacent `<span>`s in the same `.theorem` block may say `Running it with <i>flag</i> set to true ...` to reuse the preceding input type and parser.
-    *(Note: unique-derivation clauses and grammars requiring extra context parameters fail closed in pure prose and must use `lean-signature`.)*
+    *(Note: unique-derivation clauses and grammars requiring extra context parameters cannot be compiled from prose alone and exit `1` with `CompileError` unless annotated with `lean-signature`.)*
 - **Multi-theorem blocks (`<div>` and `<span>` rules):**
   - Inside `<div class="theorem" lean>` containing `<ul>`/`<ol>`, every non-ignored `<li>` is compiled (unannotated `<p>` lead-ins before the list are treated as headers unless explicitly annotated with `lean`/`lean-name`/`lean-signature`).
     If the `<div>` has no list, every non-ignored `<p>` is compiled.
@@ -1210,13 +1483,11 @@ opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean
   When a theorem references helpers or derivation types defined in `<NS>/Spec.lean`, or needs Lean-only plumbing (`Option.elim`, measure lambdas, tuple projections, witness bundles, dependent proof arguments),
   annotate the `.theorem` element or child item with **both** `lean-name="..."` (required whenever `lean-signature` is used) and `lean-signature="..."`.
   Both Bikeshed and `bikeshed2lean` reject empty signatures, unbalanced delimiters, `:=`, and `sorry`.
-- **Generated `Challenge.lean`, `comparator.json`, and `lake comparator`:**
+- **Challenge & comparator invariants:**
   - `<NS>/Challenge.lean` imports `<NS>.Spec` and emits `set_option warn.sorry false` so package-level `warningAsError = true` allows intentional challenge `sorry` stubs while still catching other warnings.
     **Never** import `<NS>.Challenge` from `<NS>.lean` or `<NS>.Solution`.
-  - `comparator.json` follows Lake's `Check.Config` schema (`challenge_module`, `solution_module`, `theorem_names`, and `permitted_axioms: ["propext", "Quot.sound", "Classical.choice"]`).
-  - Run `lake --dir lean build` followed by `(cd lean && lake comparator)` to verify that every named theorem in `<NS>.Solution` matches `<NS>.Challenge` and uses only permitted axioms.
-    Note that `lake comparator` treats binder names as alpha-equivalent, **but compares types syntactically without unfolding `abbrev`s** (so `Solution.lean` must use the exact same type aliases as `Challenge.lean`).
-  - Published HTML emits **zero** `data-lean-*` attributes on `.theorem` elements or their descendants, and `bikeshed2lean` keeps theorems outside `manifest["symbols"]`.
+  - Theorem statements in `Solution.lean` must match `Challenge.lean` verbatim — including type-alias (`abbrev`) names rather than their expansions (observed in the Lake bundled with Lean `v4.36.0`); only parameter names may differ.
+  - Published HTML emits **zero** `data-lean-*` attributes on `.theorem` elements or their descendants, and `bikeshed2lean` keeps theorems outside `manifest["symbols"]` ([ADR 0003](decisions/0003-cross-spec-symbol-manifest-and-resolution.md)).
 
 ---
 
@@ -1224,11 +1495,59 @@ opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean
 
 Formalized specification packages follow a 5-layer Lean `module` layout under `lean/` (see [ADR 0010](decisions/0010-lean-module-five-layer-package-layout.md)):
 
-1. **`<NS>/Prelude.lean`** (`module`, `@[expose] public section`) — **pre-`Generated`** hand-written types, combinators, and oracle signatures referenced by `lean-manual` attributes.
-2. **`<NS>/Generated.lean`** (`module`, `@[expose] public section`) — mechanically compiled from `.bs` (auto-importing `<NS>.Prelude` when present).
-3. **`<NS>/Spec.lean`** (`module`, `@[expose] public section`) — **post-`Generated`** human-checked specification helpers, typeclass instances, derivation types, and invariants (must build cleanly even if `Proofs/` and `Solution.lean` are deleted).
-4. **`<NS>/Proofs/*.lean`** (`module`, importing `<NS>.Spec`) + **`<NS>/Solution.lean`** (`module`, **private** `import <NS>.Proofs.*`) — internal proof scripts hidden from downstream modules, with `Solution.lean` re-exporting only curated `public theorem`s and verified wrappers under `namespace <NS>`.
-5. **`<NS>.lean`** (`module`, `public import <NS>.{Prelude, Generated, Spec, Solution}`) — top-level entry point for downstream specs (`Lean-Import: <NS>`).
+1. **`<NS>/Prelude.lean`** *(proof engineer, optional)* — **pre-`Generated`** hand-written types, combinators, and oracle signatures referenced by `lean-manual` attributes.
+2. **`<NS>/Generated.lean`** *(generated by `bikeshed2lean`)* — mechanically compiled from `.bs` (auto-importing `<NS>.Prelude` when present).
+3. **`<NS>/Spec.lean`** *(proof engineer)* — **post-`Generated`** human-checked specification helpers, typeclass instances, derivation types, and invariants (must build cleanly even if `Proofs/` and `Solution.lean` are deleted).
+4. **`<NS>/Proofs/*.lean`** + **`<NS>/Solution.lean`** *(proof engineer)* — internal proof scripts kept behind private `import <NS>.Proofs.*` in `Solution.lean`, with `Solution.lean` re-exporting only curated `public theorem`s and verified wrappers under `namespace <NS>`.
+5. **`<NS>.lean`** *(spec editor / proof engineer)* — top-level entry point for downstream specs (`Lean-Import: <NS>`).
+
+**Minimal module templates (for Layers 3–5):**
+
+```lean
+-- lean/Widget/Spec.lean (proof engineer)
+module
+
+public import Widget.Generated
+
+@[expose] public section
+namespace Widget
+-- Post-Generated helpers, serializers, and derivation types go here.
+end Widget
+end
+```
+
+```lean
+-- lean/Widget/Proofs/Basic.lean (proof engineer)
+module
+
+public import Widget.Spec
+
+namespace Widget
+theorem helper : True := trivial
+end Widget
+```
+
+```lean
+-- lean/Widget/Solution.lean (proof engineer)
+module
+
+public import Widget.Spec
+import Widget.Proofs.Basic  -- private import keeps internal proof scripts hidden
+
+namespace Widget
+-- Public theorems matching Widget/Challenge.lean go here.
+end Widget
+```
+
+```lean
+-- lean/Widget.lean (top-level package entry point)
+module
+
+-- public import Widget.Prelude  -- uncomment if you create lean/Widget/Prelude.lean
+public import Widget.Generated
+public import Widget.Spec
+public import Widget.Solution
+```
 
 **`Prelude.lean` vs. `Spec.lean` rule of thumb:**
 Every `lean-manual` target is referenced directly inside `Generated.lean` and therefore **must exist before `Generated.lean`** (in Lean core, an upstream `Lean-Import`, or `<NS>/Prelude.lean`).
@@ -1277,29 +1596,28 @@ end
 ```html
 <!-- widget.bs -->
 <p>A <dfn export id="t-nonempty-tok" lean-kind="type" lean-manual="Widget.NonEmptyToken">non-empty token</dfn> is a non-empty [=token text=].</p>
-<p>To <dfn export id="op-oracle" lean-kind="algorithm" lean-manual="oracle.accepts" lean-context-params="(oracle : TagOracle)" lean-params="(s : String)" lean-ret="Bool">accept tag</dfn> a [=string=] <var>s</var>.</p>
+<p>To <dfn export id="op-oracle" lean-kind="algorithm" lean-manual="oracle.accepts" lean-context-params="(oracle : TagOracle)" lean-params="(s : String)" lean-ret="Bool">accept tag</dfn> given a [=string=] <var>s</var>, run the host's tag-acceptance oracle on <var>s</var>.</p>
 ```
 
 ---
 
 ## 4. Attribute and Metadata Reference Summary
 
-Bikeshed accepts exactly **20** author input attributes (`12` reflected in published HTML + `8` internal-only)
-and computes **3** derived-only public HTML attributes automatically,
-yielding exactly **15** public `data-lean-*` attributes on opted-in `<dfn>`s, heading-hosted definitions (`<h2 dfn>`–`<h6 dfn>`), and anonymous opted-in `<div algorithm>`s.
+Bikeshed accepts the author input attributes below (some reflected into published HTML as `data-lean-*` and others internal-only),
+and computes three derived-only public HTML attributes automatically on opted-in `<dfn>`s, heading-hosted definitions (`<h2 dfn>`–`<h6 dfn>`), and anonymous opted-in `<div algorithm>`s.
 
-### 4.1 The 20 Valid Author Input Attributes
+### 4.1 Valid Author Input Attributes
 
-#### Public Reflected Input Attributes (12)
+#### Public Reflected Input Attributes
 
 | Input Attribute | Published HTML (`<dfn>`) | Valid Elements | Inferred When Omitted? | Purpose |
 | --- | --- | --- | --- | --- |
 | `lean-name` | `data-lean-name` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<table>`, `<dl>`, `<ul>`, `<p>`, and `<li>`/`<span>` inside `.theorem` | Yes on `<dfn>`/`<div algorithm>`/prose theorems; **explicit** on enum/`<dl>`-struct containers and with `lean-signature` | Explicit Lean local or qualified declaration name. |
-| `lean-kind` | `data-lean-kind` | `<section>`, `<h2>`–`<h6>`, `<div>`, `<p>`, `<dfn>`, `<table>`, `<dl>`, `<ul>`, `<ol>` | Yes (except `grammar`, `lean-manual`, and literal-free union `set`s) | One of the 14 construct kinds in [Section 2](#2-authoring-guide-for-all-14-lean-kinds). |
+| `lean-kind` | `data-lean-kind` | `<section>`, `<h2>`–`<h6>`, `<div>`, `<p>`, `<dfn>`, `<table>`, `<dl>`, `<ul>`, `<ol>` | Yes (except `grammar`, `lean-manual`, and literal-free union `set`s) | Construct kind from [Section 2](#2-authoring-guide-for-all-lean-kinds). |
 | `lean-params` | `data-lean-params` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`; plus `<section>`, non-`<dfn>` `<h2>`–`<h6>`, non-algorithm `<div>` *(require an active `lean-kind`)* | Yes for concrete signatures (explicit for `{...}` polymorphism / `lean-manual`) | Explicit Lean parameter binder list. |
 | `lean-context-params` | `data-lean-context-params` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` | Yes (propagated transitively + auto-discovered `Option <Struct>` grammar context) | Ambient oracle/context parameters. |
 | `lean-ret` | `data-lean-ret` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | Yes (explicit for refined upgrades, polymorphic/dependent returns, `lean-manual`) | Return payload type expression. |
-| `lean-effect` | `data-lean-effect` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` | Yes (except `mut-queue` and non-`pure` `lean-manual`) | One of 8 effects: `pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, `mut-queue`. |
+| `lean-effect` | `data-lean-effect` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` | Yes (except `mut-queue` and non-`pure` `lean-manual`) | Calling convention: `pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, or `mut-queue`. |
 | `lean-type` | `data-lean-type` | `<dfn>`, `<hN dfn>`, `<var>`, `<p>`, `<td>`, `<th>`, `<table>`, `<dl>`, `<div algorithm>`; plus `<section>`, non-`<dfn>` `<h2>`–`<h6>`, non-algorithm `<div>` *(require an active `lean-kind`)* | Defaults from context/prose | Explicit element, field, constant, `<var>`, or `List`-backed alias type. |
 | `lean-value-type` | `data-lean-value-type` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | Yes (from `lean-refined-type` or `optionally with a <T>` constructor prose) | Lean value type when referenced in type position. |
 | `lean-refined-type` | `data-lean-refined-type` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | No (opt-in feature) | Generates a proof-carrying refinement `structure <Ident>` alongside a predicate/set. |
@@ -1307,23 +1625,22 @@ yielding exactly **15** public `data-lean-*` attributes on opted-in `<dfn>`s, he
 | `lean-elem-fn` | `data-lean-elem-fn` | `<dfn>`, `<hN dfn>`, `<p>`, `<div algorithm>` | No (opt-in feature) | Emits an auxiliary element-level helper on range-shift sequence transforms. |
 | `lean-list-helper` | `data-lean-list-helper` | `<dfn>`, `<hN dfn>`, `<p>`, `<div algorithm>` | No (opt-in feature) | Emits an auxiliary `List Char` helper on `<ul>` string predicates or byte-hex formatters. |
 
-#### Internal-Only Input Attributes (8 — Stripped from Published HTML)
+#### Internal-Only Input Attributes (Stripped from Published HTML)
 
 | Input Attribute | Valid Elements | Inferred When Omitted? | Purpose |
 | --- | --- | --- | --- |
 | `lean` | `<section>`, `<h2>`–`<h6>`, `<div>`, `<p>`, `<dfn>`, `<ol>`, `<ul>`, `<dl>`, `<table>`, and `<li>`/`<span>` inside `.theorem` | Optional whenever any other non-ignore `lean-*` attribute is present | Boolean opt-in marker. |
 | `lean-ignore` | Any element | No (explicit opt-out) | Excludes a heading subsection, container, paragraph, `<li>` step, `<dfn>`, `.invariant`, or `.theorem`. |
 | `lean-manual` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | No (explicit manual binding) | Binds verbatim to a hand-written Lean declaration without namespace prefix (reflected via `data-lean-name`). |
-| `lean-deriving` | `<dfn>`, `<table>`, `<dl>` | Defaults to `DecidableEq, Repr` (+ `Inhabited` on defaulted structs) | Comma-separated `deriving` clause list. |
+| `lean-deriving` | `<dfn>`, `<table>`, `<dl>` | Defaults to `DecidableEq, Repr` (+ `Inhabited` on defaulted structs) | Comma-separated Lean [`deriving`](https://lean-lang.org/doc/reference/latest/Type-Classes/Deriving-Instances/#deriving-instances) clause list. |
 | `lean-spec-name-fn` | `<table>`, `<dl>`, `<ul>` | No (opt-in feature) | Emits `<Enum>.<fn> : <Enum> → String` returning original `<dfn>` strings. |
-| `lean-state-type` | `<div algorithm>`, `<hN dfn algorithm>`, `<dl>`, `<ol>`, `<li>`, `<h2>`–`<h6>` | Yes for sibling `<dl>` / bare-field structs; defaults from algorithm name on state machines | Names a state machine's state enum (deriving its env struct as `<Prefix>Env` or `<state_type>Env`) or an algorithm's local state struct. |
+| `lean-state-type` | `<div algorithm>`, `<hN dfn algorithm>`, `<dl>`, `<ol>`, `<li>`, `<h2>`–`<h6>` | Yes for sibling `<dl>` / bare-field structs; defaults from algorithm name on state machines | Names a state machine's state enum (and derives its env struct, e.g., `WidgetState` → `WidgetEnv`) or an algorithm's local state struct. |
 | `lean-injectable` | `<div algorithm>`, `<dfn>` | No (opt-in feature) | Dependency-injection wrapper `#id:param:Type[:wrapperName]`. |
 | `lean-signature` | `.theorem` elements and `<li>`/`<p>`/`<span>` items inside `.theorem` | No (explicit escape hatch; requires `lean-name`) | Explicit Lean theorem binder and proposition signature (must be non-empty, balanced, and contain neither `:=` nor `sorry`). |
 
-### 4.2 The 3 Derived-Only Public HTML Attributes
+### 4.2 Derived-Only Public HTML Attributes
 
-Bikeshed computes these automatically and rejects them with a fatal error if written by hand in `.bs` source.
-Together with the 12 public reflected input attributes above, they make up the **15** public `data-lean-*` attributes:
+Bikeshed computes these automatically and rejects them with a fatal error if written by hand in `.bs` source:
 
 | Derived HTML Attribute | Source | Meaning |
 | --- | --- | --- |
@@ -1335,8 +1652,50 @@ Together with the 12 public reflected input attributes above, they make up the *
 
 | Metadata Key | Syntax & Cardinality | Purpose |
 | --- | --- | --- |
-| `Lean-Namespace` | Single Lean identifier | Wraps generated Lean `module` in `@[expose] public section` and `namespace ... end ...`, qualifies `data-lean-name`, and derives `<Namespace>.Generated` and optional sibling `<Namespace>.Prelude` import. |
-| `Lean-Root` | Relative path (`.` or `/`-separated segments without leading/trailing `/`, `\`, whitespace, or `..`; default `lean`) | Identifies the Lean package directory relative to `Repository` and emits `<meta name="lean-root" content="...">` when `Lean-Namespace` is set. |
-| `Lean-Import` | Repeatable `<Namespace> <git-url> [<rev> [<subDir>]]` (2–4 tokens; `<subDir>` defaults to `lean`, `.` for root) | Emits `public import <Namespace>`, syncs `# BEGIN/END bikeshed2lean-deps` in `lakefile.toml`, requires a normative citation (`[[!SPEC]]` or normative link), and drives Lake manifest discovery. |
-| `Invariant Class` | Single CSS class (default `invariant`) | Configures Bikeshed's CSS class for `Invariant:` / `.invariant` blocks (see patched Bikeshed docs `#notes-etc`). |
-| `Theorem Class` | Single CSS class (default `theorem`) | Configures Bikeshed's CSS class for `Theorem:` / `.theorem` blocks (see patched Bikeshed docs `#notes-etc`). |
+| `Lean-Namespace` | Single [Lean identifier](https://lean-lang.org/doc/reference/latest/Source-Files-and-Modules/#keywords-and-identifiers) | Wraps generated Lean `module` in `@[expose] public section` and `namespace ... end ...`, qualifies `data-lean-name`, and derives `<Namespace>.Generated` and optional sibling `<Namespace>.Prelude` import. |
+| `Lean-Root` | Relative path (`.` or `/`-separated segments with no leading/trailing `/`, no `\` or whitespace anywhere, and no empty/`.`/`..` segments; default `lean`) | Identifies the Lean package directory relative to the directory containing the `.bs` file, supplies default CLI output paths when `--output` is omitted, and emits `<meta name="lean-root" content="...">` in `<spec>.html` when `Lean-Namespace` is set. |
+| `Lean-Import` | Repeatable `<Namespace> <git-url> [<rev> [<subDir>]]` (2–4 tokens; `<subDir>` defaults to `lean`, `.` for root) | Emits `public import <Namespace>` in `Generated.lean`, syncs `# BEGIN/END bikeshed2lean-deps` in `lakefile.toml`, requires a normative citation (`[[!SPEC]]` or normative link), and drives Lake manifest discovery. |
+| `Invariant Class` | Single CSS class (default `invariant`) | Configures Bikeshed's CSS class for `Invariant:` / `.invariant` blocks (see [Notes, Issues, Assertions, Advisements, Invariants, Theorems in patched Bikeshed docs](https://github.com/jyasskin/bikeshed/blob/bikeshed2lean/docs/index.bs)). |
+| `Theorem Class` | Single CSS class (default `theorem`) | Configures Bikeshed's CSS class for `Theorem:` / `.theorem` blocks (see [Notes, Issues, Assertions, Advisements, Invariants, Theorems in patched Bikeshed docs](https://github.com/jyasskin/bikeshed/blob/bikeshed2lean/docs/index.bs)). |
+
+---
+
+## Appendix A: Offline and Local Multi-Repo Lake Setup
+
+To develop against local sibling checkouts without editing `lean/lakefile.toml` (and without fetching Git remotes):
+
+1. Create the gitignored file [`lean/.lake/package-overrides.json`](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#package-overrides)
+   (you can also commit the JSON below as `lean/package-overrides.example.json` so contributors can run `cp lean/package-overrides.example.json lean/.lake/package-overrides.json` and adjust paths,
+   or pass an explicit overrides file via [`lake --packages=<file>`](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/#lake-option--packages)):
+
+   ```json
+   {
+     "version": "1.3.0",
+     "packagesDir": ".lake/packages",
+     "packages": [
+       {"type": "path", "name": "Bikeshed2Lean", "inherited": false, "dir": "../../bikeshed2lean/lean"},
+       {"type": "path", "name": "UpstreamCore", "inherited": false, "dir": "../../upstream-core/lean"}
+     ]
+   }
+   ```
+
+   Each entry overrides the same-named `[[require]]` in `lean/lakefile.toml`;
+   `"dir"` resolves relative to `lean/`, and `"inherited": false` marks it as a direct override.
+
+2. **Local-only offline manifest bootstrap (when `lean/lake-manifest.json` does not exist yet and you have no network access):**
+   If `lean/lake-manifest.json` is absent, `lake build` ignores `.lake/package-overrides.json` while creating a manifest from scratch and tries to fetch Git remotes.
+   As a **local-only** bootstrap until you can run `lake --dir lean update` on a networked machine (do **not** commit this empty manifest to a repo whose networked CI runs `lake build` without overrides), write this minimal `lean/lake-manifest.json` matching `name` in `lakefile.toml`:
+
+   ```json
+   {
+     "version": "1.3.0",
+     "packagesDir": ".lake/packages",
+     "packages": [],
+     "name": "widget",
+     "lakeDir": ".lake",
+     "fixedToolchain": false
+   }
+   ```
+
+   With this local bootstrap manifest plus `lean/.lake/package-overrides.json`, `lake --dir lean build` merges the local path overrides offline without modifying `lean/lake-manifest.json`.
+   Once your dependencies are reachable over the network, run `lake --dir lean update` and commit the resulting pinned `lean/lake-manifest.json`.

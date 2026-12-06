@@ -35,12 +35,15 @@ class Stmt:
     line: int = 0
 
 
+_TERMINATION_PREFIX_RE = re.compile(r"^(?:Note[:,]\s+)?Termination:\s*", flags=re.I)
+
+
 def parse_termination_note_el(p: Element, line: int, source: str) -> dict[str, Any]:
-    """Parse a visible `<p class=note>Termination: ...</p>` element into a measure AST."""
+    """Parse a visible `<p class=note>Termination: ...</p>` or `Note: Termination: ...` element into a measure AST."""
     raw_txt = clean_ws(el_raw_text(p))
-    if not re.match(r"^Termination:\s*", raw_txt, flags=re.I):
+    if not _TERMINATION_PREFIX_RE.match(raw_txt):
         raise CompileError(f"Expected 'Termination:' note, got: {raw_txt}", source=source, line=line)
-    body_txt = re.sub(r"^Termination:\s*", "", raw_txt, flags=re.I).strip()
+    body_txt = _TERMINATION_PREFIX_RE.sub("", raw_txt, count=1).strip()
     vars_in_p = [clean_ws(el_raw_text(v)) for v in p.iterElements("var")]
 
     # 1. Lexicographic state-machine measure with explicit state ranks
@@ -221,7 +224,7 @@ class ImperativeParser:
         for ch in container.children:
             if isinstance(ch, Element) and ch.tag == "p" and "note" in el_classes(ch):
                 txt = clean_ws(el_raw_text(ch))
-                if re.match(r"^Termination:\s*", txt, flags=re.I):
+                if _TERMINATION_PREFIX_RE.match(txt):
                     return parse_termination_note_el(ch, el_line(ch) or line, self.source)
         return None
 

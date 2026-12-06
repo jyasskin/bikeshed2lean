@@ -164,13 +164,24 @@ class SpecCompiler:
         md = self.loaded.spec.md
         self.namespace: str | None = md.leanNamespace
         self.lean_root: str = md.leanRoot
+        self.lean_root_dir: Path | None = (
+            (self.source_path.parent / self.lean_root).resolve() if self.source_path is not None else None
+        )
         self.lean_imports: list[LeanImport] = list(md.leanImports)
         self.module: str | None = bs_lean.derivedLeanModule(self.namespace)
-        self.lakefile_path: Path | None = resolve_lakefile_path(output_path, lakefile_path)
+        resolved_output = output_path.resolve() if output_path is not None else None
+        if resolved_output is None and self.lean_root_dir is not None and self.namespace:
+            resolved_output = (
+                self.lean_root_dir / Path(*self.namespace.split(".")) / "Generated.lean"
+            ).resolve()
+        self.output_path: Path | None = resolved_output
+        self.lakefile_path: Path | None = resolve_lakefile_path(
+            resolved_output, lakefile_path, lean_root_dir=self.lean_root_dir
+        )
         has_prelude = (
             include_prelude_module
             if include_prelude_module is not None
-            else (output_path is not None and (output_path.parent / "Prelude.lean").is_file())
+            else (resolved_output is not None and (resolved_output.parent / "Prelude.lean").is_file())
         )
         self.imports: list[str] = list(
             dict.fromkeys(
@@ -188,7 +199,7 @@ class SpecCompiler:
             discover_lake_manifests(
                 self.lean_imports,
                 lakefile_path=self.lakefile_path,
-                output_path=output_path,
+                output_path=resolved_output,
                 env=env,
             )
             if auto_discover_manifests
@@ -481,6 +492,27 @@ class SpecCompiler:
             theorem_class=self.loaded.theorem_class,
         )
         return lean_code, manifest
+
+    def default_output_paths(self) -> tuple[Path, Path, Path, Path]:
+        """Derive default `(generated, manifest, challenge, comparator)` paths from `Lean-Root`, `Lean-Namespace`, and `Shortname`."""
+        if self.lean_root_dir is None or self.source_path is None:
+            raise CompileError(
+                "`--output` is required when compiling from in-memory source.",
+                source=self.source_name,
+            )
+        if not self.namespace:
+            raise CompileError(
+                "`--output` is required when `Lean-Namespace` metadata is not set.",
+                source=self.source_name,
+            )
+        ns_path = Path(*self.namespace.split("."))
+        shortname = self.loaded.shortname or self.source_path.stem
+        return (
+            self.lean_root_dir / ns_path / "Generated.lean",
+            self.lean_root_dir / f"{shortname}.lean-manifest.json",
+            self.lean_root_dir / ns_path / "Challenge.lean",
+            self.lean_root_dir / "comparator.json",
+        )
 
     def render_challenge(self, *, spec_module: str | None = None) -> str:
         """Render `<NS>/Challenge.lean` from compiled opted-in `.theorem` blocks."""

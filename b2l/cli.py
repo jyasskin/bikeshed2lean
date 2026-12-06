@@ -89,24 +89,29 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Compile opted-in Bikeshed (.bs) specifications to total Lean 4 and JSON symbol manifests.",
     )
     ap.add_argument("--input", required=True, type=Path, help="Path to input .bs specification.")
-    ap.add_argument("--output", required=True, type=Path, help="Path to output Generated.lean file.")
+    ap.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Path to output Generated.lean file (defaults to <Lean-Root>/<Lean-Namespace>/Generated.lean relative to --input).",
+    )
     ap.add_argument(
         "--manifest-out",
         type=Path,
         default=None,
-        help="Optional path to write the per-spec JSON symbol manifest.",
+        help="Path to write the per-spec JSON symbol manifest (defaults to <Lean-Root>/<Shortname>.lean-manifest.json when --output is omitted).",
     )
     ap.add_argument(
         "--challenge-out",
         type=Path,
         default=None,
-        help="Optional path to write the generated Lean Challenge.lean module (sorry obligations for lake comparator).",
+        help="Path to write Challenge.lean (when --output is omitted, defaults to <Lean-Root>/<Lean-Namespace>/Challenge.lean if the spec has opted-in theorems or the file already exists).",
     )
     ap.add_argument(
         "--comparator-out",
         type=Path,
         default=None,
-        help="Optional path to write the generated Lake comparator JSON config (comparator.json).",
+        help="Path to write comparator.json (when --output is omitted, defaults to <Lean-Root>/comparator.json if the spec has opted-in theorems or the file already exists).",
     )
     ap.add_argument(
         "--import-manifest",
@@ -119,7 +124,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--lakefile",
         type=Path,
         default=None,
-        help="Optional path to lakefile.toml for managed `# BEGIN/END bikeshed2lean-deps` sync and Lake manifest discovery (auto-detects `<output>/../../lakefile.toml` if present).",
+        help="Optional path to lakefile.toml for managed `# BEGIN/END bikeshed2lean-deps` sync and Lake manifest discovery (auto-detects `<output>/../../lakefile.toml` or `<Lean-Root>/lakefile.toml` if present).",
     )
     ap.add_argument(
         "--check",
@@ -173,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: --lakefile '{args.lakefile}' does not exist.", file=sys.stderr)
         return 1
 
-    resolved_output = args.output.resolve()
+    resolved_output = args.output.resolve() if args.output is not None else None
     lakefile_path = resolve_lakefile_path(resolved_output, args.lakefile)
 
     try:
@@ -185,22 +190,44 @@ def main(argv: list[str] | None = None) -> int:
             lakefile_path=lakefile_path,
         )
         try:
+            default_paths = comp.default_output_paths() if args.output is None else None
             lean_code, manifest = comp.compile()
-            challenge_lean = comp.render_challenge() if args.challenge_out is not None else None
-            comparator_config = comp.build_comparator() if args.comparator_out is not None else None
+            if default_paths is not None:
+                default_out, default_manifest, default_challenge, default_comparator = default_paths
+                output_path = default_out
+                manifest_out = args.manifest_out if args.manifest_out is not None else default_manifest
+                has_theorems = bool(comp.compiled_theorems)
+                challenge_out = (
+                    args.challenge_out
+                    if args.challenge_out is not None
+                    else (default_challenge if (has_theorems or default_challenge.exists()) else None)
+                )
+                comparator_out = (
+                    args.comparator_out
+                    if args.comparator_out is not None
+                    else (default_comparator if (has_theorems or default_comparator.exists()) else None)
+                )
+            else:
+                assert args.output is not None
+                output_path = args.output
+                manifest_out = args.manifest_out
+                challenge_out = args.challenge_out
+                comparator_out = args.comparator_out
+            challenge_lean = comp.render_challenge() if challenge_out is not None else None
+            comparator_config = comp.build_comparator() if comparator_out is not None else None
         finally:
             comp.close()
         return write_or_check(
             lean_code,
             manifest,
-            output_path=args.output,
-            manifest_out=args.manifest_out,
+            output_path=output_path,
+            manifest_out=manifest_out,
             check=args.check,
-            challenge_out=args.challenge_out,
+            challenge_out=challenge_out,
             challenge_lean=challenge_lean,
-            comparator_out=args.comparator_out,
+            comparator_out=comparator_out,
             comparator_config=comparator_config,
-            lakefile_path=lakefile_path,
+            lakefile_path=comp.lakefile_path,
             lakefile_explicit=(args.lakefile is not None),
             lean_imports=comp.lean_imports,
             source_name=comp.source_name,
