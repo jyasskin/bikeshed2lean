@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable
 import difflib
-from html.parser import HTMLParser
 import importlib.util
 import json
 import os
@@ -45,9 +44,8 @@ if not _env_has_patched_bikeshed() and str(BS_DIR) not in sys.path:
 if importlib.util.find_spec("b2l") is None and str(B2L_DIR) not in sys.path:
     sys.path.insert(0, str(B2L_DIR))
 
-from bikeshed import lean as bs_lean  # noqa: E402
 from b2l.compiler import SpecCompiler  # noqa: E402
-from b2l.dom import CompileError  # noqa: E402
+from b2l.dom import CompileError, check_html_reflection_parity  # noqa: E402
 
 _LEAN_ENV_CACHE: tuple[str, str] | None = None
 
@@ -177,52 +175,11 @@ def _typecheck_manual_lean(lean_code: str, *, test_dir: Path, name: str) -> None
 
 
 def _check_html_reflection_parity(html: str, manifest: dict[str, Any], *, name: str) -> None:
-    """Assert serialized HTML reflects ONLY `PUBLIC_DATA_LEAN_ATTRS` on `<dfn>` / anonymous `<div algorithm>` and matches manifest."""
-    html_by_id: dict[str, dict[str, str]] = {}
-    leaks: list[str] = []
-
-    class _Scanner(HTMLParser):
-        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-            ad = {k: ("" if v is None else v) for k, v in attrs}
-            lean_keys = [
-                k
-                for k in ad
-                if k in ("data-lean", "lean")
-                or k.startswith("data-lean-")
-                or k.startswith("lean-")
-                or k.startswith("bs-lean")
-            ]
-            if not lean_keys:
-                return
-            is_heading_dfn = tag in ("h2", "h3", "h4", "h5", "h6") and "data-dfn-type" in ad
-            is_anon_div = tag == "div" and "data-algorithm" in ad and "data-lean-name" in ad
-            if tag != "dfn" and not is_heading_dfn and not is_anon_div:
-                leaks.append(f"non-dfn <{tag} id={ad.get('id')!r}>: {lean_keys}")
-            for k in lean_keys:
-                if k not in bs_lean.PUBLIC_DATA_LEAN_ATTRS:
-                    leaks.append(f"non-public attr {k!r} on <{tag} id={ad.get('id')!r}>")
-            if ad.get("id"):
-                html_by_id[ad["id"]] = {k: ad[k] for k in sorted(lean_keys)}
-
-    _Scanner().feed(html)
-    if leaks:
-        raise AssertionError(f"Manual test `{name}` leaked internal/non-dfn HTML attrs:\n" + "\n".join(leaks))
-
-    symbols = manifest.get("symbols") or {}
-    for frag_id, sym in symbols.items():
-        expected = sym.get("data_lean_attrs") or {}
-        actual = html_by_id.get(frag_id, {})
-        if actual != expected:
-            raise AssertionError(
-                f"Manual test `{name}` HTML vs manifest `data_lean_attrs` mismatch on #{frag_id}:\n"
-                f"  HTML:     {actual!r}\n"
-                f"  Manifest: {expected!r}"
-            )
-    for frag_id, actual in html_by_id.items():
-        if frag_id not in symbols:
-            raise AssertionError(
-                f"Manual test `{name}` HTML emitted data-lean-* on #{frag_id} ({actual!r}) absent from manifest"
-            )
+    """Assert serialized HTML reflects ONLY `PUBLIC_DATA_LEAN_ATTRS` on valid hosts and matches manifest."""
+    try:
+        check_html_reflection_parity(html, manifest, source_name=f"{name}.bs")
+    except CompileError as err:
+        raise AssertionError(f"Manual test `{name}` failed HTML reflection parity check:\n{err}") from err
 
 
 def _format_diff(expected: str, actual: str, label: str) -> str:

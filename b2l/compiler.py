@@ -34,6 +34,7 @@ from .dom import (
     LoadedSpec,
     ScopedUnit,
     Tok,
+    check_html_reflection_parity,
     clean_ws,
     collect_opted_in_units,
     dfn_names,
@@ -472,6 +473,12 @@ class SpecCompiler:
             base_urls=self.loaded.base_urls,
             module=self.module,
             imports=self.imports,
+        )
+        check_html_reflection_parity(
+            self.loaded.spec.serialize() or "",
+            manifest,
+            source_name=self.source_name,
+            theorem_class=self.loaded.theorem_class,
         )
         return lean_code, manifest
 

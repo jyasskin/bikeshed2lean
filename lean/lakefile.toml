@@ -1,6 +1,7 @@
 name = "Bikeshed2Lean"
 version = "0.1.0"
 defaultTargets = ["Bikeshed2Lean"]
+leanOptions = { warningAsError = true }
 
 [[lean_lib]]
 name = "Bikeshed2Lean"

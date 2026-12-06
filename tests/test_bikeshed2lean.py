@@ -52,7 +52,7 @@ from bikeshed import lean as bs_lean  # noqa: E402
 
 from b2l import cli as b2l_cli  # noqa: E402
 from b2l.compiler import SpecCompiler, write_or_check  # noqa: E402
-from b2l.dom import CompileError, find_all  # noqa: E402
+from b2l.dom import CompileError, check_html_reflection_parity, find_all  # noqa: E402
 from b2l.lake import BEGIN_DEPS_MARKER, END_DEPS_MARKER  # noqa: E402
 
 
@@ -4034,6 +4034,7 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
 
             self.assertIn("module\n", challenge_text)
             self.assertIn("public import ThmDemo.Spec\n", challenge_text)
+            self.assertIn("set_option warn.sorry false\n", challenge_text)
             self.assertIn("namespace ThmDemo\n", challenge_text)
             self.assertIn("public section\n", challenge_text)
             self.assertNotIn("axiom ", challenge_text)
@@ -4138,7 +4139,8 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
             (lean_dir / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n", encoding="utf-8")
             (lean_dir / "lakefile.toml").write_text(
                 'name = "thm_demo"\n'
-                'defaultTargets = ["ThmDemo"]\n\n'
+                'defaultTargets = ["ThmDemo"]\n'
+                "leanOptions = { warningAsError = true }\n\n"
                 "[[require]]\n"
                 'name = "Bikeshed2Lean"\n'
                 f'path = "{(B2L_DIR / "lean").resolve()}"\n\n'
@@ -4400,6 +4402,117 @@ end ThmDemo
                 comp.build_comparator()
         finally:
             comp.close()
+
+
+class TestPass24HtmlParityAndWarningAsError(unittest.TestCase):
+    """Negative and positive tests for built-in `check_html_reflection_parity` and `warningAsError = true`."""
+
+    def test_html_reflection_parity_positive_and_zero_dfn_spec(self) -> None:
+        # Zero-dfn spec (no hardcoded `<dfn>` count and no `len(lean_dfns) > 0` assumption).
+        check_html_reflection_parity("<main><p>Plain prose only.</p></main>", {"symbols": {}})
+
+        # Valid `<dfn>`, heading-hosted `<h3 data-dfn-type>`, and anonymous `<div data-algorithm>`.
+        html = (
+            "<main>"
+            '<p><dfn id="d1" data-lean-kind="const" data-lean-name="Demo.c1">c1</dfn></p>'
+            '<h3 id="h1" data-dfn-type="dfn" data-lean-kind="const" data-lean-name="Demo.h1">H1</h3>'
+            '<div data-algorithm="anon" data-lean-kind="algorithm" data-lean-name="Demo.anonOp"><p>Run.</p></div>'
+            '<p class="theorem">Theorem prose with zero data-lean attrs.</p>'
+            "</main>"
+        )
+        manifest = {
+            "symbols": {
+                "d1": {
+                    "lean_name": "Demo.c1",
+                    "data_lean_attrs": {"data-lean-kind": "const", "data-lean-name": "Demo.c1"},
+                },
+                "h1": {
+                    "lean_name": "Demo.h1",
+                    "data_lean_attrs": {"data-lean-kind": "const", "data-lean-name": "Demo.h1"},
+                },
+                "anon_synthetic_id": {
+                    "lean_name": "Demo.anonOp",
+                    "data_lean_attrs": {"data-lean-kind": "algorithm", "data-lean-name": "Demo.anonOp"},
+                },
+                "enum_container_only": {
+                    "lean_name": "Demo.ErrEnum",
+                    "data_lean_attrs": {},
+                },
+            }
+        }
+        check_html_reflection_parity(html, manifest)
+
+    def test_html_reflection_parity_rejects_leaks_invalid_hosts_and_mismatches(self) -> None:
+        base_manifest = {
+            "symbols": {
+                "d1": {
+                    "lean_name": "Demo.c1",
+                    "data_lean_attrs": {"data-lean-kind": "const", "data-lean-name": "Demo.c1"},
+                }
+            }
+        }
+        good_dfn = '<dfn id="d1" data-lean-kind="const" data-lean-name="Demo.c1">c1</dfn>'
+
+        negative_cases: list[tuple[str, dict[str, Any], str, str]] = [
+            # Leaked internal authoring/in-memory attributes
+            (f'<p lean>{good_dfn}</p>', base_manifest, "theorem", "leaked internal attr 'lean'"),
+            (f'<p lean-signature="True">{good_dfn}</p>', base_manifest, "theorem", "leaked internal attr 'lean-signature'"),
+            (f'<p bs-lean-manual="Nat">{good_dfn}</p>', base_manifest, "theorem", "leaked internal attr 'bs-lean-manual'"),
+            # Non-public data-lean / data-lean-* attributes
+            ('<dfn id="d1" data-lean="" data-lean-name="Demo.c1">c1</dfn>', base_manifest, "theorem", "non-public attr 'data-lean'"),
+            ('<dfn id="d1" data-lean-signature="True" data-lean-name="Demo.c1">c1</dfn>', base_manifest, "theorem", "non-public attr 'data-lean-signature'"),
+            ('<dfn id="d1" data-lean-bogus="x" data-lean-name="Demo.c1">c1</dfn>', base_manifest, "theorem", "non-public attr 'data-lean-bogus'"),
+            # Invalid host tags (including `.theorem`, custom theorem class, and `<dfn>` inside `.theorem`)
+            (f'<p data-lean-name="Demo.bad">{good_dfn}</p>', base_manifest, "theorem", "invalid host <p"),
+            (f'<section data-lean-kind="set">{good_dfn}</section>', base_manifest, "theorem", "invalid host <section"),
+            (f'<p class="theorem" data-lean-name="Demo.thm">Claim.</p>{good_dfn}', base_manifest, "theorem", "inside theorem element"),
+            (f'<div class="theorem"><ul><li data-lean-name="Demo.thm">Item.</li></ul></div>{good_dfn}', base_manifest, "theorem", "inside theorem element"),
+            (f'<div class="theorem"><dfn id="d2" data-lean-name="Demo.t2">bad</dfn></div>{good_dfn}', base_manifest, "theorem", "inside theorem element"),
+            (f'<p class="custom-thm" data-lean-name="Demo.ct">Custom.</p>{good_dfn}', base_manifest, "custom-thm", "inside theorem element"),
+            # Anonymous `<div data-algorithm>` missing or duplicate `data-lean-name`
+            (f'<div data-algorithm="a" data-lean-kind="algorithm"></div>{good_dfn}', base_manifest, "theorem", "without `data-lean-name`"),
+            (
+                '<div data-algorithm="a" data-lean-name="Demo.dup"></div>'
+                '<div data-algorithm="b" data-lean-name="Demo.dup"></div>',
+                {"symbols": {"a": {"lean_name": "Demo.dup", "data_lean_attrs": {"data-lean-name": "Demo.dup"}}}},
+                "theorem",
+                "duplicate anonymous <div data-algorithm>",
+            ),
+            # Manifest mismatches on `<dfn>`
+            ('<dfn id="d1" data-lean-kind="const" data-lean-name="Demo.WRONG">c1</dfn>', base_manifest, "theorem", "mismatch on #d1"),
+            (f'{good_dfn}<dfn id="d2" data-lean-name="Demo.extra">extra</dfn>', base_manifest, "theorem", "absent from manifest"),
+            ('<dfn id="d1">c1</dfn>', base_manifest, "theorem", "missing in HTML"),
+            # Manifest mismatches on anonymous `<div data-algorithm>`
+            (
+                f'{good_dfn}<div data-algorithm="x" data-lean-name="Demo.ghost"></div>',
+                base_manifest,
+                "theorem",
+                "absent from manifest",
+            ),
+            (
+                good_dfn,
+                {
+                    "symbols": {
+                        **base_manifest["symbols"],
+                        "anon1": {
+                            "lean_name": "Demo.missingDiv",
+                            "data_lean_attrs": {"data-lean-name": "Demo.missingDiv"},
+                        },
+                    }
+                },
+                "theorem",
+                "no matching anonymous <div data-algorithm>",
+            ),
+        ]
+        for html, manifest, thm_cls, expected in negative_cases:
+            with self.assertRaises(CompileError) as ctx:
+                check_html_reflection_parity(html, manifest, source_name="neg.bs", theorem_class=thm_cls)
+            self.assertIn(expected, str(ctx.exception), f"For HTML {html!r}, got: {ctx.exception}")
+
+    def test_lakefile_enables_warning_as_error(self) -> None:
+        lakefile = (LEAN_DIR / "lakefile.toml").read_text(encoding="utf-8")
+        data = tomllib.loads(lakefile)
+        self.assertEqual(data.get("leanOptions", {}).get("warningAsError"), True)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 import re
 from typing import Any
@@ -842,6 +844,210 @@ def collect_opted_in_theorems(
 
     walk(root, False)
     return out
+
+
+_HTML_VOID_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+_HTML_P_CLOSING_TAGS = frozenset(
+    {
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "details",
+        "div",
+        "dl",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hgroup",
+        "hr",
+        "main",
+        "menu",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "table",
+        "ul",
+    }
+)
+
+
+def check_html_reflection_parity(
+    html: str,
+    manifest: Mapping[str, Any],
+    *,
+    source_name: str = "<string>",
+    theorem_class: str = "theorem",
+) -> None:
+    """Verify serialized HTML reflects only public `data-lean-*` attrs on valid hosts and matches `manifest` 1-to-1."""
+    thm_classes = frozenset({"theorem", theorem_class.lower()})
+    pub_attrs = bs_lean.PUBLIC_DATA_LEAN_ATTRS
+
+    leaks: list[str] = []
+    html_dfn_ids: set[str] = set()
+    html_lean_dfns: dict[str, dict[str, str]] = {}
+    html_anon_divs: dict[str, dict[str, str]] = {}
+
+    class _ParityScanner(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self._stack: list[tuple[str, bool]] = []
+
+        def _in_theorem(self) -> bool:
+            return any(is_thm for _, is_thm in self._stack)
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag_l = tag.lower()
+            if tag_l in _HTML_P_CLOSING_TAGS and self._stack and self._stack[-1][0] == "p":
+                self._stack.pop()
+
+            ad = {k.lower(): ("" if v is None else v) for k, v in attrs}
+            classes = {c.lower() for c in ad.get("class", "").split() if c}
+            is_thm_here = bool(classes & thm_classes)
+            in_thm = is_thm_here or self._in_theorem()
+
+            internal_leaks = [
+                k
+                for k in ad
+                if k in ("lean", "bs-lean") or k.startswith(("lean-", "bs-lean-"))
+            ]
+            for k in internal_leaks:
+                leaks.append(f"leaked internal attr {k!r} on <{tag_l} id={ad.get('id')!r}>")
+
+            data_lean = {
+                k: ad[k]
+                for k in sorted(ad)
+                if k == "data-lean" or k.startswith("data-lean-")
+            }
+            is_dfn_host = tag_l == "dfn" or (tag_l in HEADING_LEVELS and "data-dfn-type" in ad)
+            is_anon_algo = tag_l == "div" and "data-algorithm" in ad
+            el_id = ad.get("id", "")
+
+            if is_dfn_host and el_id and not in_thm:
+                html_dfn_ids.add(el_id)
+
+            if data_lean:
+                for k in data_lean:
+                    if k not in pub_attrs:
+                        leaks.append(f"non-public attr {k!r} on <{tag_l} id={el_id!r}>")
+                if in_thm:
+                    leaks.append(f"data-lean attrs inside theorem element on <{tag_l} id={el_id!r}>: {sorted(data_lean)}")
+                elif is_dfn_host:
+                    if not el_id:
+                        leaks.append(f"<{tag_l}> carries data-lean-* without an `id`: {sorted(data_lean)}")
+                    else:
+                        html_lean_dfns[el_id] = data_lean
+                elif is_anon_algo:
+                    anon_name = data_lean.get("data-lean-name", "").strip()
+                    if not anon_name:
+                        leaks.append(f"anonymous <div data-algorithm id={el_id!r}> carries data-lean-* without `data-lean-name`")
+                    elif anon_name in html_anon_divs:
+                        leaks.append(f"duplicate anonymous <div data-algorithm> `data-lean-name` {anon_name!r}")
+                    else:
+                        html_anon_divs[anon_name] = data_lean
+                else:
+                    leaks.append(f"invalid host <{tag_l} id={el_id!r}> carries data-lean-*: {sorted(data_lean)}")
+
+            if tag_l not in _HTML_VOID_TAGS:
+                self._stack.append((tag_l, is_thm_here))
+
+        def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            self.handle_starttag(tag, attrs)
+            tag_l = tag.lower()
+            if tag_l not in _HTML_VOID_TAGS and self._stack and self._stack[-1][0] == tag_l:
+                self._stack.pop()
+
+        def handle_endtag(self, tag: str) -> None:
+            tag_l = tag.lower()
+            for idx in range(len(self._stack) - 1, -1, -1):
+                if self._stack[idx][0] == tag_l:
+                    del self._stack[idx:]
+                    break
+
+    _ParityScanner().feed(html)
+
+    symbols_raw = manifest.get("symbols")
+    symbols: Mapping[str, Any] = symbols_raw if isinstance(symbols_raw, Mapping) else {}
+
+    # 1. Exact 1-to-1 parity for `<dfn>` and `<h2..h6 data-dfn-type>` hosts (keyed by `id`).
+    for sid, actual in sorted(html_lean_dfns.items()):
+        sym = symbols.get(sid)
+        if not isinstance(sym, Mapping):
+            leaks.append(f"HTML #{sid} has data-lean-* ({actual!r}) but is absent from manifest['symbols']")
+            continue
+        expected_raw = sym.get("data_lean_attrs")
+        expected = dict(sorted(expected_raw.items())) if isinstance(expected_raw, Mapping) else {}
+        if actual != expected:
+            leaks.append(
+                f"HTML vs manifest `data_lean_attrs` mismatch on #{sid}: HTML={actual!r}, manifest={expected!r}"
+            )
+
+    manifest_anon_by_name: dict[str, dict[str, str]] = {}
+    for sid, sym in symbols.items():
+        if not isinstance(sym, Mapping):
+            continue
+        expected_raw = sym.get("data_lean_attrs")
+        expected = dict(sorted(expected_raw.items())) if isinstance(expected_raw, Mapping) else {}
+        if sid in html_dfn_ids:
+            if expected and sid not in html_lean_dfns:
+                leaks.append(f"manifest symbol #{sid} expects data_lean_attrs={expected!r} missing in HTML")
+        elif expected:
+            ln = str(sym.get("lean_name") or "").strip()
+            if not ln:
+                leaks.append(f"non-dfn manifest symbol #{sid} has data_lean_attrs without `lean_name`")
+            elif ln in manifest_anon_by_name:
+                leaks.append(f"duplicate non-dfn manifest symbol `lean_name` {ln!r}")
+            else:
+                manifest_anon_by_name[ln] = expected
+
+    # 2. Exact 1-to-1 parity for anonymous `<div data-algorithm>` hosts (keyed by `data-lean-name`).
+    for nm, actual in sorted(html_anon_divs.items()):
+        if nm not in manifest_anon_by_name:
+            leaks.append(f"HTML anonymous <div data-algorithm data-lean-name={nm!r}> is absent from manifest['symbols']")
+        elif actual != manifest_anon_by_name[nm]:
+            leaks.append(
+                f"HTML vs manifest mismatch on anonymous <div data-algorithm> {nm!r}: "
+                f"HTML={actual!r}, manifest={manifest_anon_by_name[nm]!r}"
+            )
+    for nm, expected in sorted(manifest_anon_by_name.items()):
+        if nm not in html_anon_divs:
+            leaks.append(
+                f"manifest non-dfn symbol {nm!r} expects data_lean_attrs={expected!r} with no matching anonymous <div data-algorithm> in HTML"
+            )
+
+    if leaks:
+        raise CompileError(
+            "HTML reflection parity check failed:\n  - " + "\n  - ".join(leaks),
+            source=source_name,
+        )
 
 
 def extract_data_lean_attrs(el: Element) -> dict[str, str]:
