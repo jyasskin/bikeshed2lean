@@ -2072,12 +2072,20 @@ class SpecCompiler:
         sent_txt = " ".join(t.val.lower() for t in sent if t.kind == "text").strip()
         sent_full = " ".join(t.val.lower() for t in sent if t.kind in ("text", "ref")).strip()
 
-        # Single-sentence `return [the result of [running]] <callee-ref>` (for `<p>`-only algorithms)
+        # Single-sentence `return [the result of [running]] <callee-ref>` (for `<p>`-only algorithms).
+        # Stop before clause heads or type-denoting refs (including refined-type/value-type predicates)
+        # so `return a(n) <type-ref> whose/consisting ...` resolves via `_resolve_ret_type_slice` below.
         if ent.ol_el is None and ent.inline_toks is None:
             for t in sent:
+                if t.kind == "text" and re.search(r"\b(?:whose|representing|consisting|that|which)\b", t.val, flags=re.I):
+                    break
                 if t.kind == "ref":
                     rs = self.reg.resolve_tok(t, ent.line, required=False)
-                    if rs is not None and rs.kind in ("algorithm", "predicate"):
+                    if rs is None:
+                        continue
+                    if rs.refined_type or rs.value_type or rs.kind in ("type", "struct", "enum", "sum", "set-family"):
+                        break
+                    if rs.kind in ("algorithm", "predicate"):
                         safe_ret = self._callee_ret_safe_for_caller(rs, ent.sym)
                         if safe_ret:
                             return safe_ret

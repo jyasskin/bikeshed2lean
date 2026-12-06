@@ -4682,5 +4682,189 @@ class TestPass27DefaultPathsAndTerminationShorthand(unittest.TestCase):
         typecheck_lean(lean_code)
 
 
+class TestPass29StringLikeValueTypeNarrowing(unittest.TestCase):
+    """Pass 29: `StringLike.toString` and flow-sensitive `value_type == \"String\"` narrowing."""
+
+    def test_early_return_guard_narrows_string_like_to_string_and_typechecks(self) -> None:
+        bs = make_spec(
+            """
+<section id="s-narrow" lean>
+<h2>Value-Type String Narrowing</h2>
+
+<p>A <dfn export id="t-unit" lean-kind="type" lean-manual="RawUnit">raw unit</dfn> is an elementary code value.</p>
+<p>A <dfn export id="t-raw" lean-kind="type" lean-manual="RawText">raw text</dfn> is a sequence of [=raw unit=]s.</p>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">clean string</dfn> holds valid characters.</p>
+
+<p>A <dfn export id="s-good" lean-params="{C : Type} [CharLike C] (c : C)">good unit</dfn> is a [=raw unit=] in the range U+0000 to U+007F, inclusive.</p>
+<p>A <dfn export id="p-valid-text" lean-name="isValidText" lean-value-type="String">valid text</dfn> is a [=raw text=] whose [=raw unit=]s are all [=good unit=]s.</p>
+
+<p>A [=clean string=] <var>s</var> <dfn export id="p-nonempty-clean" lean-name="isNonemptyClean">is nonempty clean</dfn> if <var>s</var> is not the empty string.</p>
+
+<div algorithm>
+<p>To <dfn export id="op-check-clean">check clean</dfn> given a [=clean string=] <var>s</var>:</p>
+<ol>
+  <li>If <var>s</var> is the empty string, then return false.</li>
+  <li>Return true.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-parse-clean">parse clean</dfn> given a [=clean string=] <var>s</var> and a boolean <var>strict</var>:</p>
+<ol>
+  <li>If <var>strict</var> and <var>s</var> is the empty string, then return failure.</li>
+  <li>Return <var>s</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>A [=raw text=] <var>x</var> is a <dfn export id="op-clean-entry">clean entry</dfn> if these steps return true:</p>
+<ol>
+  <li>If <var>x</var> is not a [=valid text=], then return false.</li>
+  <li>Return the result of running [=check clean=] with <var>x</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>A [=raw text=] <var>x</var> is a <dfn export id="op-strict-clean">strict clean entry</dfn> if these steps return true:</p>
+<ol>
+  <li>If <var>x</var> is not a [=valid text=], then return false.</li>
+  <li>Let <var>res</var> be the result of running [=parse clean=] with <var>x</var> and true.</li>
+  <li>If <var>res</var> is failure, then return false.</li>
+  <li>Return true.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>A [=raw text=] <var>x</var> is a <dfn export id="op-pred-clean">predicate clean entry</dfn> if these steps return true:</p>
+<ol>
+  <li>If <var>x</var> is not a [=valid text=], then return false.</li>
+  <li>If <var>x</var> [=is nonempty clean=], then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>A [=raw text=] <var>x</var> is a <dfn export id="op-pos-branch">positive clean entry</dfn> if these steps return true:</p>
+<ol>
+  <li>If <var>x</var> is a [=valid text=], then return the result of running [=check clean=] with <var>x</var>.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+</section>
+""",
+            shortname="narrow-str",
+            extra_meta="Lean-Namespace: NarrowStr\n",
+        )
+        lean_code, manifest, _ = compile_spec_text(bs, source_name="narrow-str.bs")
+
+        self.assertEqual(manifest["symbols"]["p-valid-text"]["value_type"], "String")
+        self.assertIn("def cleanEntry (x : RawText) : Bool :=", lean_code)
+        self.assertIn("def strictCleanEntry (x : RawText) : Bool :=", lean_code)
+        self.assertIn("def predicateCleanEntry (x : RawText) : Bool :=", lean_code)
+        self.assertIn("def positiveCleanEntry (x : RawText) : Bool :=", lean_code)
+        self.assertIn("(checkClean (Bikeshed2Lean.StringLike.toString x))", lean_code)
+        self.assertIn("(parseClean (Bikeshed2Lean.StringLike.toString x) true)", lean_code)
+        self.assertIn("isNonemptyClean (Bikeshed2Lean.StringLike.toString x)", lean_code)
+
+        preamble = """
+namespace NarrowStr
+structure RawUnit where
+  val : Nat
+  deriving DecidableEq, Inhabited
+
+instance : Bikeshed2Lean.CharLike RawUnit where
+  toNat u := u.val
+  ofNat n := ⟨n⟩
+  ofChar c := ⟨c.toNat⟩
+
+abbrev RawText := List RawUnit
+
+instance : Bikeshed2Lean.StringLike RawText RawUnit where
+  toChars s := s
+  ofChars cs := cs
+
+def RawText.ofString (s : String) : RawText :=
+  s.toList.map (fun c => ⟨c.toNat⟩)
+end NarrowStr
+"""
+        checks = """
+namespace NarrowStr
+#guard Bikeshed2Lean.StringLike.toString "abc" == "abc"
+#guard cleanEntry (RawText.ofString "ok") == true
+#guard cleanEntry (RawText.ofString "") == false
+#guard cleanEntry [⟨0xD800⟩] == false
+#guard strictCleanEntry (RawText.ofString "ok") == true
+#guard strictCleanEntry (RawText.ofString "") == false
+#guard strictCleanEntry [⟨0xD800⟩] == false
+#guard predicateCleanEntry (RawText.ofString "ok") == true
+#guard predicateCleanEntry (RawText.ofString "") == false
+#guard predicateCleanEntry [⟨0xD800⟩] == false
+#guard positiveCleanEntry (RawText.ofString "ok") == true
+#guard positiveCleanEntry [⟨0xD800⟩] == false
+example (s : String) : Bikeshed2Lean.StringLike.toString s = s := by simp
+end NarrowStr
+"""
+        typecheck_lean(
+            lean_code.replace("namespace NarrowStr\n", preamble + "\nnamespace NarrowStr\n", 1),
+            checks=checks,
+        )
+
+    def test_declarative_and_header_refined_return_types_inferred_without_lean_ret(self) -> None:
+        bs = make_spec(
+            """
+<section id="s-refret" lean>
+<h2>Inferred Refined Return Types</h2>
+
+<p>A <dfn export id="t-byte" lean-kind="type" lean-manual="UInt8">byte</dfn> is an 8-bit integer.</p>
+<p>A <dfn export id="t-bs" lean-kind="type" lean-manual="List UInt8">byte sequence</dfn> is a list of bytes.</p>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds characters.</p>
+<p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">code point</dfn> is a character.</p>
+<p>A <dfn export id="c-lo">low glyph</dfn> is a [=code point=] in the range U+0000 to U+00FF, inclusive.</p>
+<p>A <dfn export id="c-tiny">tiny glyph</dfn> is a [=code point=] in the range U+0000 to U+007F, inclusive.</p>
+<p>An <dfn export id="c-uhex">upper hex digit</dfn> is a [=code point=] in the range U+0030 (0) to U+0039 (9), inclusive, or in the range U+0041 (A) to U+0046 (F), inclusive.</p>
+<p>A <dfn export id="p-lo-str" lean-name="isLowStr" lean-refined-type="LowStr">low string</dfn> is a [=string=] whose [=code point=]s are all [=low glyph=]s.</p>
+<p>A <dfn export id="p-tiny-str" lean-name="isTinyStr" lean-refined-type="TinyStr">tiny string</dfn> is a [=string=] whose [=code point=]s are all [=tiny glyph=]s.</p>
+<p>A <dfn export id="c-tiny-byte" lean-params="(b : UInt8)">tiny byte</dfn> is a [=byte=] in the range 0x00 to 0x7F, inclusive.</p>
+
+<div algorithm>
+<p>To <dfn export id="op-unpack">unpack bytes</dfn> a [=byte sequence=] <var>input</var>, return a [=low string=] whose code point length is equal to <var>input</var>'s length and whose [=code point=]s have the same values as the values of <var>input</var>'s [=byte=]s, in the same order.</p>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-hex-byte">escape byte</dfn> a [=byte=] <var>b</var>, return a [=tiny string=] consisting of U+0025 (%), followed by two [=upper hex digit=]s representing <var>b</var>.</p>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-unpack-tiny">unpack tiny bytes</dfn> a [=byte sequence=] <var>input</var>, run these steps. They return a [=tiny string=].</p>
+<ol>
+  <li>Assert: all bytes in <var>input</var> are [=tiny byte=]s.</li>
+  <li>Return the [=unpack bytes=] of <var>input</var>.</li>
+</ol>
+</div>
+</section>
+""",
+            shortname="ref-ret",
+            extra_meta="Lean-Namespace: RefRet\n",
+        )
+        lean_code, manifest, _ = compile_spec_text(bs, source_name="ref-ret.bs")
+        self.assertEqual(manifest["symbols"]["op-unpack"]["return_type"], "LowStr")
+        self.assertEqual(manifest["symbols"]["op-hex-byte"]["return_type"], "TinyStr")
+        self.assertEqual(manifest["symbols"]["op-unpack-tiny"]["return_type"], "TinyStr")
+        self.assertIn("def unpackBytes (input : List UInt8) : LowStr :=", lean_code)
+        self.assertIn("def escapeByte (b : UInt8) : TinyStr :=", lean_code)
+        self.assertIn("def unpackTinyBytes (input : List UInt8)", lean_code)
+        self.assertIn(": TinyStr :=", lean_code)
+        typecheck_lean(
+            lean_code,
+            checks="""
+namespace RefRet
+#guard (unpackBytes [0x41, 0xFF]).val == "Aÿ"
+#guard (escapeByte 0x2F).val == "%2F"
+#guard (unpackTinyBytes [0x41, 0x42] (by decide)).val == "AB"
+end RefRet
+""",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

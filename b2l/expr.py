@@ -908,11 +908,15 @@ class ExprCompiler:
                         if lhs_toks and rhs_toks:
                             lhs = self.compile_expr(lhs_toks, env, line)
                             rhs = self.compile_expr(rhs_toks, env, line)
+                            lhs_ty_2 = self._infer_toks_type(lhs_toks, env, line)
+                            rhs_ty_2 = self._infer_toks_type(rhs_toks, env, line)
+                            lhs, lhs_ty_2 = self._coerce_narrowed_string_like(lhs, lhs_ty_2, exp_ps[0].type, env)
+                            rhs, rhs_ty_2 = self._coerce_narrowed_string_like(rhs, rhs_ty_2, exp_ps[1].type, env)
                             proof_args = [
                                 self.synthesize_call_proof_arg(
                                     pp.type,
                                     {exp_ps[0].name: lhs, exp_ps[1].name: rhs},
-                                    {exp_ps[0].name: self._infer_toks_type(lhs_toks, env, line), exp_ps[1].name: self._infer_toks_type(rhs_toks, env, line)},
+                                    {exp_ps[0].name: lhs_ty_2, exp_ps[1].name: rhs_ty_2},
                                     env,
                                 )
                                 for pp in proof_ps
@@ -948,6 +952,13 @@ class ExprCompiler:
             return f"({expr}.getD default)"
         return expr
 
+    def _coerce_narrowed_string_like(self, expr: str, src_ty: str, dst_ty: str, env: dict[str, str]) -> tuple[str, str]:
+        """Coerce a non-`String` (`StringLike`) expression narrowed via a `value_type == "String"` guard."""
+        if dst_ty == "String" and src_ty != "String" and env.get(f"_narrowed_vt_{expr}") == "String":
+            arg = expr if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.']*", expr) else self._paren(expr)
+            return f"(Bikeshed2Lean.StringLike.toString {arg})", "String"
+        return expr, src_ty
+
     def _coerce_arg_for_param(self, expr: str, toks: list[Tok], rsym: Symbol, env: dict[str, str], line: int) -> str:
         ctx_names = {cp.name for cp in rsym.context_params}
         exp_ps = [p for p in rsym.params if not p.implicit and not p.instance and not is_proof_param(p) and p.name not in ctx_names]
@@ -972,7 +983,8 @@ class ExprCompiler:
         got_ref = self.reg.find_refined_type(got)
         if got_ref is not None and (got_ref.refined_base or "String") == "String" and want == "String":
             return f"({expr}).val"
-        return expr
+        coerced, _ = self._coerce_narrowed_string_like(expr, got, want, env)
+        return coerced
 
     def _emit_is_empty(self, expr: str, lhs_toks: list[Tok], env: dict[str, str], *, negate: bool) -> str:
         ty = self._infer_toks_type(lhs_toks, env, 0)
@@ -2779,7 +2791,8 @@ class ExprCompiler:
                     sub_e = self.compile_expr(sub_toks, env, line)
                     sub_ty = self._infer_toks_type(sub_toks, env, line)
                     if exp_ps:
-                        sub_e, _ = _coerce_string_char_list(sub_e, sub_ty, exp_ps[0].type)
+                        sub_e, sub_ty = _coerce_string_char_list(sub_e, sub_ty, exp_ps[0].type)
+                        sub_e, _ = self._coerce_narrowed_string_like(sub_e, sub_ty, exp_ps[0].type, env)
                     args.append(sub_e)
                     args.extend(self._trailing_local_default_args(call_sym, 1))
                     return f"({self._fn_name_for(call_sym)} {' '.join(args)})"
@@ -2793,8 +2806,11 @@ class ExprCompiler:
                 for si, seg in enumerate(segs):
                     se = self.compile_expr(seg, env, line)
                     sty = self._infer_toks_type(seg, env, line)
-                    if si < len(exp_ps) and exp_ps[si].type == "Nat" and sty == "Int":
-                        se = f"({se}.toNat)"
+                    if si < len(exp_ps):
+                        if exp_ps[si].type == "Nat" and sty == "Int":
+                            se = f"({se}.toNat)"
+                        else:
+                            se, _ = self._coerce_narrowed_string_like(se, sty, exp_ps[si].type, env)
                     args.append(se)
                 args.extend(self._trailing_local_default_args(call_sym, len(segs)))
                 return f"({self._fn_name_for(call_sym)} {' '.join(args)})"
@@ -2816,7 +2832,10 @@ class ExprCompiler:
             pos_idx += 1
 
         if pre_owner_arg is not None:
-            add_pos_arg(pre_owner_arg[0], pre_owner_arg[1])
+            owner_e, owner_ty = pre_owner_arg
+            if exp_ps:
+                owner_e, owner_ty = self._coerce_narrowed_string_like(owner_e, owner_ty, exp_ps[0].type, env)
+            add_pos_arg(owner_e, owner_ty)
 
         while i < n_args:
             tok = arg_toks[i]
@@ -2857,7 +2876,8 @@ class ExprCompiler:
             if tok.kind == "var" and i + 1 < n_args and arg_toks[i + 1].kind == "ref":
                 psym = self.reg.resolve_tok(arg_toks[i + 1], line, required=False)
                 if psym is not None and psym.kind in ("predicate", "alias") and psym.return_type == "Bool":
-                    add_pos_arg(f"({self._fn_name_for(psym)} {self._var_expr(tok.val, env)})", "Bool")
+                    ve_arg = self._coerce_arg_for_param(self._var_expr(tok.val, env), [tok], psym, env, line)
+                    add_pos_arg(f"({self._fn_name_for(psym)} {ve_arg})", "Bool")
                     i += 2
                     continue
             # `<var>'s <ref>` possessive
@@ -2870,6 +2890,8 @@ class ExprCompiler:
             ):
                 ae = self._compile_possessive(arg_toks[i : i + 3], env, line)
                 aty = self._infer_toks_type(arg_toks[i : i + 3], env, line)
+                if pos_idx < len(exp_ps):
+                    ae, aty = self._coerce_narrowed_string_like(ae, aty, exp_ps[pos_idx].type, env)
                 add_pos_arg(ae, aty)
                 i += 3
                 continue
@@ -2895,6 +2917,7 @@ class ExprCompiler:
                         ae = f"({ae}.getD '\\x00')"
                     else:
                         ae, aty = _coerce_string_char_list(ae, aty, exp_ty)
+                        ae, aty = self._coerce_narrowed_string_like(ae, aty, exp_ty, env)
                         w_sym = self.reg.find_wrapper_type(aty)
                         if w_sym is not None and w_sym.refined_base and exp_ty.split(".")[-1] == w_sym.refined_base.split(".")[-1]:
                             ae = f"{ae}.val"

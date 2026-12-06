@@ -81,6 +81,15 @@ instance : StringLike String Char where
 @[simp] theorem StringLike.intercalate_string (sep : String) (xs : List String) :
     StringLike.intercalate sep xs = String.intercalate sep xs := rfl
 
+/-- Decode any `StringLike` sequence whose elements have `CharLike` numeric code values
+    into a Lean `String`. -/
+def StringLike.toString {S C : Type} [StringLike S C] [CharLike C] (s : S) : String :=
+  String.ofList ((StringLike.toChars s).map (fun c => Char.ofNat (CharLike.toNat c)))
+
+@[simp] theorem StringLike.toString_string (s : String) :
+    StringLike.toString s = s := by
+  simp [StringLike.toString]
+
 /-- Converting any 8-bit unsigned integer to `Char` preserves its numeric value. -/
 @[simp] theorem char_ofNat_uint8_toNat (b : UInt8) :
     (Char.ofNat b.toNat).toNat = b.toNat := by

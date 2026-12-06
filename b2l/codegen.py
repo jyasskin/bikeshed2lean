@@ -559,8 +559,9 @@ def _extract_dite_refinements(
                 return True, {"kind": "set_excl", "item_e": item_e, "set_e": set_e, "neg": neg}
 
     # Pattern B: `<lhs> is [not] the empty string` or `<lhs> is [not] ""`
-    if re.search(r"\bis(?:\s+not)?\s+(?:the\s+)?empty\s+string\b", full_low) or (
-        len(toks) >= 2 and any(t.kind == "code" and t.val == "" for t in toks)
+    if not re.search(r"\b(?:and|or)\b", txt_low) and (
+        re.search(r"\bis(?:\s+not)?\s+(?:the\s+)?empty\s+string\b", full_low)
+        or (len(toks) >= 2 and any(t.kind == "code" and t.val == "" for t in toks))
     ):
         lhs_toks = ExprCompiler._toks_before_re(toks, r"\bis(?:\s+not)?\b")
         if lhs_toks:
@@ -569,7 +570,7 @@ def _extract_dite_refinements(
             return True, {"kind": "empty_str", "lhs_e": lhs_e, "neg": neg}
 
     # Pattern C: `<lhs> is [not] a(n) <refined-type-pred>` (e.g. `domain is an ASCII string`)
-    m_cop = re.search(r"\b(is\s+not|is)\b", txt_low)
+    m_cop = None if re.search(r"\b(?:and|or)\b", txt_low) else re.search(r"\b(is\s+not|is)\b", txt_low)
     if m_cop:
         neg = "not" in m_cop.group(1)
         lhs_toks = ExprCompiler._toks_before_re(toks, r"\b(?:is\s+not|is)\b")
@@ -580,8 +581,46 @@ def _extract_dite_refinements(
             if rsym is not None and rsym.refined_type:
                 lhs_e = ec.compile_expr(lhs_toks, env, line)
                 return True, {"kind": "refined", "lhs_e": lhs_e, "ref_sym": rsym, "neg": neg}
+            if rsym is not None and rsym.kind in ("predicate", "alias") and rsym.value_type == "String":
+                lhs_ty = ec._infer_toks_type(lhs_toks, env, line)
+                if (
+                    lhs_ty
+                    and lhs_ty != "String"
+                    and reg.find_refined_type(lhs_ty) is None
+                    and reg.find_wrapper_type(lhs_ty) is None
+                ):
+                    lhs_e = ec.compile_expr(lhs_toks, env, line)
+                    return False, {"kind": "narrow_value_type", "lhs_e": lhs_e, "value_type": "String", "neg": neg}
             if rsym is not None and rsym.kind == "sum" and rsym.member_of and rsym.ctor:
                 return True, {"kind": "sum_test"}
+
+    # Pattern C2: trailing unary predicate `<lhs> [not|does not] <pred-ref>` with `value_type == "String"`
+    if not re.search(r"\b(?:and|or)\b", txt_low) and len(toks) >= 2 and toks[-1].kind == "ref":
+        rsym = reg.resolve_tok(toks[-1], line, required=False)
+        if rsym is not None and rsym.kind in ("predicate", "alias") and rsym.value_type == "String" and not rsym.refined_type:
+            lhs_toks = list(toks[:-1])
+            neg = False
+            if lhs_toks and lhs_toks[-1].kind == "text":
+                m_strip = re.search(
+                    r"\b(?:is\s+not(?:\s+(?:an?|the))?|are\s+not(?:\s+(?:an?|the))?|does\s+not|do\s+not|not|is(?:\s+(?:an?|the))?|are(?:\s+(?:an?|the))?)\s*$",
+                    lhs_toks[-1].val,
+                    flags=re.I,
+                )
+                if m_strip:
+                    if re.search(r"\bnot\b", m_strip.group(0), flags=re.I):
+                        neg = True
+                    rem = lhs_toks[-1].val[: m_strip.start()].strip()
+                    lhs_toks = lhs_toks[:-1] + ([Tok("text", rem)] if rem else [])
+            if lhs_toks:
+                lhs_ty = ec._infer_toks_type(lhs_toks, env, line)
+                if (
+                    lhs_ty
+                    and lhs_ty != "String"
+                    and reg.find_refined_type(lhs_ty) is None
+                    and reg.find_wrapper_type(lhs_ty) is None
+                ):
+                    lhs_e = ec.compile_expr(lhs_toks, env, line)
+                    return False, {"kind": "narrow_value_type", "lhs_e": lhs_e, "value_type": "String", "neg": neg}
 
     # Pattern D: `<lhs> has / does not have <pred-ref>` (e.g. `rec has a tagged variant`)
     if re.search(r"\b(?:does\s+not\s+have|has)\b", txt_low) and any(t.kind == "ref" for t in toks):
@@ -608,7 +647,8 @@ def _coerce_rhs_to_type(
             return f"({rhs_e}).val"
         if list_elem_type(src_ty, ec.reg) == "Char":
             return f"(String.ofList {rhs_e})"
-        return rhs_e
+        coerced, _ = ec._coerce_narrowed_string_like(rhs_e, src_ty, "String", env)
+        return coerced
     if list_elem_type(target_ty, ec.reg) == "Char":
         if src_ty == "String":
             return f"({rhs_e}.toList)"
@@ -1418,6 +1458,11 @@ class ImperativeCompiler:
             else:
                 target_env[f"_refined_hyp_{lhs_e}"] = h_name
             target_env[f"_refined_ty_{lhs_e}"] = rty
+        elif dk == "narrow_value_type":
+            lhs_e = info["lhs_e"]
+            vty = info["value_type"]
+            target_env = e_env if info.get("neg") else t_env
+            target_env[f"_narrowed_vt_{lhs_e}"] = vty
         elif dk == "empty_str":
             lhs_e = info["lhs_e"]
             # If `neg` (`lhs != ""`), then-branch is non-empty; else else-branch is non-empty!
@@ -3311,10 +3356,12 @@ class ImperativeCompiler:
         if use_dite or has_branch_assert:
             h_if = self._f("_h_if")
             if_hdr = f"if {h_if} : ({cond_e}) then"
-            if use_dite:
+            if dite_info:
                 self._apply_dite_branches(dite_info, h_if, t_env, e_env)
         else:
             if_hdr = f"if {cond_e} then"
+            if dite_info:
+                self._apply_dite_branches(dite_info, "", t_env, e_env)
 
         # Tail-position `if` (no statements after `if`, or branches both exit): emit directly!
         if not rest:
@@ -4403,7 +4450,7 @@ class ImperativeCompiler:
                 t_env = dict(cur_env)
                 e_env = dict(cur_env)
                 dite_ok, dite_info = _extract_dite_refinements(st.data["cond"], cur_env, self.expr, self.reg, st.line)
-                if dite_ok:
+                if dite_ok or dite_info:
                     self._apply_dite_branches(dite_info, "_h_infer", t_env, e_env)
                 r = self._infer_null_var_type(var_name, st.data["then"], t_env, line) or self._infer_null_var_type(var_name, st.data["else"], e_env, line)
                 if r:
@@ -4597,10 +4644,12 @@ class ImperativeCompiler:
         if use_dite:
             h_if = self._f("_h_if")
             if_hdr = f"if {h_if} : ({cond_e}) then do"
-            if dite_ref:
+            if dite_info:
                 self._apply_dite_branches(dite_info, h_if, t_env, e_env)
         else:
             if_hdr = f"if {cond_e} then do"
+            if dite_info:
+                self._apply_dite_branches(dite_info, "", t_env, e_env)
 
         # Case 1: Tail position or both branches exit
         if not rest or (self._always_exits(then_body) and self._always_exits(else_body)):
@@ -5680,7 +5729,7 @@ class ImperativeCompiler:
                     h_if = self._f("_h_if")
                     t_env = dict(env)
                     e_env = dict(env)
-                    if dite_ref:
+                    if dite_info:
                         self._apply_dite_branches(dite_info, h_if, t_env, e_env)
                     clauses: list[tuple[str, str, str, Any]] = []
                     for f in sorted(self.env_field_names):
@@ -5796,10 +5845,12 @@ class ImperativeCompiler:
             if dite_ref or ssa:
                 h_if = self._f("_h_if")
                 if_hdr = f"if {h_if} : ({cond_e}) then do"
-                if dite_ref:
+                if dite_info:
                     self._apply_dite_branches(dite_info, h_if, t_env, e_env)
             else:
                 if_hdr = f"if {cond_e} then do"
+                if dite_info:
+                    self._apply_dite_branches(dite_info, "", t_env, e_env)
 
             if rest and not self._in_step_foreach:
                 t_lines = self._compile_step_seq(then_body, t_env, env_dirty=cur_dirty)
