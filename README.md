@@ -3,7 +3,7 @@
 `bikeshed2lean` is a compiler from Bikeshed (`.bs`) specifications to total Lean 4 definitions and per-spec JSON symbol manifests.
 It pairs a Bikeshed checkout with the Lean patch applied (adding first-class `lean-*` attributes, `Lean-*` metadata keys, `data-lean-*` HTML normalization, and `Invariant:` / `Theorem:` blocks) with the `b2l` Python compiler and the `Bikeshed2Lean` Lean 4 support library (`lean/`).
 
-For a step-by-step specification author's guide covering all 14 `lean-kind`s, the 19 author input attributes, the 15 public reflected `data-lean-*` attributes, prose/DOM inference rules, `Termination:` notes, `Invariant:` / `Theorem:` blocks, and `lean-manual` bindings, see [docs/AUTHORING.md](docs/AUTHORING.md).
+For a step-by-step specification author's guide covering all 14 `lean-kind`s, the 20 author input attributes, the 15 public reflected `data-lean-*` attributes, prose/DOM inference rules, `Termination:` notes, `Invariant:` / `Theorem:` blocks, `lake comparator` verification, and `lean-manual` bindings, see [docs/AUTHORING.md](docs/AUTHORING.md).
 For architecture decisions, manifest design, and living ADRs, see [docs/decisions/README.md](docs/decisions/README.md).
 
 ## Prerequisites
@@ -40,7 +40,7 @@ If you are working offline and already have Bikeshed's spec data cached locally,
 
 Add `Lean-Namespace`, optional `Lean-Root` (default `lean`), and any `Lean-Import: <Namespace> <git-url> [<rev> [<subDir>]]` entries for normatively cited upstream compiled specs to `<pre class="metadata">`, then opt in sections, headings, definitions, algorithms, tables, or grammars with `lean-*` attributes.
 See [docs/AUTHORING.md](docs/AUTHORING.md) for practical examples of every `lean-kind`,
-and [docs/decisions/README.md](docs/decisions/README.md) or the `Lean Annotations` section of the patched Bikeshed documentation for the complete reference of the 3 `Lean-*` metadata keys, 19 `lean-*` input attributes, 15 public `data-lean-*` HTML attributes, and `Invariant:` / `Theorem:` blocks.
+and [docs/decisions/README.md](docs/decisions/README.md) or the `Lean Annotations` section of the patched Bikeshed documentation for the complete reference of the 3 `Lean-*` metadata keys, 20 `lean-*` input attributes, 15 public `data-lean-*` HTML attributes, and `Invariant:` / `Theorem:` blocks.
 
 ### Compiling a Standalone Specification
 
@@ -71,25 +71,40 @@ Pass repeatable `--import-manifest` flags only for additional hand-authored or n
 
 When `<output>/../../lakefile.toml` exists (or `--lakefile <path>` is passed explicitly), `bikeshed2lean` synchronizes the `[[require]]` entries inside `# BEGIN bikeshed2lean-deps` … `# END bikeshed2lean-deps` from `Lean-Import:` while leaving everything outside the markers (such as `Bikeshed2Lean`, `[[lean_lib]]`, and `defaultTargets`) untouched.
 
-### Checking Generated Files in CI or Makefiles
+### Checking Generated Files, HTML Parity, and Proofs in CI or Makefiles
 
-Pass `--check` to verify that the generated Lean file, JSON manifest, and managed `lakefile.toml` dependency block on disk match a fresh compilation without modifying disk (exits `1` with a unified diff on drift, including extra undeclared dependencies or missing markers in `lakefile.toml`):
+Every `bikeshed2lean` run automatically checks serialized HTML reflection parity (verifying zero leaked `lean*`/`bs-lean*` attributes, zero `data-lean-*` on `.theorem` blocks, and exact 1-to-1 parity between HTML `data-lean-*` attributes and the JSON manifest).
+Pass `--check` to verify that `Generated.lean`, the JSON manifest, optional `Challenge.lean` (`--challenge-out`) and `comparator.json` (`--comparator-out`), and the managed `lakefile.toml` dependency block on disk match a fresh compilation without modifying disk (exits `1` with a unified diff on drift, including extra undeclared dependencies or missing markers in `lakefile.toml`):
 
 ```bash
 lake --dir path/to/lean env bikeshed2lean \
   --input path/to/spec.bs \
   --output path/to/lean/Spec/Generated.lean \
   --manifest-out path/to/lean/spec.lean-manifest.json \
+  --challenge-out path/to/lean/Spec/Challenge.lean \
+  --comparator-out path/to/lean/comparator.json \
   --check
 ```
 
+Then build the Lean package (with `warningAsError = true`) and verify `Solution.lean` against `Challenge.lean` with `lake comparator`:
+
+```bash
+lake --dir path/to/lean build
+(cd path/to/lean && lake comparator)
+```
+
+Generated `Challenge.lean` modules emit `set_option warn.sorry false` so package-level `warningAsError = true` allows intentional challenge `sorry` obligations while still catching all other warnings and keeping `Solution.lean` strictly warning- and `sorry`-free.
 The `./bikeshed2lean.py` wrapper accepts the exact same flags if you prefer invoking the script path directly.
 
 ### Linking a Specification's Lean 4 Project
 
-Depend on the `Bikeshed2Lean` Lake package outside `# BEGIN/END bikeshed2lean-deps` in your specification's `lakefile.toml`:
+Enable `warningAsError = true` and depend on the `Bikeshed2Lean` Lake package outside `# BEGIN/END bikeshed2lean-deps` in your specification's `lakefile.toml`:
 
 ```toml
+name = "spec"
+defaultTargets = ["Spec"]
+leanOptions = { warningAsError = true }
+
 [[require]]
 name = "Bikeshed2Lean"
 git = "https://github.com/jyasskin/bikeshed2lean"
@@ -98,6 +113,9 @@ subDir = "lean"
 
 # BEGIN bikeshed2lean-deps
 # END bikeshed2lean-deps
+
+[[lean_lib]]
+name = "Spec"
 ```
 
 For offline or multi-repo local development without touching `lakefile.toml`, copy `package-overrides.example.json` to the gitignored `.lake/package-overrides.json` inside `lean/` (keeping a `lake-manifest.json` file alongside `lakefile.toml`; in Lake v5.0.0, each local override `"dir"` resolves relative to `lean/` and requires `"inherited": false`).

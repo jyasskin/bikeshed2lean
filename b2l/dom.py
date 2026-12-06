@@ -377,6 +377,7 @@ def load_spec(
                 or "Lean-Import expects" in ln
                 or "Attribute 'data-lean-" in ln
                 or "Attribute 'lean-" in ln
+                or "Scoped '" in ln
             ]
             if fatal_lines:
                 raise CompileError(
@@ -676,7 +677,7 @@ class ActiveScope:
         ty_attr = el_attr(el, "data-lean-type")
         return ActiveScope(
             opted_in=self.opted_in or has_lean,
-            ignored=False,
+            ignored=self.ignored and not has_lean,
             kind=new_kind,
             effect=eff_attr if eff_attr is not None else self.effect,
             context_params=ctx_attr if ctx_attr is not None else self.context_params,
@@ -761,7 +762,7 @@ def collect_opted_in_units(
                 continue
 
             el_sc = sc.child_from(ch)
-            is_inv = inv_cls in el_classes(ch)
+            is_inv = (inv_cls in el_classes(ch)) and not sc.ignored
             # Check whether this element itself OR any descendant dfn is opted in.
             has_opted_dfn = any(
                 el_has_lean_attr(d)

@@ -4514,6 +4514,41 @@ class TestPass24HtmlParityAndWarningAsError(unittest.TestCase):
         data = tomllib.loads(lakefile)
         self.assertEqual(data.get("leanOptions", {}).get("warningAsError"), True)
 
+    def test_invariant_heading_ignore_and_plain_markdown_outside_opted_section(self) -> None:
+        bs = make_spec(
+            """
+<h2 id="s-types" lean>Types</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="box-s" lean-kind="struct" lean-name="BoxRec">box</dfn> is a struct.</p>
+<p>A <a for=/>box</a>'s <dfn export for=box id="box-lbl">label</dfn> is a <a>string</a>. It is initially the empty string.</p>
+
+<h2 id="s-prose">Unopted Narrative Section</h2>
+
+Invariant: A <a for=/>box</a>'s <a for=box>label</a> is not the empty string.
+
+<h3 id="s-ignored" lean-ignore>Ignored Subsection</h3>
+
+Invariant: A <a for=/>box</a>'s <a for=box>label</a> dances merrily in the rain.
+
+<div>
+<p class="invariant">A <a for=/>box</a>'s <a for=box>label</a> sings loudly in a nested div.</p>
+</div>
+""",
+            shortname="inv-scope",
+            extra_meta="Lean-Namespace: InvScope\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs, source_name="inv-scope.bs")
+        self.assertIn("def BoxRec.Invariant (u : BoxRec) : Prop :=", lean_code)
+        self.assertIn('u.label ≠ ""', lean_code)
+        self.assertNotIn("dances", lean_code)
+        self.assertNotIn("sings", lean_code)
+
+        # Scoped `lean-params` without `lean-kind` surfaces cleanly as CompileError.
+        bad_scope = make_spec('<h2 lean-params="(c : Char)">Bad</h2>\n', shortname="bad-sc", extra_meta="Lean-Namespace: BadSc\n")
+        with self.assertRaises(CompileError) as ctx:
+            compile_spec_text(bad_scope, source_name="bad-sc.bs")
+        self.assertIn("Scoped 'lean-params' on <h2> requires an active 'lean-kind'", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
