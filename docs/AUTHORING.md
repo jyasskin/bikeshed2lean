@@ -1681,6 +1681,8 @@ To develop against local sibling checkouts without editing `lean/lakefile.toml` 
 
    Each entry overrides the same-named `[[require]]` in `lean/lakefile.toml`;
    `"dir"` resolves relative to `lean/`, and `"inherited": false` marks it as a direct override.
+   With a committed pinned `lean/lake-manifest.json`, Lake merges these local path overrides offline without modifying the manifest;
+   temporarily move `lean/.lake/package-overrides.json` aside before running `lake --dir lean update` when refreshing committed Git pins.
 
 2. **Local-only offline manifest bootstrap (when `lean/lake-manifest.json` does not exist yet and you have no network access):**
    If `lean/lake-manifest.json` is absent, `lake build` ignores `.lake/package-overrides.json` while creating a manifest from scratch and tries to fetch Git remotes.
@@ -1698,4 +1700,4 @@ To develop against local sibling checkouts without editing `lean/lakefile.toml` 
    ```
 
    With this local bootstrap manifest plus `lean/.lake/package-overrides.json`, `lake --dir lean build` merges the local path overrides offline without modifying `lean/lake-manifest.json`.
-   Once your dependencies are reachable over the network, run `lake --dir lean update` and commit the resulting pinned `lean/lake-manifest.json`.
+   Once your dependencies are reachable over the network, temporarily move `lean/.lake/package-overrides.json` aside, run `lake --dir lean update`, commit the resulting pinned `lean/lake-manifest.json`, and restore your overrides.
