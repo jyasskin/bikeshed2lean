@@ -3917,5 +3917,490 @@ end Proto
             compile_spec_text(bad_struct_inv)
 
 
+class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
+    """Tests for spec-agnostic `Theorem:` compilation, `lean-signature`, `--challenge-out`, `--comparator-out`, and `lake comparator`."""
+
+    def test_prose_theorem_compilation_cli_check_html_and_lake_comparator(self) -> None:
+        bs = make_spec(
+            """
+<section lean>
+<h2>Core Types and Sets</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">rune</dfn> is a character.</p>
+<p>A <dfn export id="t-byte" lean-kind="type" lean-manual="UInt8">byte</dfn> is an 8-bit integer.</p>
+<p>A <dfn export id="t-bseq" lean-kind="type" lean-manual="List UInt8">byte sequence</dfn> is a list of bytes.</p>
+<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> holds ordered items.</p>
+<p>A <dfn export id="t-err" lean-kind="type" lean-manual="String">parse error</dfn> is a diagnostic string.</p>
+
+<p>A <dfn export id="s-tiny-cp" lean-params="{C : Type} [CharLike C] (c : C)">tiny rune</dfn> is a <a>rune</a> in the range U+0061 (a) to U+007A (z), inclusive.</p>
+<p>A <dfn export id="s-wide-cp" lean-params="{C : Type} [CharLike C] (c : C)">wide rune</dfn> is a <a>rune</a> in the range U+0020 to U+007E, inclusive.</p>
+<p>A <dfn export id="s-tiny-byte">tiny byte</dfn> is a <a>byte</a> in the range 0x61 to 0x7A, inclusive.</p>
+
+<p>A <dfn export id="p-tiny-str" lean-name="isTinyString" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="TinyText">tiny string</dfn> is a <a>string</a> whose <a>runes</a> are all <a>tiny runes</a>.</p>
+<p>A <dfn export id="p-wide-str" lean-name="isWideString" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="WideText">wide string</dfn> is a <a>string</a> whose <a>runes</a> are all <a>wide runes</a>.</p>
+
+<p class=theorem id="thm-sub" lean>Every <a>tiny string</a> is a <a>wide string</a>.</p>
+
+<div algorithm lean-name="copyText" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-ret="S">
+<p>To <dfn export id="op-copy">copy text</dfn> a <a>string</a> <var>s</var>:</p>
+<ol><li><p>Return <var>s</var>.</p></li></ol>
+</div>
+
+<div algorithm lean-name="keepText" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-ret="S">
+<p>To <dfn export id="op-keep">keep text</dfn> a <a>string</a> <var>s</var>:</p>
+<ol><li><p>Return <var>s</var>.</p></li></ol>
+</div>
+
+<p class=theorem id="thm-preserve" lean>Applying <a>copy text</a> or <a>keep text</a> to a <a>tiny string</a> returns a <a>tiny string</a>.</p>
+
+<div algorithm lean-name="wrapSingleton" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S) (d : C)" lean-ret="List S">
+<p>To <dfn export id="op-wrap">wrap singleton</dfn> a <a>string</a> <var>s</var> on a delimiter <a>rune</a> <var>d</var>:</p>
+<ol>
+  <li><p>Let <var>out</var> be an empty <a>list</a>.</p></li>
+  <li><p><a for=list>Append</a> <var>s</var> to <var>out</var>.</p></li>
+  <li><p>Return <var>out</var>.</p></li>
+</ol>
+</div>
+
+<p class=theorem id="thm-list" lean>Applying <a>wrap singleton</a> to a <a>tiny string</a> on any delimiter <a>rune</a> returns a <a>list</a> of <a>tiny strings</a>.</p>
+
+<p>To <dfn export id="op-pack-tiny" lean-kind="algorithm" lean-manual="ThmDemo.packTiny" lean-params="(input : TinyText)" lean-ret="List UInt8">pack tiny</dfn> a <a>tiny string</a>.</p>
+<p>To <dfn export id="op-unpack-tiny" lean-kind="algorithm" lean-manual="ThmDemo.unpackTiny" lean-params="(input : List UInt8) (h_assert_1 : input.all isTinyByte = true)" lean-ret="TinyText">unpack tiny</dfn> a <a>byte sequence</a>.</p>
+
+<p class=theorem id="thm-codec" lean>Applying <a>pack tiny</a> to any <a>tiny string</a> returns a <a>byte sequence</a> whose <a>bytes</a> are all <a>tiny bytes</a>. Furthermore, <a>pack tiny</a> and <a>unpack tiny</a> are mutual inverses between <a>tiny strings</a> and <a>byte sequences</a> whose <a>bytes</a> are all <a>tiny bytes</a>.</p>
+
+<p>To <dfn export id="op-checked" lean-kind="algorithm" lean-manual="ThmDemo.checkedEmit" lean-params="(flag : Bool) (input : String) (_h_assert_1 : flag = true)" lean-ret="TinyText">checked emit</dfn> a <a>string</a>.</p>
+
+<p class=theorem id="thm-precond" lean-name="checkedEmit_isTiny">Whenever the precondition of <a>checked emit</a> holds (flag is true), the result is always a <a>tiny string</a>.</p>
+
+<p>A <dfn export id="g-tok" lean-kind="grammar" lean-name="ValidTokString">valid token string</dfn> must be "<code>a</code>".</p>
+<p>A <dfn export id="g-raw" lean-kind="grammar" lean-name="ValidRawString">valid raw string</dfn> must be "<code>b</code>".</p>
+<p>To <dfn export id="op-parse-tok" lean-kind="algorithm" lean-effect="parse" lean-manual="ThmDemo.parseTok" lean-params="(input : String) (isRaw : Bool := false)" lean-ret="String">token parser</dfn> a <a>string</a>.</p>
+<p>To <dfn export id="op-parse-tiny" lean-kind="algorithm" lean-effect="parse" lean-manual="ThmDemo.parseTinyTok" lean-params="(input : TinyText)" lean-ret="String">tiny parser</dfn> a <a>tiny string</a>.</p>
+
+<p class=theorem id="thm-equiv-spans" lean>
+  <span id="sp-eq1" lean>For any <a>string</a>, running the <a>token parser</a> with <i>isRaw</i> set to false succeeds with no <a>parse errors</a> if and only if the input is a <a>valid token string</a></span>
+  (<span id="sp-uniq1" lean-name="tok_unique" lean-signature="(a b : Nat) (h : a = b) : b = a">and unique</span>).
+  <span id="sp-eq2" lean lean-name="rawParser_zero_errors_iff_validRawString">Running it with <i>isRaw</i> set to true succeeds with no <a>parse errors</a> if and only if the input is the empty string or a <a>valid raw string</a></span>.
+</p>
+
+<p class=theorem id="thm-equiv-ref" lean>For any <a>tiny string</a>, the <a>tiny parser</a> succeeds with no <a>parse errors</a> if and only if the input is a <a>valid token string</a>.</p>
+
+<div class=theorem id="thm-div-multi" lean>
+  <p>Additional signature obligations:</p>
+  <ul>
+    <li id="li-sig-1" lean-name="zero_arg_prop" lean-signature="packTiny ⟨&quot;&quot;, by decide⟩ = []">Empty pack is empty.</li>
+    <li id="li-sig-2" lean-name="explicit_colon_prop" lean-signature=": True">Trivial truth.</li>
+    <li lean-ignore>Ignored informal bullet.</li>
+  </ul>
+</div>
+
+<p class=theorem>Unannotated theorem inside opted-in section stays prose-only.</p>
+</section>
+""",
+            shortname="thm-demo",
+            extra_meta="Lean-Namespace: ThmDemo\n",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bs_path = root / "thm-demo.bs"
+            bs_path.write_text(bs, encoding="utf-8")
+            lean_dir = root / "lean"
+            gen_path = lean_dir / "ThmDemo" / "Generated.lean"
+            manifest_path = lean_dir / "thm-demo.lean-manifest.json"
+            challenge_path = lean_dir / "ThmDemo" / "Challenge.lean"
+            comparator_path = lean_dir / "comparator.json"
+
+            rc = b2l_cli.main(
+                [
+                    "--input",
+                    str(bs_path),
+                    "--output",
+                    str(gen_path),
+                    "--manifest-out",
+                    str(manifest_path),
+                    "--challenge-out",
+                    str(challenge_path),
+                    "--comparator-out",
+                    str(comparator_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+
+            challenge_text = challenge_path.read_text(encoding="utf-8")
+            cmp_data = json.loads(comparator_path.read_text(encoding="utf-8"))
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+            self.assertIn("module\n", challenge_text)
+            self.assertIn("public import ThmDemo.Spec\n", challenge_text)
+            self.assertIn("namespace ThmDemo\n", challenge_text)
+            self.assertIn("public section\n", challenge_text)
+            self.assertNotIn("axiom ", challenge_text)
+
+            expected_thms = [
+                "ThmDemo.isWideString_of_isTinyString",
+                "ThmDemo.isTinyString_copyText",
+                "ThmDemo.isTinyString_keepText",
+                "ThmDemo.isTinyString_wrapSingleton",
+                "ThmDemo.packTiny_all_isTinyByte",
+                "ThmDemo.unpackTiny_packTiny",
+                "ThmDemo.packTiny_unpackTiny",
+                "ThmDemo.checkedEmit_isTiny",
+                "ThmDemo.parseTok_zero_errors_iff_validTokString",
+                "ThmDemo.tok_unique",
+                "ThmDemo.rawParser_zero_errors_iff_validRawString",
+                "ThmDemo.parseTinyTok_zero_errors_iff_validTokString",
+                "ThmDemo.zero_arg_prop",
+                "ThmDemo.explicit_colon_prop",
+            ]
+            self.assertEqual(
+                cmp_data,
+                {
+                    "challenge_module": "ThmDemo.Challenge",
+                    "solution_module": "ThmDemo.Solution",
+                    "theorem_names": expected_thms,
+                    "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"],
+                },
+            )
+            # Dependent proof witness from earlier sentence is threaded automatically.
+            self.assertIn(
+                "public theorem unpackTiny_packTiny (input : TinyText) : ThmDemo.unpackTiny (ThmDemo.packTiny input) (packTiny_all_isTinyByte input) = input := by",
+                challenge_text,
+            )
+            self.assertIn(
+                "public theorem checkedEmit_isTiny (flag : Bool) (input : String) (h_assert_1 : flag = true) : isTinyString (ThmDemo.checkedEmit flag input h_assert_1).val = true := by",
+                challenge_text,
+            )
+            self.assertIn(
+                "public theorem parseTinyTok_zero_errors_iff_validTokString (s : TinyText) : (∃ v, ThmDemo.parseTinyTok s = ⟨some v, []⟩) ↔ ValidTokString s.val := by",
+                challenge_text,
+            )
+            self.assertIn(
+                'public theorem rawParser_zero_errors_iff_validRawString (s : String) : (∃ v, ThmDemo.parseTok s true = ⟨some v, []⟩) ↔ s = "" ∨ ValidRawString s := by',
+                challenge_text,
+            )
+            # Theorems must NOT pollute `manifest["symbols"]`.
+            for tid in ("thm-sub", "thm-preserve", "thm-list", "thm-codec", "thm-precond", "thm-div-multi"):
+                self.assertNotIn(tid, manifest_data["symbols"])
+
+            # `--check` passes when synchronized, and fails when Challenge.lean or comparator.json drifts.
+            check_args = [
+                "--input",
+                str(bs_path),
+                "--output",
+                str(gen_path),
+                "--manifest-out",
+                str(manifest_path),
+                "--challenge-out",
+                str(challenge_path),
+                "--comparator-out",
+                str(comparator_path),
+                "--check",
+            ]
+            self.assertEqual(b2l_cli.main(check_args), 0)
+
+            challenge_path.write_text(challenge_text + "\n-- drift\n", encoding="utf-8")
+            self.assertEqual(b2l_cli.main(check_args), 1)
+            challenge_path.write_text(challenge_text, encoding="utf-8")
+
+            comparator_path.write_text("{}\n", encoding="utf-8")
+            self.assertEqual(b2l_cli.main(check_args), 1)
+            comparator_path.write_text(json.dumps(cmp_data, indent=2) + "\n", encoding="utf-8")
+            self.assertEqual(b2l_cli.main(check_args), 0)
+
+            # Verify published HTML has ZERO `data-lean-*` / `bs-lean*` / `lean-*` on `.theorem` and descendants.
+            comp_html = SpecCompiler(content=bs, source_name="thm-demo.bs")
+            try:
+                html_out = comp_html.loaded.spec.serialize() or ""
+            finally:
+                comp_html.close()
+            leaks: list[str] = []
+
+            class _HtmlCheck(HTMLParser):
+                def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                    ad = dict(attrs)
+                    lean_ks = [
+                        k
+                        for k in ad
+                        if k in ("data-lean", "bs-lean", "lean")
+                        or k.startswith(("data-lean-", "bs-lean-", "lean-"))
+                    ]
+                    if lean_ks and tag != "dfn":
+                        leaks.append(f"<{tag} id={ad.get('id')!r}>: {lean_ks}")
+
+            _HtmlCheck().feed(html_out)
+            self.assertEqual(leaks, [])
+            self.assertNotIn("lean-signature", html_out)
+            self.assertNotIn("checkedEmit_isTiny", html_out)
+
+            # End-to-end `lake comparator --inadvisably-no-sandbox` verification (+ tamper rejection!).
+            (lean_dir / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n", encoding="utf-8")
+            (lean_dir / "lakefile.toml").write_text(
+                'name = "thm_demo"\n'
+                'defaultTargets = ["ThmDemo"]\n\n'
+                "[[require]]\n"
+                'name = "Bikeshed2Lean"\n'
+                f'path = "{(B2L_DIR / "lean").resolve()}"\n\n'
+                "[[lean_lib]]\n"
+                'name = "ThmDemo"\n',
+                encoding="utf-8",
+            )
+            (lean_dir / "ThmDemo" / "Prelude.lean").write_text(
+                "module\n\n"
+                "public import Bikeshed2Lean\n\n"
+                "@[expose] public section\n\n"
+                "namespace ThmDemo\n\n"
+                "def parseTok (input : String) (isRaw : Bool := false) : Bikeshed2Lean.ParseOutcome String String :=\n"
+                '  if isRaw then if input == "" || input == "b" then ⟨some input, []⟩ else ⟨none, ["err"]⟩\n'
+                '  else if input == "a" then ⟨some input, []⟩ else ⟨none, ["err"]⟩\n\n'
+                "end ThmDemo\n\n"
+                "end\n",
+                encoding="utf-8",
+            )
+            # Recompile Generated.lean so it auto-imports `ThmDemo.Prelude`.
+            self.assertEqual(
+                b2l_cli.main(
+                    [
+                        "--input",
+                        str(bs_path),
+                        "--output",
+                        str(gen_path),
+                        "--manifest-out",
+                        str(manifest_path),
+                        "--challenge-out",
+                        str(challenge_path),
+                        "--comparator-out",
+                        str(comparator_path),
+                    ]
+                ),
+                0,
+            )
+            (lean_dir / "ThmDemo" / "Spec.lean").write_text(
+                "module\n\n"
+                "public import ThmDemo.Prelude\n"
+                "public import ThmDemo.Generated\n\n"
+                "@[expose] public section\n\n"
+                "namespace ThmDemo\n\n"
+                "def packTiny (input : TinyText) : List UInt8 :=\n"
+                "  input.val.toList.map (fun c => UInt8.ofNat c.toNat)\n\n"
+                "def unpackTiny (input : List UInt8) (h : input.all isTinyByte = true) : TinyText :=\n"
+                "  ⟨String.ofList (input.map (fun b => Char.ofNat b.toNat)), by\n"
+                "    simp only [isTinyString, isTinyRune, isTinyByte, Bikeshed2Lean.StringLike.toChars_string,\n"
+                "      String.toList_ofList, List.all_eq_true, List.mem_map, Bikeshed2Lean.CharLike.toNat_char,\n"
+                "      Bikeshed2Lean.uint8_le_iff_toNat, Bool.and_eq_true, decide_eq_true_eq] at h ⊢\n"
+                "    rintro _ ⟨b, hb, rfl⟩\n"
+                "    rw [Bikeshed2Lean.char_ofNat_uint8_toNat]\n"
+                "    exact h b hb⟩\n\n"
+                "def checkedEmit (_flag : Bool) (_input : String) (_h : _flag = true) : TinyText :=\n"
+                '  ⟨"a", by decide⟩\n\n'
+                "def parseTinyTok (input : TinyText) : Bikeshed2Lean.ParseOutcome String String :=\n"
+                "  parseTok input.val false\n\n"
+                "end ThmDemo\n\n"
+                "end\n",
+                encoding="utf-8",
+            )
+            # Wait: `packTiny` / `unpackTiny` / `checkedEmit` / `parseTinyTok` are referenced in Challenge.lean,
+            # which imports `ThmDemo.Spec`! Note `Generated.lean` does not reference them directly (they are manual).
+            solution_code = """module
+
+public import ThmDemo.Spec
+
+namespace ThmDemo
+
+public section
+
+theorem isWideString_of_isTinyString (s : String) (h : isTinyString s = true) :
+    isWideString s = true := by
+  simp only [isTinyString, isWideString, isTinyRune, isWideRune,
+    Bikeshed2Lean.StringLike.toChars_string, Bikeshed2Lean.CharLike.toNat_char,
+    List.all_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+  intro c hc
+  have := h c hc
+  omega
+
+theorem isTinyString_copyText (s : String) (h : isTinyString s = true) :
+    isTinyString (copyText s) = true := by
+  simpa [copyText] using h
+
+theorem isTinyString_keepText (s : String) (h : isTinyString s = true) :
+    isTinyString (keepText s) = true := by
+  simpa [keepText] using h
+
+theorem isTinyString_wrapSingleton (s : String) (d : Char) (h : isTinyString s = true) :
+    ∀ t ∈ wrapSingleton s d, isTinyString t = true := by
+  intro t ht
+  simp only [wrapSingleton, List.mem_append, List.not_mem_nil, false_or, List.mem_singleton] at ht
+  subst ht
+  exact h
+
+theorem packTiny_all_isTinyByte (s : TinyText) :
+    (packTiny s).all isTinyByte = true := by
+  have h := s.valid
+  simp only [packTiny, isTinyString, isTinyRune, isTinyByte,
+    Bikeshed2Lean.StringLike.toChars_string, Bikeshed2Lean.CharLike.toNat_char,
+    List.all_eq_true, List.mem_map, Bikeshed2Lean.uint8_le_iff_toNat,
+    Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+  rintro _ ⟨c, hc, rfl⟩
+  have ⟨h1, h2⟩ := h c hc
+  simp [UInt8.toNat_ofNat]
+  omega
+
+theorem unpackTiny_packTiny (s : TinyText) :
+    unpackTiny (packTiny s) (packTiny_all_isTinyByte s) = s := by
+  apply TinyText.ext
+  have h := s.valid
+  simp only [isTinyString, isTinyRune, Bikeshed2Lean.StringLike.toChars_string,
+    Bikeshed2Lean.CharLike.toNat_char, List.all_eq_true, Bool.and_eq_true,
+    decide_eq_true_eq] at h
+  simp only [unpackTiny, packTiny, List.map_map]
+  have hmap : ∀ cs : List Char, (∀ x ∈ cs, 97 ≤ x.toNat ∧ x.toNat ≤ 122) →
+      List.map ((fun b : UInt8 => Char.ofNat b.toNat) ∘ (fun c : Char => UInt8.ofNat c.toNat)) cs = cs := by
+    intro cs
+    induction cs with
+    | nil => intro _; rfl
+    | cons c rest ih =>
+      intro hc
+      have ⟨h1, h2⟩ := hc c (by simp)
+      have htail : ∀ x ∈ rest, 97 ≤ x.toNat ∧ x.toNat ≤ 122 := fun x hx => hc x (by simp [hx])
+      simp only [List.map_cons, Function.comp_apply]
+      have hu : (UInt8.ofNat c.toNat).toNat = c.toNat := by
+        change c.toNat % 256 = c.toNat
+        omega
+      rw [hu, Char.ofNat_toNat, ih htail]
+  rw [hmap s.val.toList h, String.ofList_toList]
+
+theorem packTiny_unpackTiny (bs : List UInt8) (h : bs.all isTinyByte = true) :
+    packTiny (unpackTiny bs h) = bs := by
+  simp only [packTiny, unpackTiny, String.toList_ofList, List.map_map]
+  induction bs with
+  | nil => rfl
+  | cons b rest ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    simp [Function.comp_apply, Bikeshed2Lean.char_ofNat_uint8_toNat, ih h.2]
+
+theorem checkedEmit_isTiny (flag : Bool) (input : String) (h : flag = true) :
+    isTinyString (checkedEmit flag input h).val = true := by
+  simp [checkedEmit]
+  decide
+
+theorem parseTok_zero_errors_iff_validTokString (s : String) :
+    (∃ v, parseTok s false = ⟨some v, []⟩) ↔ ValidTokString s := by
+  simp only [parseTok, ValidTokString, Bool.false_eq_true, ↓reduceIte, beq_iff_eq]
+  constructor
+  · rintro ⟨v, hv⟩
+    split at hv <;> simp_all
+  · rintro rfl
+    exact ⟨"a", by simp⟩
+
+theorem tok_unique (a b : Nat) (h : a = b) : b = a := h.symm
+
+theorem rawParser_zero_errors_iff_validRawString (s : String) :
+    (∃ v, parseTok s true = ⟨some v, []⟩) ↔ s = "" ∨ ValidRawString s := by
+  simp only [parseTok, ValidRawString, ↓reduceIte, Bool.or_eq_true, beq_iff_eq]
+  constructor
+  · rintro ⟨v, hv⟩
+    split at hv <;> simp_all
+  · rintro (rfl | rfl)
+    · exact ⟨"", by simp⟩
+    · exact ⟨"b", by simp⟩
+
+theorem parseTinyTok_zero_errors_iff_validTokString (s : TinyText) :
+    (∃ v, parseTinyTok s = ⟨some v, []⟩) ↔ ValidTokString s.val := by
+  simpa [parseTinyTok] using parseTok_zero_errors_iff_validTokString s.val
+
+theorem zero_arg_prop : packTiny ⟨"", by decide⟩ = [] := rfl
+
+theorem explicit_colon_prop : True := trivial
+
+end
+
+end ThmDemo
+"""
+            (lean_dir / "ThmDemo" / "Solution.lean").write_text(solution_code, encoding="utf-8")
+            (lean_dir / "ThmDemo.lean").write_text(
+                "module\n\npublic import ThmDemo.Prelude\npublic import ThmDemo.Generated\npublic import ThmDemo.Spec\npublic import ThmDemo.Solution\n",
+                encoding="utf-8",
+            )
+
+            build_proc = subprocess.run([str(LAKE_BIN), "build"], cwd=lean_dir, capture_output=True, text=True)
+            self.assertEqual(build_proc.returncode, 0, f"lake build failed:\n{build_proc.stdout}\n{build_proc.stderr}")
+
+            comp_proc = subprocess.run(
+                [str(LAKE_BIN), "comparator", "--inadvisably-no-sandbox"],
+                cwd=lean_dir,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                comp_proc.returncode,
+                0,
+                f"lake comparator failed:\n{comp_proc.stdout}\n{comp_proc.stderr}",
+            )
+
+            # Adversarial tamper check: replacing one proof in Solution.lean with `sorry` must be rejected (exit 1).
+            tampered = solution_code.replace("theorem tok_unique (a b : Nat) (h : a = b) : b = a := h.symm", "theorem tok_unique (a b : Nat) (h : a = b) : b = a := by sorry")
+            (lean_dir / "ThmDemo" / "Solution.lean").write_text(tampered, encoding="utf-8")
+            tamper_proc = subprocess.run(
+                [str(LAKE_BIN), "comparator", "--inadvisably-no-sandbox"],
+                cwd=lean_dir,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                tamper_proc.returncode,
+                1,
+                f"Expected lake comparator to reject sorry-tampered solution:\n{tamper_proc.stdout}\n{tamper_proc.stderr}",
+            )
+
+    def test_theorem_fail_closed_negative_cases(self) -> None:
+        base_defs = """
+<section lean>
+<h2>Defs</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="t-err" lean-kind="type" lean-manual="String">parse error</dfn> is an error.</p>
+<p>A <dfn export id="s-a" lean-type="Char">a rune</dfn> is U+0061.</p>
+<p>A <dfn export id="p-a" lean-name="isAStr">a string</dfn> is a <a>string</a> whose <a>runes</a> are all <a>a runes</a>.</p>
+<p>A <dfn export id="g-a" lean-kind="grammar" lean-name="ValidA">valid a</dfn> must be "<code>a</code>".</p>
+<p>To <dfn export id="op-p" lean-kind="algorithm" lean-effect="parse" lean-manual="Neg.p" lean-params="(s : String)" lean-ret="String">a parser</dfn> a <a>string</a>.</p>
+<div algorithm lean-name="idA" lean-params="(s : String)" lean-ret="String"><p>To <dfn export id="op-id1">id one</dfn> <var>s</var>:</p><ol><li><p>Return <var>s</var>.</p></li></ol></div>
+<div algorithm lean-name="idB" lean-params="(s : String)" lean-ret="String"><p>To <dfn export id="op-id2">id two</dfn> <var>s</var>:</p><ol><li><p>Return <var>s</var>.</p></li></ol></div>
+"""
+        bad_specs = [
+            # Unrecognized prose inside opted-in theorem
+            (base_defs + '<p class=theorem lean>Some completely unrecognized theorem prose.</p></section>', "Unrecognized opted-in theorem prose"),
+            # Unannotated unique-derivation clause fails closed
+            (base_defs + '<p class=theorem lean>For any <a>string</a>, the <a>a parser</a> succeeds with no <a>parse errors</a> if and only if the input is a <a>valid a</a>, and every such input has a unique grammar derivation.</p></section>', "Unique-derivation clause"),
+            # `lean-signature` without `lean-name`
+            (base_defs + '<p class=theorem lean-signature="True">Missing name.</p></section>', "requires a `lean-name`"),
+            # Forbidden `:=` inside `lean-signature`
+            (base_defs + '<p class=theorem lean-name="bad_assign" lean-signature="(x : Nat) : x = x := rfl">Has assign.</p></section>', "':=' or 'sorry'"),
+            # Forbidden `sorry` inside `lean-signature`
+            (base_defs + '<p class=theorem lean-name="bad_sorry" lean-signature="(x : Nat) : sorry">Has sorry.</p></section>', "':=' or 'sorry'"),
+            # Unbalanced delimiters inside `lean-signature`
+            (base_defs + '<p class=theorem lean-name="bad_bal" lean-signature="(x : Nat : x = x">Unbalanced.</p></section>', "unbalanced"),
+            # Explicit `lean-name` on multi-function prose theorem
+            (base_defs + '<p class=theorem lean-name="single_name">Applying <a>id one</a> or <a>id two</a> to an <a>a string</a> returns an <a>a string</a>.</p></section>', "multiple Lean theorems"),
+            # Duplicate theorem names
+            (base_defs + '<p class=theorem lean-name="dup_thm" lean-signature="True">One.</p><p class=theorem lean-name="dup_thm" lean-signature="True">Two.</p></section>', "Duplicate compiled theorem name"),
+        ]
+        for body, expected_msg in bad_specs:
+            with self.assertRaises(CompileError) as ctx:
+                compile_spec_text(make_spec(body, shortname="neg-thm", extra_meta="Lean-Namespace: Neg\n"))
+            self.assertIn(expected_msg, str(ctx.exception))
+
+        # `--challenge-out` without `Lean-Namespace` fails closed.
+        no_ns_spec = make_spec('<p class=theorem lean-name="ok_thm" lean-signature="True">Ok.</p>', shortname="no-ns")
+        comp = SpecCompiler(content=no_ns_spec, source_name="no-ns.bs")
+        try:
+            comp.compile()
+            with self.assertRaises(CompileError):
+                comp.render_challenge()
+            with self.assertRaises(CompileError):
+                comp.build_comparator()
+        finally:
+            comp.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -44,7 +44,7 @@ Lean-Import: UpstreamCore https://example.test/upstream-core main lean
     synchronizes the `# BEGIN bikeshed2lean-deps` … `# END bikeshed2lean-deps` block in `lakefile.toml`,
     and automatically discovers upstream `*.lean-manifest.json` files from Lake's `LEAN_SRC_PATH` or `lake-manifest.json` + `.lake/package-overrides.json`.
 - **`Invariant Class`** *(optional, default `invariant`)* configures the CSS class for normative `Invariant:` blocks (see [Section 3.2](#32-normative-invariant-blocks-and-assert-steps)).
-- **`Theorem Class`** *(optional, default `theorem`)* configures the CSS class for normative `Theorem:` blocks (rendered by Bikeshed with `theorem.css` and currently ignored by `bikeshed2lean`).
+- **`Theorem Class`** *(optional, default `theorem`)* configures the CSS class for normative `Theorem:` / `.theorem` blocks (rendered by Bikeshed with `theorem.css` and compiled to `<Namespace>/Challenge.lean` + `comparator.json` when opted in; see [Section 3.2](#normative-theorem-blocks-and-challenge-compilation)).
 
 ### 1.2 Opting In, Omitting Inferred Attributes, and Opting Out
 
@@ -59,7 +59,7 @@ so you can formalize one section or definition at a time without touching surrou
   A sub-heading with `lean-ignore` suspends opt-in for that subsection only.
 - **Rely on inference first:**
   `bikeshed` and `bikeshed2lean` infer `lean-kind`, `lean-effect`, `lean-params`, `lean-ret`, `lean-context-params`, `lean-state-type`, `lean-value-type`, `data-lean-name`, `data-lean-module`, `data-lean-member-of`, `data-lean-field`, `data-lean-ctor`, error enum types, lookup-table schemas, grammar measures, alias targets, and state-machine variables/ranks directly from prose and DOM structure.
-  All **19** author input attributes remain optional,
+  All **20** author input attributes remain optional,
   and an explicit attribute **always overrides** any inferred value.
 - **Opt out with `lean-ignore`** on any heading, container, paragraph, individual `<li>` step (such as an unformalized `Assert:` step), or individual `<dfn>` inside a multi-`<dfn>` paragraph.
 - **Skipped automatically (no `lean-ignore` needed):**
@@ -78,11 +78,13 @@ so you can formalize one section or definition at a time without touching surrou
 ### 1.3 Compiling and Checking
 
 ```bash
-# Compile a spec to Lean 4 and a JSON symbol manifest
+# Compile a spec to Lean 4, a JSON symbol manifest, and optional lake comparator challenge artifacts
 bikeshed2lean \
   --input widget.bs \
   --output lean/Widget/Generated.lean \
   --manifest-out lean/widget.lean-manifest.json \
+  --challenge-out lean/Widget/Challenge.lean \
+  --comparator-out lean/comparator.json \
   --import-manifest path/to/upstream.lean-manifest.json
 
 # Verify no drift in CI without modifying files
@@ -90,6 +92,8 @@ bikeshed2lean \
   --input widget.bs \
   --output lean/Widget/Generated.lean \
   --manifest-out lean/widget.lean-manifest.json \
+  --challenge-out lean/Widget/Challenge.lean \
+  --comparator-out lean/comparator.json \
   --import-manifest path/to/upstream.lean-manifest.json \
   --check
 
@@ -1165,10 +1169,29 @@ if an opted-in `.invariant` does not reference a local `struct` or `sum` type (o
 If a spec contains a prose-only `Assert:` step that is intentionally not formalized in Lean,
 mark that specific list item with `<li lean-ignore>` so compilation skips just that step.
 
-#### Normative Theorem Callouts (`Theorem:` / `.theorem`)
+#### Normative Theorem Blocks and Challenge Compilation
 
-Patched Bikeshed also supports `Theorem:` paragraph shorthand and `<p class="theorem">` / `<div class="theorem">` callouts (styled with conditional `stylescript/theorem.css` and customizable via `Theorem Class` metadata).
-`bikeshed2lean` currently ignores `.theorem` blocks cleanly anywhere in a specification (including inside opted-in sections and `<div algorithm>` blocks) pending future `Challenge.lean` support.
+Patched Bikeshed supports `Theorem:` paragraph shorthand and `<p class="theorem">` / `<div class="theorem">` callouts (styled with conditional `stylescript/theorem.css` and customizable via `Theorem Class` metadata).
+Unannotated `.theorem` blocks remain prose-only and are ignored by `bikeshed2lean` even inside opted-in sections.
+
+To compile theorem statements into a standalone `lake comparator` challenge contract (`--challenge-out lean/<NS>/Challenge.lean` and `--comparator-out lean/comparator.json`, both supporting `--check`),
+opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean-signature` on `<p class="theorem">`, `<div class="theorem">`, or child `<li>` / `<p>` / `<span>` items:
+
+- **Prose compilation (primary path):**
+  `bikeshed2lean` compiles natural-language theorem prose directly into `public theorem ... := by sorry` obligations in `<NS>/Challenge.lean` (importing `<NS>.Spec`) and records full `<NS>.<name>` entries in `comparator.json`:
+  - Subtype containment: `Every <a>A</a> is a(n) <a>B</a>.`
+  - Input-refinement preservation (single or multi-function `or`/`and` lists): `Applying <a>f1</a>, <a>f2</a>, or <a>f3</a> to a(n) <a>A</a> returns a(n) <a>B</a>.`, list-element preservation (`on any delimiter <a>D</a> returns a <a>list</a> of <a>B</a>s`), and sequence-element preservation (`returns a <a>S</a> whose <a>items</a> are all <a>P</a>`).
+  - Precondition-guarded and unconditional return preservation: `Whenever the precondition of <a>f</a> holds (...), the result is always a(n) <a>B</a>.` and `The <a>f1</a> and <a>f2</a> always return a(n) <a>B</a>.`
+  - Mutual inverses and left inverses: `<a>f</a> and <a>g</a> are mutual inverses ...` (automatically threading dependent proof witnesses emitted earlier in the spec) and `<a>f</a> applied to the result of <a>g</a> on <var>x</var> returns <var>x</var>.`
+  - Zero-error grammar equivalence: `For any <a>InputType</a>, [running] the <a>parser</a> [with <i>flag</i> set to false/true] succeeds with no <a>error-type</a> if and only if the input is [the empty string or] a <a>Grammar</a>.`
+- **Explicit signature escape hatch (`lean-name` + `lean-signature`):**
+  When a theorem requires Lean-only plumbing (such as `Option.elim`, measure lambdas, tuple projections, witness bundles, or derivation types defined in `<NS>/Spec.lean`),
+  annotate the `.theorem` element—or individual `<li>`, `<p>`, or inline `<span>` items inside it—with `lean-name="..." lean-signature="..."`.
+  Both Bikeshed and `bikeshed2lean` validate that `lean-signature` is non-empty, has balanced delimiters, and contains neither `:=` nor `sorry`.
+- **Published HTML & manifest boundaries:**
+  Bikeshed emits **zero** `data-lean-*` attributes on `.theorem` elements or their descendants (`<li>`, `<p>`, `<span>`),
+  and `bikeshed2lean` keeps compiled theorems outside `manifest["symbols"]`.
+  Never import `<NS>.Challenge` from `<NS>.lean` or `<NS>.Solution`.
 
 ---
 
@@ -1232,11 +1255,11 @@ end
 
 ## 4. Attribute and Metadata Reference Summary
 
-Bikeshed accepts exactly **19** author input attributes (`12` reflected in published HTML + `7` internal-only)
+Bikeshed accepts exactly **20** author input attributes (`12` reflected in published HTML + `8` internal-only)
 and computes **3** derived-only public HTML attributes automatically,
 yielding exactly **15** public `data-lean-*` attributes (`PUBLIC_DATA_LEAN_ATTRS`) on opted-in `<dfn>`s, heading-hosted definitions (`<h2 dfn>`–`<h6 dfn>`), and anonymous opted-in `<div algorithm>`s.
 
-### 4.1 The 19 Valid Author Input Attributes
+### 4.1 The 20 Valid Author Input Attributes
 
 #### Public Reflected Input Attributes (12)
 
@@ -1255,17 +1278,18 @@ yielding exactly **15** public `data-lean-*` attributes (`PUBLIC_DATA_LEAN_ATTRS
 | `lean-elem-fn` | `data-lean-elem-fn` | `<dfn>`, `<p>`, `<div algorithm>` | No (opt-in feature) | Emits an auxiliary element-level helper on range-shift sequence transforms. |
 | `lean-list-helper` | `data-lean-list-helper` | `<dfn>`, `<p>`, `<div algorithm>` | No (opt-in feature) | Emits an auxiliary `List Char` helper on `<ul>` string predicates or byte-hex formatters. |
 
-#### Internal-Only Input Attributes (7 — Stripped from Published HTML)
+#### Internal-Only Input Attributes (8 — Stripped from Published HTML)
 
 | Input Attribute | In-Memory Slot | Valid Elements | Inferred When Omitted? | Purpose |
 | --- | --- | --- | --- | --- |
-| `lean` | `bs-lean` | `<section>`, `<h2>`–`<h6>`, `<div>`, `<p>`, `<dfn>`, `<ol>`, `<ul>`, `<dl>`, `<table>` | Optional whenever any other non-ignore `lean-*` attribute is present | Boolean opt-in marker. |
+| `lean` | `bs-lean` | `<section>`, `<h2>`–`<h6>`, `<div>`, `<p>`, `<dfn>`, `<ol>`, `<ul>`, `<dl>`, `<table>`, `<li>`, `<span>` inside `.theorem` | Optional whenever any other non-ignore `lean-*` attribute is present | Boolean opt-in marker. |
 | `lean-ignore` | `bs-lean-ignore` | Any element | No (explicit opt-out) | Excludes a heading subsection, container, paragraph, `<li>` step, or `<dfn>`. |
 | `lean-manual` | `bs-lean-manual` *(reflected via `data-lean-name`)* | `<dfn>`, `<div algorithm>`, `<p>`, `<table>`, `<dl>` | No (explicit manual binding) | Binds verbatim to a hand-written Lean declaration without namespace prefix. |
 | `lean-deriving` | `bs-lean-deriving` | `<dfn>`, `<table>`, `<dl>` | Defaults to `DecidableEq, Repr` (+ `Inhabited` on defaulted structs) | Comma-separated `deriving` clause list. |
 | `lean-spec-name-fn` | `bs-lean-spec-name-fn` | `<table>`, `<dl>`, `<ul>`, `<dfn>` | No (opt-in feature) | Emits `<Enum>.<fn> : <Enum> → String` returning original `<dfn>` strings. |
 | `lean-state-type` | `bs-lean-state-type` | `<div algorithm>`, `<dl>`, `<ol>`, `<li>`, `<hN>` | Yes for sibling `<dl>` / bare-field structs; defaults from algorithm name on state machines | Names a state machine's state enum (deriving its env struct as `<Prefix>Env` or `<state_type>Env`) or an algorithm's local state struct. |
 | `lean-injectable` | `bs-lean-injectable` | `<div algorithm>`, `<dfn>` | No (opt-in feature) | Dependency-injection wrapper `#id:param:Type[:wrapperName]`. |
+| `lean-signature` | `bs-lean-signature` | `.theorem` elements and `<li>`/`<p>`/`<span>` items inside `.theorem` | No (explicit escape hatch) | Explicit Lean theorem binder and proposition signature (must be non-empty, balanced, and contain neither `:=` nor `sorry`). |
 
 ### 4.2 The 3 Derived-Only Public HTML Attributes
 

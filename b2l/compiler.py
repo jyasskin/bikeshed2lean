@@ -79,6 +79,12 @@ from .sets import (
     parse_sum_ctors,
 )
 from .stmt import ImperativeParser, Stmt
+from .theorems import (
+    CompiledTheorem,
+    build_comparator_config,
+    compile_theorems,
+    render_challenge_lean,
+)
 from .symbols import (
     CtorSpec,
     FieldSpec,
@@ -236,6 +242,7 @@ class SpecCompiler:
         self._ctx_origin_lines: dict[str, int] = {}
         self._algo_entries: list[_AlgoEntry] = []
         self._pred_dep_els: list[tuple[Symbol, Element]] = []
+        self.compiled_theorems: list[CompiledTheorem] = []
 
     def close(self) -> None:
         self.loaded.spec.close()
@@ -452,6 +459,14 @@ class SpecCompiler:
         self._pass2_emit()
         self._flush_blocks_topologically()
         self._emit_footer()
+        self.compiled_theorems = compile_theorems(
+            self.loaded.root,
+            self.reg,
+            self.ignored,
+            theorem_class=self.loaded.theorem_class,
+            source_name=self.source_name,
+            namespace=self.namespace,
+        )
         lean_code = "\n".join(self.out_lines).rstrip() + "\n"
         manifest = self.reg.build_manifest(
             base_urls=self.loaded.base_urls,
@@ -459,6 +474,29 @@ class SpecCompiler:
             imports=self.imports,
         )
         return lean_code, manifest
+
+    def render_challenge(self, *, spec_module: str | None = None) -> str:
+        """Render `<NS>/Challenge.lean` from compiled opted-in `.theorem` blocks."""
+        if not self.namespace:
+            raise CompileError(
+                "`--challenge-out` requires `Lean-Namespace` metadata.",
+                source=self.source_name,
+            )
+        return render_challenge_lean(
+            self.compiled_theorems,
+            namespace=self.namespace,
+            source_name=self.source_name,
+            spec_module=spec_module,
+        )
+
+    def build_comparator(self) -> dict[str, Any]:
+        """Build `comparator.json` (`Lake.Check.Config`) from compiled opted-in `.theorem` blocks."""
+        if not self.namespace:
+            raise CompileError(
+                "`--comparator-out` requires `Lean-Namespace` metadata.",
+                source=self.source_name,
+            )
+        return build_comparator_config(self.compiled_theorems, namespace=self.namespace)
 
     def _emit_header(self) -> None:
         self._emit("module")
@@ -3113,12 +3151,21 @@ def write_or_check(
     output_path: Path,
     manifest_out: Path | None,
     check: bool,
+    challenge_out: Path | None = None,
+    challenge_lean: str | None = None,
+    comparator_out: Path | None = None,
+    comparator_config: dict[str, Any] | None = None,
     lakefile_path: Path | None = None,
     lakefile_explicit: bool = False,
     lean_imports: Sequence[LeanImport] = (),
     source_name: str = "<string>",
 ) -> int:
     manifest_text = json.dumps(manifest, indent=2, sort_keys=False) + "\n"
+    comparator_text = (
+        json.dumps(comparator_config, indent=2, sort_keys=False) + "\n"
+        if comparator_config is not None
+        else None
+    )
     updated_lake: str | None = None
     existing_lake: str | None = None
     missing_lake_block = False
@@ -3169,6 +3216,36 @@ def write_or_check(
                     )
                     sys.stderr.writelines(diff)
                     drift = True
+        if challenge_out is not None and challenge_lean is not None:
+            if not challenge_out.exists():
+                print(f"MISSING challenge file: {challenge_out}", file=sys.stderr)
+                drift = True
+            else:
+                existing_ch = challenge_out.read_text(encoding="utf-8")
+                if existing_ch != challenge_lean:
+                    diff = difflib.unified_diff(
+                        existing_ch.splitlines(keepends=True),
+                        challenge_lean.splitlines(keepends=True),
+                        fromfile=str(challenge_out),
+                        tofile=f"{challenge_out} (generated)",
+                    )
+                    sys.stderr.writelines(diff)
+                    drift = True
+        if comparator_out is not None and comparator_text is not None:
+            if not comparator_out.exists():
+                print(f"MISSING comparator config file: {comparator_out}", file=sys.stderr)
+                drift = True
+            else:
+                existing_cmp = comparator_out.read_text(encoding="utf-8")
+                if existing_cmp != comparator_text:
+                    diff = difflib.unified_diff(
+                        existing_cmp.splitlines(keepends=True),
+                        comparator_text.splitlines(keepends=True),
+                        fromfile=str(comparator_out),
+                        tofile=f"{comparator_out} (generated)",
+                    )
+                    sys.stderr.writelines(diff)
+                    drift = True
         if lakefile_path is not None and existing_lake is not None and updated_lake is not None:
             if missing_lake_block:
                 print(
@@ -3192,6 +3269,12 @@ def write_or_check(
     if manifest_out is not None:
         manifest_out.parent.mkdir(parents=True, exist_ok=True)
         manifest_out.write_text(manifest_text, encoding="utf-8")
+    if challenge_out is not None and challenge_lean is not None:
+        challenge_out.parent.mkdir(parents=True, exist_ok=True)
+        challenge_out.write_text(challenge_lean, encoding="utf-8")
+    if comparator_out is not None and comparator_text is not None:
+        comparator_out.parent.mkdir(parents=True, exist_ok=True)
+        comparator_out.write_text(comparator_text, encoding="utf-8")
     if lakefile_path is not None and existing_lake is not None and updated_lake is not None and updated_lake != existing_lake:
         lakefile_path.write_text(updated_lake, encoding="utf-8")
     return 0

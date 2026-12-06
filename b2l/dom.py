@@ -310,6 +310,7 @@ class LoadedSpec:
     base_urls: list[str]
     href_to_spec: dict[str, str]
     invariant_class: str = "invariant"
+    theorem_class: str = "theorem"
 
 
 def load_spec(
@@ -373,6 +374,7 @@ def load_spec(
                 or "Invalid Lean-" in ln
                 or "Lean-Import expects" in ln
                 or "Attribute 'data-lean-" in ln
+                or "Attribute 'lean-" in ln
             ]
             if fatal_lines:
                 raise CompileError(
@@ -420,6 +422,7 @@ def load_spec(
             base_urls=base_urls,
             href_to_spec=href_to_spec,
             invariant_class=(getattr(spec.md, "invariantClass", None) or "invariant").lower(),
+            theorem_class=thm_cls,
         )
     finally:
         bs_messages.state = prev_state
@@ -780,6 +783,65 @@ def collect_opted_in_units(
 
     walk_container(root, ActiveScope(), "_top")
     return units
+
+
+def collect_opted_in_theorems(
+    root: Element,
+    ignored_classes: frozenset[str],
+    *,
+    theorem_class: str = "theorem",
+) -> list[Element]:
+    """Collect explicitly opted-in `.theorem` elements in document order, respecting `lean-ignore` scopes."""
+    thm_classes = frozenset({"theorem", theorem_class.lower()})
+    non_thm_ignored = ignored_classes - thm_classes
+    out: list[Element] = []
+
+    def has_opted_in_descendant(el: Element) -> bool:
+        for ch in el.children:
+            if not isinstance(ch, Element):
+                continue
+            if is_ignored(ch, non_thm_ignored):
+                continue
+            if el_has_lean_attr(ch):
+                return True
+            if has_opted_in_descendant(ch):
+                return True
+        return False
+
+    def walk(container: Element, suppressed: bool) -> None:
+        heading_stack: list[tuple[int, bool]] = []
+        for ch in container.children:
+            if not isinstance(ch, Element):
+                continue
+            tag = ch.tag
+            if tag in HEADING_LEVELS:
+                lvl = HEADING_LEVELS[tag]
+                while heading_stack and heading_stack[-1][0] >= lvl:
+                    heading_stack.pop()
+                base_sup = heading_stack[-1][1] if heading_stack else suppressed
+                if el_has_attr(ch, "data-lean-ignore"):
+                    heading_stack.append((lvl, True))
+                elif el_has_lean_attr(ch) and not el_has_attr(ch, "data-dfn-type"):
+                    heading_stack.append((lvl, False))
+                else:
+                    heading_stack.append((lvl, base_sup))
+                continue
+
+            cur_sup = heading_stack[-1][1] if heading_stack else suppressed
+            if el_has_attr(ch, "data-lean-ignore") or is_ignored(ch, non_thm_ignored):
+                continue
+            if cur_sup:
+                continue
+
+            if el_classes(ch) & thm_classes:
+                if el_has_lean_attr(ch) or has_opted_in_descendant(ch):
+                    out.append(ch)
+                continue
+
+            walk(ch, False)
+
+    walk(root, False)
+    return out
 
 
 def extract_data_lean_attrs(el: Element) -> dict[str, str]:

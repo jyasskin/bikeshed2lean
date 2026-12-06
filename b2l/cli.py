@@ -97,6 +97,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional path to write the per-spec JSON symbol manifest.",
     )
     ap.add_argument(
+        "--challenge-out",
+        type=Path,
+        default=None,
+        help="Optional path to write the generated Lean Challenge.lean module (sorry obligations for lake comparator).",
+    )
+    ap.add_argument(
+        "--comparator-out",
+        type=Path,
+        default=None,
+        help="Optional path to write the generated Lake comparator JSON config (comparator.json).",
+    )
+    ap.add_argument(
         "--import-manifest",
         action="append",
         type=Path,
@@ -174,6 +186,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         try:
             lean_code, manifest = comp.compile()
+            challenge_lean = comp.render_challenge() if args.challenge_out is not None else None
+            comparator_config = comp.build_comparator() if args.comparator_out is not None else None
         finally:
             comp.close()
         return write_or_check(
@@ -182,6 +196,10 @@ def main(argv: list[str] | None = None) -> int:
             output_path=args.output,
             manifest_out=args.manifest_out,
             check=args.check,
+            challenge_out=args.challenge_out,
+            challenge_lean=challenge_lean,
+            comparator_out=args.comparator_out,
+            comparator_config=comparator_config,
             lakefile_path=lakefile_path,
             lakefile_explicit=(args.lakefile is not None),
             lean_imports=comp.lean_imports,
