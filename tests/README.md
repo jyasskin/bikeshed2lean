@@ -40,7 +40,7 @@ Tests are judged byte-for-byte:
 - **Positive tests** (containing `<name>.lean` and `<name>.lean-manifest.json`):
   1. Compiled Lean output must match `<name>.lean` byte-for-byte.
   2. Emitted manifest JSON must match `<name>.lean-manifest.json` byte-for-byte.
-  3. Rendered HTML must contain only the 15 public `data-lean-*` attributes on `<dfn>`, heading-hosted `<hN dfn>`, and anonymous `<div algorithm>` elements, matching the manifest 1-to-1 with zero leaked internal or non-definition attributes.
+  3. Rendered HTML must contain only the 16 public `data-lean-*` attributes on `<dfn>`, heading-hosted `<hN dfn>`, and anonymous `<div algorithm>` elements, matching the manifest 1-to-1 with zero leaked internal or non-definition attributes.
   4. Generated Lean must typecheck cleanly with `lake --dir lean env lean -DwarningAsError=true` (unless `--no-lean` is passed).
 - **Negative tests** (containing `<name>.error.txt` instead of `<name>.lean`):
   Compilation must fail closed with a `CompileError` matching `<name>.error.txt` byte-for-byte (compiled with relative `source_name="<name>.bs"` so diagnostics never embed machine-specific paths).

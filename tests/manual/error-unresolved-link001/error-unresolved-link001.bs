@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Negative golden test verifying fail-closed CompileError with line number on an unresolved external specification link.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthErrLink
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <section lean>
 <h2>Unresolved Link</h2>
 <p>A <dfn export id="bad-set" lean-kind="set" lean-type="Char">bad set</dfn> is a <a href="https://unknown.example/#mystery-class">mystery class</a>.</p>

@@ -631,6 +631,7 @@ class Symbol:
     params: list[ParamSpec] = field(default_factory=list)
     return_type: str = ""
     effect: str = "pure"
+    aliasing: str | None = None
     error_type: str | None = None
     manual: str | None = None
     member_of: str | None = None
@@ -678,6 +679,8 @@ class Symbol:
             "context_params": [p.to_dict() for p in self.context_params],
             "data_lean_attrs": self.data_lean_attrs,
         }
+        if self.aliasing is not None:
+            d["aliasing"] = self.aliasing
         if self.value_type is not None:
             d["value_type"] = self.value_type
         if self.refined_type is not None:
@@ -730,6 +733,7 @@ class Symbol:
             params=params,
             return_type=str(d.get("return_type") or d.get("ret") or ""),
             effect=str(d.get("effect") or "pure"),
+            aliasing=d.get("aliasing"),
             error_type=d.get("error_type") if d.get("error_type") is not None else d.get("error-type"),
             manual=d.get("manual"),
             member_of=d.get("member_of"),
@@ -1040,6 +1044,7 @@ class SymbolRegistry:
         base_urls: list[str],
         module: str | None,
         imports: list[str],
+        aliasing: str | None = None,
     ) -> dict[str, Any]:
         m: dict[str, Any] = {
             "schema_version": 1,
@@ -1047,6 +1052,7 @@ class SymbolRegistry:
             "base_urls": base_urls,
             "module": module,
             "namespace": self.namespace,
+            "aliasing": aliasing,
             "imports": imports,
             "symbols": {k: v.to_dict() for k, v in self.local_symbols.items()},
         }
@@ -1108,6 +1114,8 @@ def make_symbol_from_dfn(
         attr_ty = el_attr(dfn, "data-lean-type")
         if attr_ty:
             kw["type"] = attr_ty
+    if "aliasing" not in kw:
+        kw["aliasing"] = el_attr(dfn, "data-lean-aliasing")
     return Symbol(
         spec=spec.lower(),
         id=frag_id,

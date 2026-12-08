@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for non-Char disjunctive predicates, mixed constant/predicate checks, De Morgan Assert, default empty lists, String/StreamBuf coercions, and mut-queue compilation.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthQueue
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <p>A <dfn export id="stream-buf" lean-kind="type" lean-manual="SynthQueue.StreamBuf" lean-type="List">stream buf</dfn> is a list.</p>
 <p>A <dfn export id="byte-type" lean-kind="type" lean-manual="UInt8">byte</dfn> is an 8-bit unit.</p>
 <p>A <dfn export id="byte-seq-type" lean-kind="type" lean-manual="SynthQueue.OctetSeq">byte sequence</dfn> is a sequence of [=bytes=].</p>

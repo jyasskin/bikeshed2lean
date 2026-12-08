@@ -6,6 +6,7 @@
   ],
   "module": "SynthStructs.Generated",
   "namespace": "SynthStructs",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean"
   ],

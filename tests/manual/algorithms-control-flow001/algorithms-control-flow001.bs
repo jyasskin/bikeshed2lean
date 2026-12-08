@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for imperative control flow, reversed conditionals, for-each, while termination, Int subtraction, keyword escaping, elem-fn, and list-helper.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthFlow
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <h2 id="flow" lean>Control Flow</h2>
 
 <p>A <dfn export id="digit-cp" lean-kind="set" lean-type="Char">digit cp</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>

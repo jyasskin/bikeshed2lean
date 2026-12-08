@@ -6,6 +6,7 @@
   ],
   "module": "SynthBits.Generated",
   "namespace": "SynthBits",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean",
     "SynthBits.Prelude"

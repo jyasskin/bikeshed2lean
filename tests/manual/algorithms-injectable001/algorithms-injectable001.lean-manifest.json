@@ -6,6 +6,7 @@
   ],
   "module": "SynthInj.Generated",
   "namespace": "SynthInj",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean"
   ],

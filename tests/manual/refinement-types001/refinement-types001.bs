@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for lean-refined-type, Kahn toposort, value-type, and call-site widening.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthRef
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <h2 id="prims" lean>Primitives and Codecs</h2>
 <p>A <dfn export id="r-byte" lean-kind="type" lean-manual="UInt8">byte</dfn> is an 8-bit integer.</p>
 <p>A <dfn export id="r-bytes" lean-kind="type" lean-manual="List UInt8">byte sequence</dfn> is a list of bytes.</p>

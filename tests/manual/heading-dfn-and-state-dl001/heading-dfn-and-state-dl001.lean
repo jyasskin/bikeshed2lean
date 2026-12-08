@@ -14,7 +14,7 @@ namespace SynthState
 
 open Bikeshed2Lean
 
-/-- Compiled from `heading-dfn-and-state-dl001.bs`:L24. -/
+/-- Compiled from `heading-dfn-and-state-dl001.bs`:L27. -/
 structure PacketState where
   packetAccum : Nat := 0
   packetBytesSeen : Nat := 0
@@ -23,7 +23,7 @@ structure PacketState where
   packetUpper : UInt8 := 0xBF
   deriving Repr, Inhabited
 
-/-- Compiled from `heading-dfn-and-state-dl001.bs`:L20 (`#packet-decoder`). -/
+/-- Compiled from `heading-dfn-and-state-dl001.bs`:L23 (`#packet-decoder`). -/
 def packetDecoder (state : PacketState) (pipe : Pipe UInt8) (byte : Option UInt8) : StepOut Char × Pipe UInt8 × PacketState :=
   if (byte.isNone) && (!(Bikeshed2Lean.isIdentical (state.packetBytesNeeded) (0))) then
     let state_1 := { state with packetBytesNeeded := 0 }

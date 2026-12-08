@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for manual non-empty wrapper structs, dependent return types, and automatic .val unwrapping.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthWrap
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <h2 id="wrappers" lean>Wrapper Types</h2>
 
 <table lean-kind="enum" lean-name="WrapErr">

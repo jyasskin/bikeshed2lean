@@ -13,24 +13,24 @@ namespace SynthSM
 
 open Bikeshed2Lean
 
-/-- Compiled from `state-machine001.bs`:L15. -/
+/-- Compiled from `state-machine001.bs`:L18. -/
 inductive ScanErr where
   | badChar
   deriving DecidableEq, Repr
 
 instance : Bikeshed2Lean.ValueIdentity ScanErr where
 
-/-- Compiled from `state-machine001.bs`:L19. -/
+/-- Compiled from `state-machine001.bs`:L22. -/
 structure ScanOut where
   word : String := ""
   count : Nat := 0
   deriving Repr, Inhabited
 
-/-- Compiled from `state-machine001.bs`:L23 (`#alpha-cp`). -/
+/-- Compiled from `state-machine001.bs`:L26 (`#alpha-cp`). -/
 def isAlphaCp (c : Char) : Bool :=
   (0x0061 ≤ c.toNat && c.toNat ≤ 0x007A)
 
-/-- State enum for `runScanner` (`state-machine001.bs`:L26). -/
+/-- State enum for `runScanner` (`state-machine001.bs`:L29). -/
 inductive ScanState where
   | head
   | headAlt
@@ -93,7 +93,7 @@ theorem runScanner_progress : Bikeshed2Lean.StepProgress ScanState.rank (Bikeshe
   · exact runScanner_step_headAlt_progress
   · exact runScanner_step_tail_progress
 
-/-- Compiled from `state-machine001.bs`:L26 (`#scanner-sm`). -/
+/-- Compiled from `state-machine001.bs`:L29 (`#scanner-sm`). -/
 def runScanner (input : String) (out : Option ScanOut := none) (stateOverride : Option ScanState := none) : Bikeshed2Lean.StateMachineResult ScanErr ScanEnv :=
   let out_2 :=
     if out.isNone then

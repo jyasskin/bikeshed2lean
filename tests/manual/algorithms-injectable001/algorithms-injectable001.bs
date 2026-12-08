@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for lean-injectable parameterization and anonymous algorithm blocks.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthInj
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <h2 id="injectables" lean>Injectable and Anonymous Algorithms</h2>
 
 <p>An <dfn export id="alpha-cp" lean-kind="set" lean-type="Char">alpha cp</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>

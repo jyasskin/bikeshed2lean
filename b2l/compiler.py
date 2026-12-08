@@ -48,6 +48,7 @@ from .dom import (
     el_text,
     extract_data_lean_attrs,
     find_all,
+    is_ignored,
     load_spec,
     sanitize_ident,
     tokenize_inline,
@@ -165,6 +166,7 @@ class SpecCompiler:
         )
         md = self.loaded.spec.md
         self.namespace: str | None = md.leanNamespace
+        self.aliasing: str | None = (md.leanAliasing or "").strip() or None
         self.lean_root: str = md.leanRoot
         self.lean_root_dir: Path | None = (
             (self.source_path.parent / self.lean_root).resolve() if self.source_path is not None else None
@@ -519,7 +521,84 @@ class SpecCompiler:
                 source=self.source_name,
             )
 
+    def _has_normative_aliasing_note(self) -> bool:
+        heading_levels = {"h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
+
+        def walk(container: Element, parent_ignored: bool = False) -> bool:
+            if is_ignored(container, self.ignored):
+                return False
+            if (
+                not parent_ignored
+                and el_has_attr(container, "data-lean-aliasing-note")
+                and el_text(container, self.ignored).strip()
+            ):
+                return True
+            heading_stack: list[tuple[int, bool]] = []
+            for ch in container.children:
+                if not isinstance(ch, Element):
+                    continue
+                lvl = heading_levels.get(ch.tag)
+                if lvl is not None:
+                    while heading_stack and heading_stack[-1][0] >= lvl:
+                        heading_stack.pop()
+                    base_ign = heading_stack[-1][1] if heading_stack else parent_ignored
+                    if el_has_attr(ch, "data-lean-ignore"):
+                        heading_stack.append((lvl, True))
+                    elif base_ign and el_has_lean_attr(ch):
+                        heading_stack.append((lvl, False))
+                    cur_ign = heading_stack[-1][1] if heading_stack else parent_ignored
+                    if (
+                        not cur_ign
+                        and not is_ignored(ch, self.ignored)
+                        and el_has_attr(ch, "data-lean-aliasing-note")
+                        and el_text(ch, self.ignored).strip()
+                    ):
+                        return True
+                    continue
+                cur_ign = heading_stack[-1][1] if heading_stack else parent_ignored
+                if walk(ch, cur_ign):
+                    return True
+            return False
+
+        return walk(self.loaded.root)
+
+    def _validate_aliasing(self) -> None:
+        if self.aliasing is None:
+            raise CompileError(
+                "Missing required 'Lean-Aliasing' metadata. Expected one of: "
+                "alias-via-store, explicit-in-place-algorithms, no-aliasing.",
+                source=self.source_name,
+            )
+        if self.aliasing == "alias-via-store":
+            raise CompileError(
+                "Lean-Aliasing: alias-via-store is not yet implemented (see ADR 0012).",
+                source=self.source_name,
+            )
+        if self.aliasing == "no-aliasing":
+            if not self._has_normative_aliasing_note():
+                raise CompileError(
+                    "Specs with 'Lean-Aliasing: no-aliasing' must contain at least one non-empty, "
+                    "normative (non-ignored) element marked with 'lean-aliasing-note'.",
+                    source=self.source_name,
+                )
+            for mdata in self._loaded_manifests:
+                mspec = str(mdata.get("spec") or "<unknown>")
+                if mdata.get("aliasing") == "alias-via-store":
+                    raise CompileError(
+                        f"Imported manifest '{mspec}' declares 'aliasing: alias-via-store', "
+                        "which cannot be imported into a 'Lean-Aliasing: no-aliasing' spec.",
+                        source=self.source_name,
+                    )
+                for sym_id, sym_dict in (mdata.get("symbols") or {}).items():
+                    if isinstance(sym_dict, dict) and sym_dict.get("aliasing") == "alias-via-store":
+                        raise CompileError(
+                            f"Imported symbol '{mspec}#{sym_id}' declares 'aliasing: alias-via-store', "
+                            "which cannot be imported into a 'Lean-Aliasing: no-aliasing' spec.",
+                            source=self.source_name,
+                        )
+
     def compile(self) -> tuple[str, dict[str, Any]]:
+        self._validate_aliasing()
         self._validate_normative_imports()
         self._pass1_discover()
         self._emit_header()
@@ -539,6 +618,7 @@ class SpecCompiler:
             base_urls=self.loaded.base_urls,
             module=self.module,
             imports=self.imports,
+            aliasing=self.aliasing,
         )
         check_html_reflection_parity(
             self.loaded.spec.serialize() or "",
@@ -1038,6 +1118,11 @@ class SpecCompiler:
             manual = el_attr(div, "data-lean-manual")
             kind = div_kind or "algorithm"
             effect = el_attr(div, "data-lean-effect") or unit.scope.effect or "pure"
+            aliasing = (
+                el_attr(div, "data-lean-aliasing") or unit.scope.aliasing
+                if kind in ("algorithm", "predicate", "alias", "state-machine")
+                else None
+            )
             qual = el_attr(div, "data-lean-name") or (manual if manual else bs_lean.qualifyLeanName(sanitize_ident(frag), self.namespace))
             loc = qual[len(self.namespace) + 1 :] if (self.namespace and manual is None and qual.startswith(self.namespace + ".")) else qual.split(".")[-1]
             params_str = el_attr(div, "data-lean-params")
@@ -1057,6 +1142,7 @@ class SpecCompiler:
                 context_params=ctx_params,
                 return_type=ret_ty,
                 effect=effect,
+                aliasing=aliasing,
                 error_type=None,
                 manual=manual,
                 data_lean_attrs=extract_data_lean_attrs(div),
@@ -1173,6 +1259,11 @@ class SpecCompiler:
         kind = self._effective_kind(d, unit, has_ol=has_ol)
         manual = el_attr(d, "data-lean-manual")
         effect = el_attr(d, "data-lean-effect") or el_attr(container_el, "data-lean-effect") or unit.scope.effect or "pure"
+        aliasing = (
+            el_attr(d, "data-lean-aliasing") or el_attr(container_el, "data-lean-aliasing") or unit.scope.aliasing
+            if kind in ("algorithm", "predicate", "alias", "state-machine")
+            else None
+        )
         params_str = (
             el_attr(d, "data-lean-params")
             or el_attr(container_el, "data-lean-params")
@@ -1205,6 +1296,7 @@ class SpecCompiler:
             context_params=ctx_params,
             return_type=ret_ty,
             effect=effect,
+            aliasing=aliasing,
             error_type=None,
             elem_fn=bs_lean.qualifyLeanName(elem_fn, self.namespace) if elem_fn else None,
             list_helper=bs_lean.qualifyLeanName(list_helper, self.namespace) if list_helper else None,
@@ -1956,7 +2048,13 @@ class SpecCompiler:
                     etoks = st.data.get("expr") or []
                     for lv in lvars:
                         local_let_vars.add(sanitize_ident(lv))
-                    if len(lvars) == 1 and tokens_mention_first(etoks):
+                    lead_etoks = " ".join(
+                        t.val.lower() for t in etoks if getattr(t, "kind", None) in ("text", "ref")
+                    ).strip()
+                    allocates_fresh = bool(
+                        re.match(r"^(?:a\s+new|an\s+empty|a\s+clone\s+of|a\s+copy\s+of)\b", lead_etoks)
+                    )
+                    if len(lvars) == 1 and not allocates_fresh and tokens_mention_first(etoks):
                         aliases_of_first.add(sanitize_ident(lvars[0]))
                     for t in etoks:
                         if getattr(t, "kind", None) == "ref":
@@ -2086,6 +2184,49 @@ class SpecCompiler:
                 if new_eff != ent.sym.effect:
                     ent.sym.effect = new_eff
                     changed = True
+
+        for sym in self.reg.local_symbols.values():
+            if sym.aliasing == "alias-via-store":
+                raise CompileError(
+                    "Lean-Aliasing: alias-via-store is not yet implemented (see ADR 0012).",
+                    source=self.source_name,
+                    line=el_line(self._dfn_p_map.get(sym.id)),
+                )
+        if self.aliasing == "explicit-in-place-algorithms":
+            for ent in self._algo_entries:
+                if ent.explicit_effect or ent.sym.kind == "state-machine":
+                    continue
+                facts = facts_by_id.get(ent.sym.id)
+                if facts is None:
+                    continue
+                calls_mut_pos_on_param = any(
+                    c.effect == "mut-pos" and facts["call_passes_param_pos"](ctoks)
+                    for c, ctoks in facts["call_sites"]
+                )
+                calls_mut_self_on_first = any(
+                    c.effect == "mut-self" and facts["tokens_mention_first"](ctoks)
+                    for c, ctoks in facts["call_sites"]
+                )
+                if (
+                    facts["mutates_first_param"]
+                    or calls_mut_self_on_first
+                    or facts["advances_param_pos"]
+                    or calls_mut_pos_on_param
+                ):
+                    raise CompileError(
+                        f"Algorithm '{ent.sym.local_name}' mutates a parameter in place under "
+                        "'Lean-Aliasing: explicit-in-place-algorithms'; declare an explicit 'lean-effect'.",
+                        source=self.source_name,
+                        line=ent.line,
+                    )
+            for sym in self.reg.local_symbols.values():
+                if sym.kind == "algorithm" and sym.effect == "mut-self" and sym.aliasing != "both":
+                    raise CompileError(
+                        f"Algorithm '{sym.local_name}' has effect 'mut-self' under "
+                        "'Lean-Aliasing: explicit-in-place-algorithms' and must declare or inherit 'lean-aliasing=\"both\"'.",
+                        source=self.source_name,
+                        line=el_line(self._dfn_p_map.get(sym.id)),
+                    )
 
     def _infer_error_types(self) -> None:
         """Pass 1b2: Infer `error_type` for `parse`, `state-machine`, and `except` algorithms, propagating across call edges."""
@@ -3243,6 +3384,7 @@ class SpecCompiler:
 
         mut_pos_var = None
         mut_self_var = None
+        mut_self_type = None
         exp_params = [p for p in params if not (p.implicit or p.instance) and not is_proof_param(p)]
         ctx_names = {p.name for p in sym.context_params} | ({"w"} if inv_caller_mode else set())
         non_ctx_params = [p for p in exp_params if p.name not in ctx_names]
@@ -3250,6 +3392,7 @@ class SpecCompiler:
             mut_pos_var = exp_params[-1].name
         if effect == "mut-self" and non_ctx_params:
             mut_self_var = non_ctx_params[0].name
+            mut_self_type = non_ctx_params[0].type
 
         def emit_one(fn_name: str, fn_params: list[ParamSpec], overrides: dict[str, str]) -> list[str]:
             ec = ExprCompiler(self.reg, self.source_name, inject_overrides=overrides)
@@ -3269,6 +3412,7 @@ class SpecCompiler:
                 error_type=err_ty,
                 mut_pos_var=mut_pos_var,
                 mut_self_var=mut_self_var,
+                mut_self_type=mut_self_type,
                 non_ctx_params=non_ctx_params,
                 proof_params=proof_ps,
                 state_struct_var=state_struct_var,
@@ -3342,6 +3486,8 @@ class SpecCompiler:
 
             full_ret = ic._full_ret_type()
             if fn_name in (sym.local_name, f"{sym.local_name}With") and full_ret:
+                if ic.mut_self_returns_pair:
+                    sym.return_type = full_ret
                 sym.type = format_fn_type(fn_params, full_ret)
             body_lines = lead_id_lines + ic.compile_body(stmts, init_env, init_types)
             body_joined = "\n".join(body_lines)
@@ -3397,7 +3543,17 @@ class SpecCompiler:
             self._emit_block(emit_one(wrapper_name, [inject_param] + params, inject_overrides))
             binders = " ".join(p.to_lean_binder() for p in params)
             fwd = " ".join(p.name for p in params if not (p.implicit or p.instance))
-            ic_tmp = ImperativeCompiler(self.reg, ExprCompiler(self.reg, self.source_name), self.source_name, effect=effect, ret_type=ret_ty, error_type=err_ty)
+            ic_tmp = ImperativeCompiler(
+                self.reg,
+                ExprCompiler(self.reg, self.source_name),
+                self.source_name,
+                effect=effect,
+                ret_type=ret_ty,
+                error_type=err_ty,
+                mut_pos_var=mut_pos_var,
+                mut_self_var=mut_self_var,
+                mut_self_type=mut_self_type,
+            )
             err_s = f"({err_ty})" if err_ty and " " in err_ty else err_ty
             ret_s = f"({ret_ty})" if " " in ret_ty else ret_ty
             full_ret = f"Bikeshed2Lean.ParseOutcome {err_s} {ret_s}" if effect == "parse" else ic_tmp._full_ret_type()

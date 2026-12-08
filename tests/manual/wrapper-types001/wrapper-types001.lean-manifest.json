@@ -6,6 +6,7 @@
   ],
   "module": "SynthWrap.Generated",
   "namespace": "SynthWrap",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean",
     "SynthWrap.Prelude"

@@ -77,12 +77,19 @@ def make_spec(
     shortname: str = "widget",
     title: str = "Widget Spec",
     extra_meta: str = "",
+    aliasing: str | None = "no-aliasing",
+    include_aliasing_note: bool | None = None,
 ) -> str:
+    meta = extra_meta.strip()
+    if aliasing is not None and not re.search(r"^\s*Lean-Aliasing\s*:", meta, flags=re.M | re.I):
+        meta = f"{meta}\nLean-Aliasing: {aliasing}".strip()
+    want_note = (aliasing == "no-aliasing") if include_aliasing_note is None else include_aliasing_note
+    note_html = "<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>\n" if want_note else ""
     return SYNTH_HEADER_BASE.format(
         title=title,
         shortname=shortname,
-        extra_meta=extra_meta.strip(),
-    ) + "\n" + body
+        extra_meta=meta,
+    ) + "\n" + note_html + body
 
 
 def compile_spec_text(
@@ -5371,6 +5378,308 @@ end EqDemo
         )
         neg_lean, _, _ = compile_spec_text(neg_bs, source_name="neg-eq.bs")
         self._assert_lean_fails(neg_lean, expected_substrs=("BEq PlainRec",))
+
+
+class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
+    """Pass 33: `Lean-Aliasing` contract enforcement, value-returning `mut-self`, indexed `remove_all`, and list helpers."""
+
+    def test_aliasing_metadata_note_and_cross_spec_validation(self) -> None:
+        base_body = "<section lean><h2>Demo</h2><p>The <dfn export id='c-one'>unit count</dfn> is 1.</p></section>\n"
+
+        # Missing Lean-Aliasing fails closed.
+        with self.assertRaises(CompileError) as ctx:
+            compile_spec_text(make_spec(base_body, extra_meta="Lean-Namespace: AliasNeg\n", aliasing=None))
+        self.assertIn("Missing required 'Lean-Aliasing'", str(ctx.exception))
+
+        # alias-via-store (spec-level and algorithm-level) fails closed.
+        with self.assertRaises(CompileError) as ctx:
+            compile_spec_text(make_spec(base_body, extra_meta="Lean-Namespace: AliasNeg\n", aliasing="alias-via-store"))
+        self.assertIn("not yet implemented", str(ctx.exception))
+
+        per_algo_store = (
+            "<section lean><h2>Demo</h2>"
+            "<div algorithm lean-aliasing='alias-via-store' lean-ret='Nat'>"
+            "<p>To <dfn export id='op-st'>read one</dfn>:</p><ol><li>Return 1.</li></ol></div></section>\n"
+        )
+        with self.assertRaises(CompileError) as ctx:
+            compile_spec_text(make_spec(per_algo_store, extra_meta="Lean-Namespace: AliasNeg\n"))
+        self.assertIn("not yet implemented", str(ctx.exception))
+
+        # no-aliasing rejects missing, ignored, heading-ignored, informative, empty-text, and valued lean-aliasing-note.
+        bad_notes = [
+            ("", "lean-aliasing-note"),
+            ("<p lean-ignore lean-aliasing-note>Ignored note.</p>\n", "lean-aliasing-note"),
+            ("<h2 lean-ignore>Skip</h2>\n<p lean-aliasing-note>Under ignored heading.</p>\n", "lean-aliasing-note"),
+            ("<p class='note' lean-aliasing-note>Informative only.</p>\n", "lean-aliasing-note"),
+            ("<p lean-aliasing-note>   </p>\n", "lean-aliasing-note"),
+            ("<p lean-aliasing-note='yes'>Has value.</p>\n", "boolean attribute and takes no value"),
+        ]
+        for note_html, expected in bad_notes:
+            bs = make_spec(
+                note_html + base_body,
+                extra_meta="Lean-Namespace: AliasNeg\n",
+                aliasing="no-aliasing",
+                include_aliasing_note=False,
+            )
+            with self.assertRaises(CompileError, msg=f"Expected failure for {note_html!r}") as ctx:
+                compile_spec_text(bs)
+            self.assertIn(expected, str(ctx.exception))
+
+        # Valid lean-aliasing-note is stripped from HTML and does not opt in contained <dfn>s.
+        ok_bs = make_spec(
+            "<p lean-aliasing-note>Values never alias <dfn id='plain-term'>plain term</dfn>.</p>\n" + base_body,
+            extra_meta="Lean-Namespace: AliasOk\n",
+            aliasing="no-aliasing",
+            include_aliasing_note=False,
+        )
+        _, ok_manifest, ok_html = compile_spec_text(ok_bs)
+        self.assertEqual(ok_manifest["aliasing"], "no-aliasing")
+        self.assertNotIn("plain-term", ok_manifest["symbols"])
+        self.assertNotIn("aliasing-note", ok_html)
+
+        # lean-aliasing="both" rejected outside explicit-in-place-algorithms.
+        bad_both = (
+            "<section lean><h2>Demo</h2>"
+            "<div algorithm lean-aliasing='both' lean-ret='Nat'>"
+            "<p>To <dfn export id='op-b'>get one</dfn>:</p><ol><li>Return 1.</li></ol></div></section>\n"
+        )
+        with self.assertRaises(CompileError) as ctx:
+            compile_spec_text(make_spec(bad_both, extra_meta="Lean-Namespace: AliasNeg\n"))
+        self.assertIn('lean-aliasing="both"', str(ctx.exception))
+
+        # Cross-spec import rejecting alias-via-store at manifest level and symbol level.
+        with tempfile.TemporaryDirectory(prefix="b2l_alias_imp_") as tmp:
+            for fname, payload in [
+                (
+                    "store-mod.lean-manifest.json",
+                    {"schema_version": 1, "spec": "storemod", "aliasing": "alias-via-store", "base_urls": [], "symbols": {}},
+                ),
+                (
+                    "store-sym.lean-manifest.json",
+                    {
+                        "schema_version": 1,
+                        "spec": "storesym",
+                        "aliasing": "explicit-in-place-algorithms",
+                        "base_urls": [],
+                        "symbols": {
+                            "op-x": {
+                                "spec": "storesym",
+                                "id": "op-x",
+                                "lean_name": "StoreSym.opX",
+                                "kind": "algorithm",
+                                "aliasing": "alias-via-store",
+                            }
+                        },
+                    },
+                ),
+            ]:
+                mp = Path(tmp) / fname
+                mp.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaises(CompileError, msg=f"Expected rejection for {fname}") as ctx:
+                    compile_spec_text(ok_bs, import_manifests=[mp])
+                self.assertIn("alias-via-store", str(ctx.exception))
+
+    def test_explicit_in_place_algorithms_enforcement(self) -> None:
+        header = (
+            "<section lean><h2>Core</h2>"
+            "<p>A <dfn export id='t-list' lean-kind='type' lean-manual='List'>bag</dfn> is a list.</p>"
+            "<p>A <dfn export id='t-pos' lean-kind='type' lean-manual='Nat'>cursor</dfn> is a position variable.</p>"
+        )
+        for body, expected in [
+            (
+                header
+                + "<div algorithm><p>To <dfn export id='op-no-eff' lean-params='{α : Type} (xs : List α) (x : α)'>add item</dfn>:</p>"
+                "<ol><li>Append <var>x</var> to <var>xs</var>.</li></ol></div></section>",
+                "explicit 'lean-effect'",
+            ),
+            (
+                header
+                + "<div algorithm><p>To <dfn export id='op-pos-no-eff' lean-params='(input : String) (pos : Nat)'>bump</dfn>:</p>"
+                "<ol><li>Increase <var>pos</var> by 1.</li></ol></div></section>",
+                "explicit 'lean-effect'",
+            ),
+            (
+                header
+                + "<div algorithm lean-effect='mut-self'><p>To <dfn export id='op-no-both' lean-params='{α : Type} (xs : List α) (x : α)'>add item</dfn>:</p>"
+                "<ol><li>Append <var>x</var> to <var>xs</var>.</li></ol></div></section>",
+                'lean-aliasing="both"',
+            ),
+        ]:
+            bs = make_spec(body, extra_meta="Lean-Namespace: ExplNeg\n", aliasing="explicit-in-place-algorithms")
+            with self.assertRaises(CompileError) as ctx:
+                compile_spec_text(bs)
+            self.assertIn(expected, str(ctx.exception))
+
+    def test_value_returning_mut_self_indexed_remove_and_resolved_list_helpers(self) -> None:
+        core_bs = make_spec(
+            """
+<section lean lean-aliasing="both">
+<h2>Core Containers</h2>
+<p>A <dfn export id="t-bag" lean-kind="type" lean-manual="List">bag</dfn> is a list.</p>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">text</dfn> holds characters.</p>
+<p>A <dfn export id="t-num" lean-kind="type" lean-manual="Nat">count</dfn> is a natural number.</p>
+<p>An <dfn export id="t-byte" lean-kind="type" lean-manual="UInt8">octet</dfn> is an 8-bit integer.</p>
+<p>An <dfn export id="t-oseq" lean-kind="type" lean-manual="SeqDemo.OctetBuf">octet buf</dfn> is a sequence of [=octets=].</p>
+
+<ul lean-name="DemoErr">
+  <li><dfn export id="e-empty">empty-err</dfn></li>
+</ul>
+
+<div algorithm lean-effect="mut-self">
+<p>To <dfn export for="bag" id="bag-push" lean-name="bagPush" lean-params="{α : Type} (xs : List α) (item : α)">append</dfn> an item <var>item</var> to a [=bag=] <var>xs</var>:</p>
+<ol>
+  <li>Append <var>item</var> to <var>xs</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-effect="mut-self">
+<p>To <dfn export for="bag" id="bag-front" lean-name="bagFront" lean-params="{α : Type} (xs : List α) (item : α)">prepend</dfn> an item <var>item</var> to a [=bag=] <var>xs</var>:</p>
+<ol>
+  <li>Prepend <var>item</var> to <var>xs</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-effect="mut-self">
+<p>To <dfn export for="bag" id="bag-drop" lean-name="bagDrop" lean-params="{α : Type} (xs : List α) (cond : Nat → α → Bool)">remove</dfn> matching items from a [=bag=] <var>xs</var>:</p>
+<ol>
+  <li>Let <var>before</var> be <var>xs</var>'s length.</li>
+  <li>Remove all items from <var>xs</var> that match <var>cond</var>.</li>
+  <li>If <var>xs</var>'s length is less than <var>before</var>, then return true.</li>
+  <li>Return false.</li>
+</ol>
+</div>
+
+<div algorithm lean-effect="mut-self">
+<p>To <dfn export id="bag-pop-last" lean-name="bagPopLast" lean-params="{α : Type} (xs : List α)">trim tail</dfn> of a [=bag=] <var>xs</var>:</p>
+<ol>
+  <li>[=bag/Remove=] <var>xs</var>'s last item, if any.</li>
+</ol>
+</div>
+
+<div algorithm lean-effect="mut-self">
+<p>To <dfn export id="uniq-add" lean-name="uniqAdd" lean-params="{α : Type} [BEq α] (set : List α) (item : α)">insert unique</dfn> an item <var>item</var> into <var>set</var>:</p>
+<ol>
+  <li>If <var>set</var> contains <var>item</var>, then return.</li>
+  <li>[=bag/Append=] <var>item</var> to <var>set</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="bag-copy-head" lean-name="bagCopyHead" lean-params="{α : Type} (xs : List α) (x : α)" lean-ret="List α">fresh single</dfn> for <var>xs</var> and <var>x</var>:</p>
+<ol>
+  <li>Let <var>copy</var> be a new [=bag=] of the same kind as <var>xs</var>.</li>
+  <li>[=bag/Append=] <var>x</var> to <var>copy</var>.</li>
+  <li>Return <var>copy</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-effect="parse" lean-params="(input : String) (xs : List String)" lean-ret="List String">
+<p>To <dfn export id="parse-edit" lean-name="parseEdit">parse edit</dfn>:</p>
+<ol>
+  <li>If <var>input</var> is the empty string, then [=empty-err=] validation error, return failure.</li>
+  <li>[=bag/Append=] <var>input</var> to <var>xs</var>.</li>
+  <li>[=bag/Prepend=] "<code>head</code>" to <var>xs</var>.</li>
+  <li>[=bag/Remove=] the last item from <var>xs</var>.</li>
+  <li>Return <var>xs</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-effect="parse" lean-params="(input : String) (buf : OctetBuf)" lean-ret="OctetBuf">
+<p>To <dfn export id="parse-edit-buf" lean-name="parseEditBuf">parse edit buf</dfn>:</p>
+<ol>
+  <li>If <var>input</var> is the empty string, then [=empty-err=] validation error, return failure.</li>
+  <li>[=bag/Append=] 0x41 to <var>buf</var>.</li>
+  <li>Return <var>buf</var>.</li>
+</ol>
+</div>
+
+<p>A <dfn export id="sum-trail" lean-name="TrailVal">trail</dfn> is either a <dfn export for="trail" id="sum-trail-raw">raw trail</dfn> (a string) or a list of strings.</p>
+<p>A <dfn export id="st-carrier" lean-name="Carrier">carrier</dfn> is a struct.</p>
+<p>A [=carrier=]'s <dfn export for="carrier" id="f-trail" lean-type="TrailVal">trail</dfn> is a [=trail=], initially an empty list.</p>
+<p>A [=carrier=]'s <dfn export for="carrier" id="f-tags" lean-type="List String">tags</dfn> is a list of strings, initially empty.</p>
+<p>A [=carrier=] <var>carrier</var> <dfn export for="carrier" id="p-has-raw" lean-name="Carrier.hasRaw">has a raw trail</dfn> if <var>carrier</var>'s [=carrier/trail=] is a [=raw trail=].</p>
+<p class="invariant">A [=carrier=]'s [=carrier/trail=] is not a [=raw trail=].</p>
+
+<div algorithm="run-carrier" lean-kind="state-machine" lean-name="runCarrier" lean-state-type="CarrierState">
+<p>The <dfn export id="sm-carrier">carrier machine</dfn> takes a string <var>input</var>, an optional [=carrier=] <var>carrier</var>, and an optional state override <var>state override</var>:</p>
+<ol>
+  <li>If <var>carrier</var> is not given:
+    <ol>
+      <li>Set <var>carrier</var> to a new [=carrier=].</li>
+    </ol>
+  </li>
+  <li>Let <var>state</var> be <var>state override</var> if given, or [=start state=] otherwise.</li>
+  <li>
+    <p>Keep running the following state machine by switching on <var>state</var>:</p>
+    <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: start state = 1.</p>
+    <dl class="switch">
+      <dt><dfn id="st-start">start state</dfn></dt>
+      <dd>
+        <ol>
+          <li>If <var>carrier</var> does not [=carrier/has a raw trail=], then [=bag/append=] "<code>seg</code>" to <var>carrier</var>'s [=carrier/trail=].</li>
+          <li>[=bag/Append=] "<code>tag</code>" to <var>carrier</var>'s [=carrier/tags=].</li>
+          <li>[=empty-err=] error.</li>
+          <li>Return.</li>
+        </ol>
+      </dd>
+    </dl>
+  </li>
+  <li>Return <var>carrier</var>.</li>
+</ol>
+</div>
+</section>
+""",
+            shortname="seq-demo",
+            extra_meta="Lean-Namespace: SeqDemo\n",
+            aliasing="explicit-in-place-algorithms",
+        )
+        lean_code, manifest, _ = compile_spec_text(core_bs, source_name="seq-demo.bs")
+        self.assertEqual(manifest["aliasing"], "explicit-in-place-algorithms")
+        self.assertNotIn("aliasing", manifest["symbols"]["t-bag"])
+        self.assertEqual(manifest["symbols"]["bag-drop"]["aliasing"], "both")
+        self.assertEqual(manifest["symbols"]["bag-drop"]["return_type"], "Bool × (List α)")
+        self.assertIn("def bagDrop {α : Type} (xs : List α) (cond : Nat → α → Bool) : Bool × (List α) :=", lean_code)
+        self.assertIn("Bikeshed2Lean.filterIdx (fun _i _x => !(cond _i _x)) xs", lean_code)
+        self.assertIn("(bagDrop xs (fun _i _ => _i == xs.length - 1)).2", lean_code)
+        self.assertIn("(bagPush xs (input))", lean_code)
+        self.assertIn('(bagFront xs_2 ("head"))', lean_code)
+        self.assertIn("(bagDrop xs_3 (fun _i _ => _i == xs_3.length - 1)).2", lean_code)
+        self.assertIn("Bikeshed2Lean.SeqLike.push buf (0x41)", lean_code)
+        self.assertIn('(bagPush _ps ("seg"))', lean_code)
+        self.assertRegex(lean_code, r'\(bagPush env\w*\.carrier\.tags \("tag"\)\)')
+
+        preamble = """
+namespace SeqDemo
+structure OctetBuf where
+  toList : List UInt8
+  deriving DecidableEq, Repr, Inhabited
+
+instance : Bikeshed2Lean.SeqLike OctetBuf UInt8 where
+  toList := OctetBuf.toList
+  ofList := OctetBuf.mk
+end SeqDemo
+"""
+        checks = """
+namespace SeqDemo
+#guard bagDrop [10, 20, 30] (fun i _ => i == 1) == (true, [10, 30])
+#guard bagDrop [10, 20, 30] (fun _ x => x == 99) == (false, [10, 20, 30])
+#guard bagPopLast [1, 2, 3] == [1, 2]
+#guard uniqAdd [1, 2] 2 == [1, 2]
+#guard uniqAdd [1, 2] 3 == [1, 2, 3]
+#guard bagCopyHead [1, 2] 9 == [9]
+#guard (parseEdit "tail" ["mid"]).value == some ["head", "mid"]
+#guard (parseEditBuf "x" ⟨[]⟩).value.map OctetBuf.toList == some [0x41]
+example (xs : List Nat) : (bagDrop xs (fun i _ => i == xs.length - 1)).2 = xs.dropLast := by
+  simp only [bagDrop, Bikeshed2Lean.filterIdx_dropLast]
+  split <;> rfl
+example (p : Nat → Bool) (xs : List Nat) : Bikeshed2Lean.filterIdx (fun _ x => p x) xs = xs.filter p := by
+  simp
+end SeqDemo
+"""
+        typecheck_lean(
+            lean_code.replace("namespace SeqDemo\n", preamble + "\nnamespace SeqDemo\n", 1),
+            checks=checks,
+        )
 
 
 if __name__ == "__main__":

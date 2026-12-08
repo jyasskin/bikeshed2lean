@@ -6,6 +6,7 @@
   ],
   "module": "SynthPoly.Generated",
   "namespace": "SynthPoly",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean",
     "PolyBase"

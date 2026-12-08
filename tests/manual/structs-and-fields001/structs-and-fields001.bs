@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for struct definitions, field defaults, ignored fields, and struct construction.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthStructs
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <h2 id="structs" lean>Structs</h2>
 
 <p>A <dfn export id="gadget" lean-kind="struct" lean-name="Gadget">gadget</dfn> is a struct. It has the following items:</p>

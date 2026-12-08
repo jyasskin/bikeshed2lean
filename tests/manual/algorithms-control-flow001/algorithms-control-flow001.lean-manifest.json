@@ -6,6 +6,7 @@
   ],
   "module": "SynthFlow.Generated",
   "namespace": "SynthFlow",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean"
   ],

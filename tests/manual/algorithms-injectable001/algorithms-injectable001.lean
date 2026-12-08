@@ -13,11 +13,11 @@ namespace SynthInj
 
 open Bikeshed2Lean
 
-/-- Compiled from `algorithms-injectable001.bs`:L15 (`#alpha-cp`). -/
+/-- Compiled from `algorithms-injectable001.bs`:L18 (`#alpha-cp`). -/
 def isAlphaCp (c : Char) : Bool :=
   (0x0061 ≤ c.toNat && c.toNat ≤ 0x007A)
 
-/-- Compiled from `algorithms-injectable001.bs`:L18 (`#filter-valid`). -/
+/-- Compiled from `algorithms-injectable001.bs`:L21 (`#filter-valid`). -/
 def filterValidWith (isAllowed : Char → Bool) (input : String) : String :=
   let out := ""
   let forRes_3 := Bikeshed2Lean.forEachLoop (input.toList) (fun ch out_1 =>
@@ -35,7 +35,7 @@ def filterValidWith (isAllowed : Char → Bool) (input : String) : String :=
 def filterValid (input : String) : String :=
   filterValidWith isAlphaCp input
 
-/-- Compiled from `algorithms-injectable001.bs`:L30 (`#anon-count-alpha`). -/
+/-- Compiled from `algorithms-injectable001.bs`:L33 (`#anon-count-alpha`). -/
 def countAlpha (input : String) : Nat :=
   let count := 0
   let forRes_3 := Bikeshed2Lean.forEachLoop (input.toList) (fun ch count_1 =>

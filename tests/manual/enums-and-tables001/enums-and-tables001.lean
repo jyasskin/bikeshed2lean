@@ -13,7 +13,7 @@ namespace SynthEnums
 
 open Bikeshed2Lean
 
-/-- Compiled from `enums-and-tables001.bs`:L15. -/
+/-- Compiled from `enums-and-tables001.bs`:L18. -/
 inductive Tone where
   | warm
   | deepBlue
@@ -25,7 +25,7 @@ def Tone.toneName : Tone → String
   | .warm => "warm"
   | .deepBlue => "deep blue"
 
-/-- Compiled from `enums-and-tables001.bs`:L23. -/
+/-- Compiled from `enums-and-tables001.bs`:L26. -/
 inductive Phase where
   | init
   | done
@@ -33,7 +33,7 @@ inductive Phase where
 
 instance : Bikeshed2Lean.ValueIdentity Phase where
 
-/-- Compiled from `enums-and-tables001.bs`:L30. -/
+/-- Compiled from `enums-and-tables001.bs`:L33. -/
 inductive Flag where
   | fast
   | safe
@@ -41,18 +41,18 @@ inductive Flag where
 
 instance : Bikeshed2Lean.ValueIdentity Flag where
 
-/-- Compiled from `enums-and-tables001.bs`:L36 (`#tag-weight`). -/
+/-- Compiled from `enums-and-tables001.bs`:L39 (`#tag-weight`). -/
 def tagWeight (key : String) : Option Nat :=
   match key with
   | "alpha" => some 10
   | "beta" => none
   | _ => none
 
-/-- Compiled from `enums-and-tables001.bs`:L36 (`#reserved-tag`). -/
+/-- Compiled from `enums-and-tables001.bs`:L39 (`#reserved-tag`). -/
 def reservedTag (key : String) : Bool :=
   key == "alpha" || key == "beta"
 
-/-- Compiled from `enums-and-tables001.bs`:L45 (`#lean-lookup-modelimit`). -/
+/-- Compiled from `enums-and-tables001.bs`:L48 (`#lean-lookup-modelimit`). -/
 def modeLimit (key : String) : Nat :=
   match key with
   | "fast" => 1

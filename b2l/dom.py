@@ -375,6 +375,7 @@ def load_spec(
                 or "Invalid lean-" in ln
                 or "Invalid Lean-" in ln
                 or "Lean-Import expects" in ln
+                or 'lean-aliasing="both"' in ln
                 or "Attribute 'data-lean-" in ln
                 or "Attribute 'lean-" in ln
                 or "Scoped '" in ln
@@ -659,6 +660,7 @@ class ActiveScope:
     ignored: bool = False
     kind: str | None = None
     effect: str | None = None
+    aliasing: str | None = None
     context_params: str | None = None
     elem_type: str | None = None
     params: str | None = None
@@ -673,6 +675,7 @@ class ActiveScope:
         if new_params is None and new_kind == self.kind:
             new_params = self.params
         eff_attr = el_attr(el, "data-lean-effect")
+        alias_attr = el_attr(el, "data-lean-aliasing")
         ctx_attr = el_attr(el, "data-lean-context-params")
         ty_attr = el_attr(el, "data-lean-type")
         return ActiveScope(
@@ -680,6 +683,7 @@ class ActiveScope:
             ignored=self.ignored and not has_lean,
             kind=new_kind,
             effect=eff_attr if eff_attr is not None else self.effect,
+            aliasing=alias_attr if alias_attr is not None else self.aliasing,
             context_params=ctx_attr if ctx_attr is not None else self.context_params,
             elem_type=ty_attr if ty_attr is not None else self.elem_type,
             params=new_params,

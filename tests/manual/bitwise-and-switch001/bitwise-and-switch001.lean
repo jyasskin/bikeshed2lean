@@ -14,11 +14,11 @@ namespace SynthBits
 
 open Bikeshed2Lean
 
-/-- Compiled from `bitwise-and-switch001.bs`:L15 (`#low-cp`). -/
+/-- Compiled from `bitwise-and-switch001.bs`:L18 (`#low-cp`). -/
 def isLowCodePoint (c : Char) : Bool :=
   (0x0000 ≤ c.toNat && c.toNat ≤ 0x007F)
 
-/-- Compiled from `bitwise-and-switch001.bs`:L22 (`#packet-encoder`). -/
+/-- Compiled from `bitwise-and-switch001.bs`:L25 (`#packet-encoder`). -/
 def packetEncoder (_unused : Pipe Char) (cp : Option Char) : FrameOut UInt8 :=
   match cp with
   | none =>
@@ -45,7 +45,7 @@ def packetEncoder (_unused : Pipe Char) (cp : Option Char) : FrameOut UInt8 :=
       | .ok (bytes_9, _) =>
         bytes_9
 
-/-- Compiled from `bitwise-and-switch001.bs`:L59 (`#step-one`). -/
+/-- Compiled from `bitwise-and-switch001.bs`:L62 (`#step-one`). -/
 def stepOne {α : Type} {β : Type} {σ : Type} [PipePush β Char] [PipePush β (List UInt8)] (item : Option α) (runner : FrameRunner α β σ) (input : Pipe α) (output : Pipe β) (mode : FaultMode) : FrameOut β × Pipe α × Pipe β × FrameRunner α β σ :=
   let (res, input_1, runner_2) := (SynthBits.FrameRunner.run runner input item)
   match res with
@@ -72,7 +72,7 @@ def stepOne {α : Type} {β : Type} {σ : Type} [PipePush β Char] [PipePush β 
       | _ =>
         (FrameOut.cont, input_1, output, runner_2)
 
-/-- Compiled from `bitwise-and-switch001.bs`:L97 (`#pack-nibble`). -/
+/-- Compiled from `bitwise-and-switch001.bs`:L100 (`#pack-nibble`). -/
 def packNibble (hi : UInt8) (lo : UInt8) : Nat :=
   ((((hi.toNat) &&& (0x0F : Nat)) <<< 4) ||| ((lo.toNat) % 16))
 

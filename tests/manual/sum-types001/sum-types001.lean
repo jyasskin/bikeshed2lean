@@ -13,7 +13,7 @@ namespace SynthSum
 
 open Bikeshed2Lean
 
-/-- Compiled from `sum-types001.bs`:L16 (`#doc-route`). -/
+/-- Compiled from `sum-types001.bs`:L19 (`#doc-route`). -/
 inductive DocRoute where
   | raw (val : String)
   | list (val : List String)
@@ -37,11 +37,11 @@ def DocRoute.isList : DocRoute → Bool
     DocRoute.isList x = !(DocRoute.isRaw x) := by
   cases x <;> rfl
 
-/-- Compiled from `sum-types001.bs`:L19 (`#make-raw-route`). -/
+/-- Compiled from `sum-types001.bs`:L22 (`#make-raw-route`). -/
 def makeRawRoute (s : String) : DocRoute :=
   (DocRoute.raw (s))
 
-/-- Compiled from `sum-types001.bs`:L26 (`#route-count`). -/
+/-- Compiled from `sum-types001.bs`:L29 (`#route-count`). -/
 def routeCount (route : DocRoute) : Nat :=
   if _h_if_1 : ((DocRoute.isRaw route)) then
     1

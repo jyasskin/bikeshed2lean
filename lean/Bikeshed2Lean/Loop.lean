@@ -158,6 +158,48 @@ theorem collectWhile_le_len {α : Type} (p : α → Bool) (xs : List α) (pos : 
 
 /-! ## Polymorphic Sequence Helpers -/
 
+/-- Filter elements of `xs` with access to their zero-based index (`0, 1, ...`). -/
+def filterIdx {α : Type} (p : Nat → α → Bool) (xs : List α) : List α :=
+  go 0 xs
+where
+  go : Nat → List α → List α
+    | _, [] => []
+    | i, x :: rest => if p i x then x :: go (i + 1) rest else go (i + 1) rest
+
+@[simp] theorem filterIdx_nil {α : Type} (p : Nat → α → Bool) :
+    filterIdx p [] = [] := rfl
+
+private theorem filterIdx_go_const {α : Type} (p : α → Bool) :
+    ∀ (k : Nat) (xs : List α), filterIdx.go (fun _ x => p x) k xs = xs.filter p
+  | _, [] => rfl
+  | k, x :: rest => by
+      simp only [filterIdx.go, List.filter_cons]
+      split <;> simp [filterIdx_go_const p (k + 1) rest]
+
+@[simp] theorem filterIdx_const {α : Type} (p : α → Bool) (xs : List α) :
+    filterIdx (fun _ x => p x) xs = xs.filter p :=
+  filterIdx_go_const p 0 xs
+
+private theorem filterIdx_go_dropLast {α : Type} :
+    ∀ (k : Nat) (xs : List α),
+      filterIdx.go (fun i _ => !(i == k + xs.length - 1)) k xs = xs.dropLast
+  | _, [] => rfl
+  | k, [_] => by simp [filterIdx.go]
+  | k, x :: y :: rest => by
+      have hidx : k + (x :: y :: rest).length - 1 = (k + 1) + (y :: rest).length - 1 := by
+        simp only [List.length_cons]
+        omega
+      have hne : (k == (k + 1) + (y :: rest).length - 1) = false := by
+        simp only [beq_eq_false_iff_ne, ne_eq, List.length_cons]
+        omega
+      rw [hidx, filterIdx.go, hne]
+      simp only [Bool.not_false, ↓reduceIte, List.dropLast_cons_of_ne_nil (List.cons_ne_nil y rest)]
+      exact congrArg (x :: ·) (filterIdx_go_dropLast (k + 1) (y :: rest))
+
+@[simp] theorem filterIdx_dropLast {α : Type} (xs : List α) :
+    filterIdx (fun i _ => !(i == xs.length - 1)) xs = xs.dropLast := by
+  simpa [filterIdx] using filterIdx_go_dropLast 0 xs
+
 /-- Smallest index `i` where `a[i]? ≠ b[i]?` (or `min a.length b.length` if one is a prefix). -/
 def firstDiffIndex {α : Type} [BEq α] : List α → List α → Nat
   | [], _ => 0

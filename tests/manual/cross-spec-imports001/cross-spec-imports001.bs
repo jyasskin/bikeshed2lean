@@ -10,8 +10,11 @@ Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header
 Lean-Namespace: SynthCross
 Lean-Import: UpstreamCore https://example.test/upstream-core.git main lean
 Lean-Import: ExtCodec https://example.test/ext-codec.git main .
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <pre class="biblio">
 {
   "upstream-core": {

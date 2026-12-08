@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for optional bare lean opt-in and public-only HTML data-lean-* reflection.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthHtml
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <h2 id="opted-heading" lean-kind="set" lean-type="Char">Heading Opt-In</h2>
 <p>An <dfn export id="alpha-rune">alpha rune</dfn> is U+0061 (a).</p>
 

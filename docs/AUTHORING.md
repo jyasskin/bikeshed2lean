@@ -45,7 +45,7 @@ For installation, see [README.md](../README.md).
 
 #### Document Metadata
 
-Add `Lean-Namespace` to `<pre class="metadata">`:
+Add `Lean-Namespace` and `Lean-Aliasing` to `<pre class="metadata">`:
 
 ```html
 <pre class="metadata">
@@ -56,10 +56,18 @@ Status: LS
 ED: https://example.test/widget/
 Editor: Spec Author
 Lean-Namespace: Widget
+Lean-Aliasing: no-aliasing
 </pre>
 ```
 
 - `Lean-Namespace` sets the Lean namespace wrapping generated declarations (`Widget` above).
+- `Lean-Aliasing` (required by `bikeshed2lean`) declares the specification's aliasing contract (`no-aliasing`, `explicit-in-place-algorithms`, or reserved `alias-via-store`);
+  use `no-aliasing` unless the spec is a foundational data-structure library (see [Section 3.6](#36-aliasing-contract) and [Section 4.3](#43-document-metadata-keys)).
+  With `no-aliasing`, include a non-empty normative paragraph marked `lean-aliasing-note`, for example:
+
+  ```html
+  <p lean-aliasing-note>In this specification, mutable lists, maps, and structs are never shared between variables or struct fields: modifying one cannot implicitly modify another, and they are never compared by object identity.</p>
+  ```
 - Optional `Lean-Root` names the Lean package directory relative to the directory containing the `.bs` file (defaults to `lean`).
 - **Only if your spec normatively cites another compiled specification**, also add a `Lean-Import` line (repeatable):
 
@@ -195,7 +203,7 @@ so you can formalize one section or definition at a time without touching surrou
   When a definition, invariant, step, or theorem cannot be expressed naturally without awkward wording,
   keep the human-readable prose and use an escape hatch ([`lean-ignore`](#41-valid-author-input-attributes), [`lean-manual`](#41-valid-author-input-attributes), or [`lean-signature`](#41-valid-author-input-attributes) on [`.theorem` blocks](#33-normative-theorem-blocks-challengelean-and-lake-comparator)).
 - **Opt in** with bare [`lean`](#41-valid-author-input-attributes) on `<section>`, HTML headings (`<h2>`–`<h6>`), `<div>`, `<table>`, `<dl>`, `<ul>`, `<ol>`, `<p>`, `<dfn>`, or `<div algorithm>`.
-  Bare `lean` is optional whenever the same element already carries any other `lean-*` attribute except `lean-ignore`.
+  Bare `lean` is optional whenever the same element already carries any other `lean-*` attribute except `lean-ignore` and `lean-aliasing-note`.
 - **Opting in Markdown-headed sections:**
   Switch the heading to HTML (`<h2 id="tokens" lean>Tokens</h2>`) or wrap the section in `<section lean>...</section>`.
 - Give `<dfn>`s an explicit `id` (or `oldids`) to keep manifest keys stable across wording edits.
@@ -233,7 +241,10 @@ Status: LS
 ED: https://example.test/widget/
 Editor: Spec Author
 Lean-Namespace: Widget
+Lean-Aliasing: no-aliasing
 </pre>
+
+<p lean-aliasing-note>In this specification, mutable lists, maps, and structs are never shared between variables or struct fields: modifying one cannot implicitly modify another, and they are never compared by object identity.</p>
 
 <section lean>
 <h2>Tokens</h2>
@@ -1528,7 +1539,17 @@ end
   3. **Imperative:** `<div algorithm="gadget equality" lean>` with header `A [=gadget=]'s [=equality=], given ...` and `<ol>` steps.
 
   Emitted `instance : BEq <Type>` blocks are ordered topologically after referenced helpers and before callers,
-  and override `DecidableEq` when a struct explicitly sets `lean-deriving="DecidableEq, ..."`.
+  and override `DecidableEq` when a struct also has a `DecidableEq` instance.
+
+### 3.6 Aliasing Contract
+
+Every compiled specification must declare `Lean-Aliasing` metadata (see [ADR 0012](decisions/0012-value-identity-equality-and-future-store-monad.md)):
+
+- `no-aliasing` requires at least one non-empty, normative (non-ignored) element marked with the boolean `lean-aliasing-note` attribute.
+- `explicit-in-place-algorithms` requires every algorithm that mutates a parameter in place to declare an explicit `lean-effect`,
+  and every `mut-self` algorithm to declare or inherit `lean-aliasing="both"` (only valid in this mode).
+- `alias-via-store` is reserved and currently fails closed both at document level and on individual callables (`lean-aliasing="alias-via-store"`).
+- *(Proof engineer)* `mut-self` algorithms with a value return type other than the receiver type compile to return `<RetType> × <SelfType>`, threading the updated receiver in `.2`.
 
 ---
 
@@ -1548,7 +1569,8 @@ and computes three derived-only public HTML attributes automatically on opted-in
 | `lean-params` | `data-lean-params` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`; plus `<section>`, non-`<dfn>` `<h2>`–`<h6>`, non-algorithm `<div>` *(require an active `lean-kind`)* | Yes for concrete signatures (explicit for `{...}` polymorphism / `lean-manual`) | Explicit Lean parameter binder list. |
 | `lean-context-params` | `data-lean-context-params` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` | Yes (propagated transitively + auto-discovered `Option <Struct>` grammar context) | Ambient oracle/context parameters. |
 | `lean-ret` | `data-lean-ret` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | Yes (explicit for refined upgrades, polymorphic/dependent returns, `lean-manual`) | Return payload type expression. |
-| `lean-effect` | `data-lean-effect` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` | Yes (except `mut-queue` and non-`pure` `lean-manual`) | Calling convention: `pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, or `mut-queue`. |
+| `lean-effect` | `data-lean-effect` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` | Yes (except `mut-queue`, non-`pure` `lean-manual`, and in-place mutations under `Lean-Aliasing: explicit-in-place-algorithms`) | Calling convention: `pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, or `mut-queue`. |
+| `lean-aliasing` | `data-lean-aliasing` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` *(inherited onto callables only)* | Optional (required as `both` on `mut-self` algorithms under `Lean-Aliasing: explicit-in-place-algorithms`) | Callable aliasing contract: `no-aliasing`, `alias-via-store` *(fails closed)*, or `both`. |
 | `lean-type` | `data-lean-type` | `<dfn>`, `<hN dfn>`, `<var>`, `<p>`, `<td>`, `<th>`, `<table>`, `<dl>`, `<div algorithm>`; plus `<section>`, non-`<dfn>` `<h2>`–`<h6>`, non-algorithm `<div>` *(require an active `lean-kind`)* | Defaults from context/prose | Explicit element, field, constant, `<var>`, or `List`-backed alias type. |
 | `lean-value-type` | `data-lean-value-type` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | Yes (from `lean-refined-type` or `optionally with a <T>` constructor prose) | Lean value type when referenced in type position. |
 | `lean-refined-type` | `data-lean-refined-type` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | No (opt-in feature) | Generates a proof-carrying refinement `structure <Ident>` alongside a predicate/set. |
@@ -1560,8 +1582,9 @@ and computes three derived-only public HTML attributes automatically on opted-in
 
 | Input Attribute | Valid Elements | Inferred When Omitted? | Purpose |
 | --- | --- | --- | --- |
-| `lean` | `<section>`, `<h2>`–`<h6>`, `<div>`, `<p>`, `<dfn>`, `<ol>`, `<ul>`, `<dl>`, `<table>`, and `<li>`/`<span>` inside `.theorem` | Optional whenever any other non-ignore `lean-*` attribute is present | Boolean opt-in marker. |
+| `lean` | `<section>`, `<h2>`–`<h6>`, `<div>`, `<p>`, `<dfn>`, `<ol>`, `<ul>`, `<dl>`, `<table>`, and `<li>`/`<span>` inside `.theorem` | Optional whenever any other non-ignore, non-`lean-aliasing-note` `lean-*` attribute is present | Boolean opt-in marker. |
 | `lean-ignore` | Any element | No (explicit opt-out) | Excludes a heading subsection, container, paragraph, `<li>` step, `<dfn>`, `.invariant`, or `.theorem`. |
+| `lean-aliasing-note` | Any normative element (typically `<p>`) | Required under `Lean-Aliasing: no-aliasing` | Empty boolean marker on normative prose documenting the spec's no-aliasing assumption; does not trigger Lean opt-in. |
 | `lean-manual` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | No (explicit manual binding) | Binds verbatim to a hand-written Lean declaration without namespace prefix (reflected via `data-lean-name`). |
 | `lean-deriving` | `<dfn>`, `<table>`, `<dl>` | Defaults to `Repr` (+ `Inhabited` on defaulted structs) on `struct`, and `DecidableEq, Repr` on `enum` / `sum` / `set-family` | Comma-separated Lean [`deriving`](https://lean-lang.org/doc/reference/latest/Type-Classes/Deriving-Instances/#deriving-instances) clause list. |
 | `lean-spec-name-fn` | `<table>`, `<dl>`, `<ul>` | No (opt-in feature) | Emits `<Enum>.<fn> : <Enum> → String` returning original `<dfn>` strings. |
@@ -1583,6 +1606,7 @@ Bikeshed computes these automatically and rejects them with a fatal error if wri
 
 | Metadata Key | Syntax & Cardinality | Purpose |
 | --- | --- | --- |
+| `Lean-Aliasing` | One of `no-aliasing`, `explicit-in-place-algorithms`, or `alias-via-store` | Required by `bikeshed2lean`; emits `<meta name="lean-aliasing" content="...">` in HTML and top-level `"aliasing"` in `*.lean-manifest.json` (see [Section 3.6](#36-aliasing-contract)). |
 | `Lean-Namespace` | Single [Lean identifier](https://lean-lang.org/doc/reference/latest/Source-Files-and-Modules/#keywords-and-identifiers) | Wraps generated Lean `module` in `@[expose] public section` and `namespace ... end ...`, qualifies `data-lean-name`, and derives `<Namespace>.Generated` and optional sibling `<Namespace>.Prelude` import. |
 | `Lean-Root` | Relative path (`.` or `/`-separated segments with no leading/trailing `/`, no `\` or whitespace anywhere, and no empty/`.`/`..` segments; default `lean`) | Identifies the Lean package directory relative to the directory containing the `.bs` file, supplies default CLI output paths when `--output` is omitted, and emits `<meta name="lean-root" content="...">` in `<spec>.html` when `Lean-Namespace` is set. |
 | `Lean-Import` | Repeatable `<Namespace> <git-url> [<rev> [<subDir>]]` (2–4 tokens; `<subDir>` defaults to `lean`, `.` for root) | Emits `public import <Namespace>` in `Generated.lean`, syncs `# BEGIN/END bikeshed2lean-deps` in `lakefile.toml`, requires a normative citation (`[[!SPEC]]` or normative link), and drives Lake manifest discovery. |

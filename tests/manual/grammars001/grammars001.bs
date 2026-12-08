@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for grammar units, sequences, negative prefixes, decimal ranges, context params, and switches.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthGram
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <h2 id="grammars" lean>Token Grammars</h2>
 
 <p>A <dfn export id="letter" lean-kind="set" lean-type="Char">letter</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>

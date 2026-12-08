@@ -6,6 +6,7 @@
   ],
   "module": "SynthEff.Generated",
   "namespace": "SynthEff",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean"
   ],

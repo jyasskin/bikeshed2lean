@@ -13,33 +13,33 @@ namespace SynthFlow
 
 open Bikeshed2Lean
 
-/-- Compiled from `algorithms-control-flow001.bs`:L15 (`#digit-cp`). -/
+/-- Compiled from `algorithms-control-flow001.bs`:L18 (`#digit-cp`). -/
 def isDigitCp (c : Char) : Bool :=
   (0x0030 ≤ c.toNat && c.toNat ≤ 0x0039)
 
-/-- Compiled from `algorithms-control-flow001.bs`:L16 (`#upper-cp`). -/
+/-- Compiled from `algorithms-control-flow001.bs`:L19 (`#upper-cp`). -/
 def isUpperCp (c : Char) : Bool :=
   (0x0041 ≤ c.toNat && c.toNat ≤ 0x005A)
 
-/-- Compiled from `algorithms-control-flow001.bs`:L17 (`#lower-cp`). -/
+/-- Compiled from `algorithms-control-flow001.bs`:L20 (`#lower-cp`). -/
 def isLowerCp (c : Char) : Bool :=
   (0x0061 ≤ c.toNat && c.toNat ≤ 0x007A)
 
 def foldLowerChar (c : Char) : Char :=
   if isUpperCp c then Char.ofNat (c.toNat + 32) else c
 
-/-- Compiled from `algorithms-control-flow001.bs`:L19 (`#upper-to-lower`). -/
+/-- Compiled from `algorithms-control-flow001.bs`:L22 (`#upper-to-lower`). -/
 def foldLower (input : String) : String :=
   String.ofList (input.toList.map foldLowerChar)
 
-/-- Compiled from `algorithms-control-flow001.bs`:L22 (`#pick-bound`). -/
+/-- Compiled from `algorithms-control-flow001.bs`:L25 (`#pick-bound`). -/
 def pickBound (from_ : Nat) (end_ : Nat) : Nat :=
   if (from_ < end_) then
     from_
   else
     end_
 
-/-- Compiled from `algorithms-control-flow001.bs`:L30 (`#count-digits`). -/
+/-- Compiled from `algorithms-control-flow001.bs`:L33 (`#count-digits`). -/
 def countDigits (input : String) : Nat :=
   let total := 0
   let forRes_3 := Bikeshed2Lean.forEachLoop (input.toList) (fun ch total_1 =>
@@ -54,7 +54,7 @@ def countDigits (input : String) : Nat :=
   | .ok total_4 =>
     total_4
 
-/-- Compiled from `algorithms-control-flow001.bs`:L43 (`#countdown`). -/
+/-- Compiled from `algorithms-control-flow001.bs`:L46 (`#countdown`). -/
 def countdown (n : Nat) : Nat :=
   let rem := n
   let steps := 0

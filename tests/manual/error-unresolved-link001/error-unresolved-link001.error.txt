@@ -1,1 +1,1 @@
-error-unresolved-link001.bs:15: Unresolved specification link [mystery class] (href='https://unknown.example/#mystery-class'); import its manifest (generated or hand-authored `*.lean-manifest.json`) via `--import-manifest`.
+error-unresolved-link001.bs:18: Unresolved specification link [mystery class] (href='https://unknown.example/#mystery-class'); import its manifest (generated or hand-authored `*.lean-manifest.json`) via `--import-manifest`.

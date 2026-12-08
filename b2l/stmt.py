@@ -937,7 +937,8 @@ class ImperativeParser:
                 rs = self.reg.resolve_tok(toks[0], line, required=False)
                 return [self._parse_prepend_stmt(toks[1:], line, sym=rs)]
             if rl == "remove":
-                return [self._parse_remove_stmt(toks[1:], line)]
+                rs = self.reg.resolve_tok(toks[0], line, required=False)
+                return [self._parse_remove_stmt(toks[1:], line, sym=rs)]
             if rl in ("empty", "clear"):
                 return [Stmt("empty_list", {"target": toks[1:]}, line)]
             if rl == "set":
@@ -1135,7 +1136,7 @@ class ImperativeParser:
             return [Stmt(kind, {"target": [v], "expr": rhs}, line) for v in vars_]
         return [Stmt(kind, {"target": lhs, "expr": rhs}, line)]
 
-    def _parse_remove_stmt(self, rest: list[Tok], line: int) -> Stmt:
+    def _parse_remove_stmt(self, rest: list[Tok], line: int, *, sym: Symbol | None = None) -> Stmt:
         txt = " ".join(t.val.lower() for t in rest if t.kind in ("text", "ref"))
         vars_ = [t.val for t in rest if t.kind == "var"]
         refs = [t for t in rest if t.kind == "ref"]
@@ -1151,7 +1152,7 @@ class ImperativeParser:
         if "first" in txt and ("code point" in txt or "item" in txt or "byte" in txt):
             return Stmt("remove_first", {"n": 1, "target": vars_[-1]}, line)
         if "last" in txt:
-            return Stmt("remove_last", {"target": vars_[-1], "if_any": "if any" in txt}, line)
+            return Stmt("remove_last", {"target": vars_[-1], "if_any": "if any" in txt, "sym": sym}, line)
         if "leading and trailing" in txt and "from" in txt:
             return Stmt("remove_trim", {"target": vars_[-1], "refs": refs}, line)
         if "all" in txt and "from" in txt:
@@ -1162,7 +1163,7 @@ class ImperativeParser:
             pred_var: str | None = None
             if len(from_vars) >= 2 and ("match" in txt or "satisfy" in txt or "satisfies" in txt):
                 pred_var = from_vars[1]
-            return Stmt("remove_all", {"target": tgt_var, "refs": refs, "pred_var": pred_var}, line)
+            return Stmt("remove_all", {"target": tgt_var, "refs": refs, "pred_var": pred_var, "sym": sym}, line)
         raise CompileError(f"Unrecognized Remove statement: {tok_str(rest)}", source=self.source, line=line)
 
     def _parse_swap_stmt(self, toks: list[Tok], line: int) -> Stmt:

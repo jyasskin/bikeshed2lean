@@ -6,6 +6,7 @@
   ],
   "module": "SynthSM.Generated",
   "namespace": "SynthSM",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean"
   ],

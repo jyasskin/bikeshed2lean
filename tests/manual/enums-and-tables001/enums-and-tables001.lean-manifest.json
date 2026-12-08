@@ -6,6 +6,7 @@
   ],
   "module": "SynthEnums.Generated",
   "namespace": "SynthEnums",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean"
   ],

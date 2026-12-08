@@ -1,1 +1,1 @@
-error-unsupported-assert001.bs:18: Unrecognized expression: moon
+error-unsupported-assert001.bs:21: Unrecognized expression: moon

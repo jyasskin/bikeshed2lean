@@ -14,29 +14,29 @@ namespace SynthWrap
 
 open Bikeshed2Lean
 
-/-- Compiled from `wrapper-types001.bs`:L15. -/
+/-- Compiled from `wrapper-types001.bs`:L18. -/
 inductive WrapErr where
   | emptyTag
   deriving DecidableEq, Repr
 
 instance : Bikeshed2Lean.ValueIdentity WrapErr where
 
-/-- Compiled from `wrapper-types001.bs`:L24 (`#tag-len`). -/
+/-- Compiled from `wrapper-types001.bs`:L27 (`#tag-len`). -/
 def tagLen (t : SmallTag) : Nat :=
   (t.length)
 
-/-- Compiled from `wrapper-types001.bs`:L31 (`#measure-wrapper`). -/
+/-- Compiled from `wrapper-types001.bs`:L34 (`#measure-wrapper`). -/
 def measureWrapper (w : NonEmptyTag) : Nat :=
   (tagLen w.val)
 
-/-- Compiled from `wrapper-types001.bs`:L38 (`#choose-tag`). -/
+/-- Compiled from `wrapper-types001.bs`:L41 (`#choose-tag`). -/
 def chooseTag (flag : Bool) : NonEmptyTag :=
   if (Bikeshed2Lean.isIdentical (flag) (true)) then
     (SynthWrap.NonEmptyTag.mk ⟨"yes", rfl⟩ (by decide))
   else
     (SynthWrap.NonEmptyTag.mk ⟨"no", rfl⟩ (by decide))
 
-/-- Compiled from `wrapper-types001.bs`:L46 (`#strict-norm`). -/
+/-- Compiled from `wrapper-types001.bs`:L49 (`#strict-norm`). -/
 def strictNorm (s : String) : Bikeshed2Lean.ParseOutcome WrapErr NonEmptyTag :=
   Bikeshed2Lean.runParseM (do
     match (SynthWrap.normalizeTag s true) with

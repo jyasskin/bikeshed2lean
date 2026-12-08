@@ -6,6 +6,7 @@
   ],
   "module": "SynthSum.Generated",
   "namespace": "SynthSum",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean"
   ],

@@ -1174,6 +1174,7 @@ class ImperativeCompiler:
         error_type: str | None = None,
         mut_pos_var: str | None = None,
         mut_self_var: str | None = None,
+        mut_self_type: str | None = None,
         non_ctx_params: list[ParamSpec] | None = None,
         proof_params: list[ParamSpec] | None = None,
         env_field_names: set[str] | None = None,
@@ -1192,6 +1193,7 @@ class ImperativeCompiler:
         self.error_type = error_type
         self.mut_pos_var = mut_pos_var
         self.mut_self_var = mut_self_var
+        self.mut_self_type = mut_self_type
         self.non_ctx_params = list(non_ctx_params or [])
         self.proof_params = list(proof_params or [])
         self.env_field_names = set(env_field_names or ())
@@ -1215,6 +1217,125 @@ class ImperativeCompiler:
     def is_monadic(self) -> bool:
         return self.effect in ("parse", "state-machine")
 
+    @property
+    def mut_self_returns_pair(self) -> bool:
+        if self.effect != "mut-self" or not self.mut_self_var:
+            return False
+        rt = self.ret_type.strip()
+        st = (self.mut_self_type or "").strip()
+        if not rt or rt == "Unit" or not st or rt == st:
+            return False
+        parts = split_product_type(rt)
+        if len(parts) >= 2 and parts[-1].strip().strip("()") == st.strip("()"):
+            return False
+        return True
+
+    @staticmethod
+    def _strip_balanced_parens(ty: str) -> str:
+        s = ty.strip()
+        while s.startswith("(") and s.endswith(")"):
+            depth = 0
+            wraps_all = True
+            for i, ch in enumerate(s):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and i < len(s) - 1:
+                        wraps_all = False
+                        break
+            if not wraps_all:
+                break
+            s = s[1:-1].strip()
+        return s
+
+    @classmethod
+    def _is_indexed_pred_type(cls, ty: str) -> bool:
+        """Return True when `ty` is a 2-argument `(Nat → α → Bool)` index-and-item predicate type."""
+        s = cls._strip_balanced_parens(ty)
+        parts: list[str] = []
+        depth = 0
+        start = 0
+        i = 0
+        n = len(s)
+        while i < n:
+            ch = s[i]
+            if ch in "({[":
+                depth += 1
+                i += 1
+            elif ch in ")}]":
+                depth = max(0, depth - 1)
+                i += 1
+            elif depth == 0 and ch == "→":
+                parts.append(s[start:i].strip())
+                i += 1
+                start = i
+            elif depth == 0 and s[i : i + 2] == "->":
+                parts.append(s[start:i].strip())
+                i += 2
+                start = i
+            else:
+                i += 1
+        parts.append(s[start:].strip())
+        return len(parts) == 3 and parts[0] == "Nat" and parts[2] == "Bool" and bool(parts[1])
+
+    def _resolve_list_append_fn(self, sym: Symbol | None, tgt_ty: str, env: dict[str, str]) -> str | None:
+        """Return Lean callee name if `sym` is a 2-explicit-param list algorithm and `tgt_ty` is not text or nominal `SeqLike`."""
+        if sym is None or sym.kind != "algorithm":
+            return None
+        exp_ps = [p for p in sym.params if not p.implicit and not p.instance and not is_proof_param(p)]
+        if len(exp_ps) != 2:
+            return None
+        if tgt_ty == "String" or is_string_like_type(tgt_ty, env):
+            return None
+        tgt_ref = self.reg.find_refined_type(tgt_ty) if tgt_ty else None
+        if tgt_ref is not None and (tgt_ref.refined_base or "String") == "String":
+            return None
+        if seq_like_elem_type(tgt_ty, self.reg) is not None:
+            return None
+        return self.expr._fn_name_for(sym)
+
+    def _compile_remove_last_rhs(self, ve: str, v_ty: str, sym: Symbol | None, env: dict[str, str]) -> str:
+        """Compile `remove <var>'s last item` via a resolved 2-arg indexed `mut-self` removal algorithm when available."""
+        if sym is not None and sym.kind == "algorithm" and sym.effect == "mut-self":
+            exp_ps = [p for p in sym.params if not p.implicit and not p.instance and not is_proof_param(p)]
+            if (
+                len(exp_ps) == 2
+                and self._is_indexed_pred_type(exp_ps[1].type)
+                and self._resolve_list_append_fn(sym, v_ty, env) is not None
+            ):
+                fn = self.expr._fn_name_for(sym)
+                call = f"({fn} {ve} (fun _i _ => _i == {ve}.length - 1))"
+                ret_s = sym.return_type.strip()
+                self_ty = exp_ps[0].type.strip()
+                if "×" in ret_s or (ret_s not in ("", "Unit", self_ty)):
+                    return f"{call}.2"
+                return call
+        return f"{ve}.dropLast"
+
+    def _is_mut_self_var(self, var_name: str) -> bool:
+        return (
+            self.effect == "mut-self"
+            and self.mut_self_var is not None
+            and sanitize_ident(var_name) == sanitize_ident(self.mut_self_var)
+        )
+
+    def _is_mut_pos_var(self, var_name: str) -> bool:
+        return (
+            self.effect == "mut-pos"
+            and self.mut_pos_var is not None
+            and sanitize_ident(var_name) == sanitize_ident(self.mut_pos_var)
+        )
+
+    @staticmethod
+    def _lookup_env_var(env: dict[str, str], var_name: str) -> str:
+        """Look up `var_name` in `env`, preferring a mutated raw `<var>` key when `var_name` is sanitized (e.g. `set_` vs `set`)."""
+        san = sanitize_ident(var_name)
+        for k, v in env.items():
+            if not k.startswith("_") and k != var_name and sanitize_ident(k) == san:
+                return v
+        return env.get(var_name, san)
+
     def _self_pair_default(self, env: dict[str, str]) -> str | None:
         """For void-fallthrough functions returning `T × List Err` or `T` where first non-context param has type `T`, return the updated self value."""
         if not self.non_ctx_params:
@@ -1223,11 +1344,11 @@ class ImperativeCompiler:
         if " × List " in self.ret_type:
             lhs_ty = self.ret_type.split(" × ", 1)[0].strip()
             if first_p.type == lhs_ty:
-                self_e = env.get(first_p.name, sanitize_ident(first_p.name))
+                self_e = self._lookup_env_var(env, first_p.name)
                 errs_e = env.get("_last_errors", "[]")
                 return f"({self_e}, {errs_e})"
         elif self.ret_type and first_p.type == self.ret_type.strip():
-            return env.get(first_p.name, sanitize_ident(first_p.name))
+            return self._lookup_env_var(env, first_p.name)
         return None
 
     @staticmethod
@@ -1353,15 +1474,18 @@ class ImperativeCompiler:
             return "Bikeshed2Lean.finish"
         if self.effect == "mut-pos":
             assert self.mut_pos_var is not None
-            pos_e = env.get(self.mut_pos_var, sanitize_ident(self.mut_pos_var))
+            pos_e = self._lookup_env_var(env, self.mut_pos_var)
             if val_expr is None:
                 return pos_e
             return f"({val_expr}, {pos_e})"
         if self.effect == "mut-self":
-            if val_expr is not None:
-                return val_expr
             assert self.mut_self_var is not None
-            return env.get(self.mut_self_var, sanitize_ident(self.mut_self_var))
+            self_e = self._lookup_env_var(env, self.mut_self_var)
+            if val_expr is not None:
+                if self.mut_self_returns_pair:
+                    return f"({val_expr}, {self_e})"
+                return val_expr
+            return self_e
         if val_expr is None:
             pair = self._self_pair_default(env)
             if pair is not None:
@@ -1397,6 +1521,13 @@ class ImperativeCompiler:
             if self.ret_type in ("", "Unit"):
                 return "Nat"
             return f"{self.ret_type} × Nat"
+        if self.mut_self_returns_pair:
+            assert self.mut_self_type is not None
+            rt = self.ret_type.strip()
+            st = self.mut_self_type.strip()
+            val_s = f"({rt})" if " " in rt else rt
+            self_s = f"({st})" if " " in st else st
+            return f"{val_s} × {self_s}"
         return self.ret_type
 
     def compile_body(
@@ -1650,9 +1781,9 @@ class ImperativeCompiler:
                     return [f"Bikeshed2Lean.LoopStep.next ({st_tuple}, {env.get('_skip_n', '0')})"]
                 return [f"Bikeshed2Lean.LoopStep.next {st_tuple}"]
             if self.effect == "mut-self" and self.mut_self_var:
-                return [env.get(self.mut_self_var, sanitize_ident(self.mut_self_var))]
+                return [self._lookup_env_var(env, self.mut_self_var)]
             if self.effect == "mut-pos" and self.mut_pos_var:
-                return [env.get(self.mut_pos_var, sanitize_ident(self.mut_pos_var))]
+                return [self._lookup_env_var(env, self.mut_pos_var)]
             return [self._wrap_return(None, env)]
 
         st = stmts[0]
@@ -2160,9 +2291,9 @@ class ImperativeCompiler:
             return True
         if loop_state_vars is not None and var_name in loop_state_vars:
             return True
-        if self.effect == "mut-pos" and var_name == self.mut_pos_var:
+        if self._is_mut_pos_var(var_name):
             return True
-        if self.effect == "mut-self" and var_name == self.mut_self_var:
+        if self._is_mut_self_var(var_name):
             return True
         if self.state_struct_var and var_name == self.state_struct_var:
             return True
@@ -2633,9 +2764,8 @@ class ImperativeCompiler:
         exp_sym_params = [p for p in sym.params if not p.implicit and not p.instance] if sym is not None else []
         if tgt_ref is not None and (tgt_ref.refined_base or "String") == "String":
             rhs = self._compile_refined_append(tgt_e, val_e, expr_toks, tgt_ref, env, line, is_prepend=is_prepend)
-        elif sym is not None and sym.kind == "algorithm" and len(exp_sym_params) == 2 and tgt_ty != "String" and not tgt_is_sl:
-            fn = self.expr._fn_name_for(sym)
-            rhs = f"{fn} {tgt_e} {val_e}"
+        elif (list_fn := self._resolve_list_append_fn(sym, tgt_ty, env)) is not None:
+            rhs = f"{list_fn} {tgt_e} {val_e}"
         elif tgt_ty == "String" or tgt_is_sl:
             elem_ty_exp = sl_map[tgt_ty] if tgt_is_sl else "Char"
             # Appending a Char/CharLike vs String/StringLike
@@ -2763,9 +2893,10 @@ class ImperativeCompiler:
         if k == "remove_last":
             v = st.data["target"]
             ve = env.get(v, sanitize_ident(v))
+            v_ty = env.get(f"_ty_{v}", "")
             new_v = self._f(sanitize_ident(v))
             env2[v] = new_v
-            rhs = f"{ve}.dropLast"
+            rhs = self._compile_remove_last_rhs(ve, v_ty, st.data.get("sym"), env)
         elif k == "remove_first":
             v = st.data["target"]
             ve = env.get(v, sanitize_ident(v))
@@ -2812,6 +2943,8 @@ class ImperativeCompiler:
                 raise CompileError(f"Missing predicate in Remove all on '{v}'", source=self.source, line=line)
             if ty == "String" or is_string_like_type(ty, env):
                 rhs = of_chars_expr(f"{to_chars_expr(ve, ty, env)}.filter (fun c => !({pfn} c))", ty, env)
+            elif pred_var and self._is_indexed_pred_type(env.get(f"_ty_{pred_var}", "")):
+                rhs = f"Bikeshed2Lean.filterIdx (fun _i _x => !({pfn} _i _x)) {ve}"
             else:
                 rhs = f"{ve}.filter (fun x => !({pfn} x))"
         elif k == "empty_list":
@@ -3742,8 +3875,8 @@ class ImperativeCompiler:
             used = (
                 _stmts_mention_var(rest, mut_vars[0])
                 or (loop_state_vars is not None and mut_vars[0] in loop_state_vars)
-                or (self.effect == "mut-pos" and mut_vars[0] == self.mut_pos_var)
-                or (self.effect == "mut-self" and mut_vars[0] == self.mut_self_var)
+                or self._is_mut_pos_var(mut_vars[0])
+                or self._is_mut_self_var(mut_vars[0])
             )
             ok_pat = nv if used else "_"
             env2[mut_vars[0]] = nv
@@ -3754,8 +3887,8 @@ class ImperativeCompiler:
                 used = (
                     _stmts_mention_var(rest, v)
                     or (loop_state_vars is not None and v in loop_state_vars)
-                    or (self.effect == "mut-pos" and v == self.mut_pos_var)
-                    or (self.effect == "mut-self" and v == self.mut_self_var)
+                    or self._is_mut_pos_var(v)
+                    or self._is_mut_self_var(v)
                 )
                 pats.append(nv if used else "_")
                 env2[v] = nv
@@ -3831,8 +3964,8 @@ class ImperativeCompiler:
             used = (
                 _stmts_mention_var(rest, mut_vars[0])
                 or (loop_state_vars is not None and mut_vars[0] in loop_state_vars)
-                or (self.effect == "mut-pos" and mut_vars[0] == self.mut_pos_var)
-                or (self.effect == "mut-self" and mut_vars[0] == self.mut_self_var)
+                or self._is_mut_pos_var(mut_vars[0])
+                or self._is_mut_self_var(mut_vars[0])
             )
             ok_pat = nv if used else "_"
             env2[mut_vars[0]] = nv
@@ -3843,8 +3976,8 @@ class ImperativeCompiler:
                 used = (
                     _stmts_mention_var(rest, v)
                     or (loop_state_vars is not None and v in loop_state_vars)
-                    or (self.effect == "mut-pos" and v == self.mut_pos_var)
-                    or (self.effect == "mut-self" and v == self.mut_self_var)
+                    or self._is_mut_pos_var(v)
+                    or self._is_mut_self_var(v)
                 )
                 pats.append(nv if used else "_")
                 env2[v] = nv
@@ -3995,7 +4128,7 @@ class ImperativeCompiler:
             for v in mut_vars:
                 nv = self._f(sanitize_ident(v))
                 nvs.append(nv)
-                used = _stmts_mention_var(rest, v) or (loop_state_vars is not None and v in loop_state_vars) or (self.effect == "mut-pos" and v == self.mut_pos_var) or (self.effect == "mut-self" and v == self.mut_self_var)
+                used = _stmts_mention_var(rest, v) or (loop_state_vars is not None and v in loop_state_vars) or self._is_mut_pos_var(v) or self._is_mut_self_var(v)
                 pats.append(nv if used else "_")
                 env2[v] = nv
             ok_pat = "(" + ", ".join(pats) + ")"
@@ -4305,6 +4438,8 @@ class ImperativeCompiler:
                     rhs = f"(({val_e}) ++ {tgt_e})" if k == "prepend" else f"({tgt_e} ++ ({val_e}))"
             elif seq_like_elem_type(tgt_ty, self.reg) is not None:
                 rhs = f"(Bikeshed2Lean.SeqLike.prepend ({val_e}) {tgt_e})" if k == "prepend" else f"(Bikeshed2Lean.SeqLike.push {tgt_e} ({val_e}))"
+            elif (list_fn := self._resolve_list_append_fn(st.data.get("sym"), tgt_ty, env)) is not None:
+                rhs = f"({list_fn} {tgt_e} ({val_e}))"
             else:
                 rhs = f"(({val_e}) :: {tgt_e})" if k == "prepend" else f"({tgt_e} ++ [{val_e}])"
             lines = [f"let {new_v} := {rhs}"]
@@ -4665,9 +4800,10 @@ class ImperativeCompiler:
         if k == "remove_last":
             v = st.data["target"]
             ve = env.get(v, sanitize_ident(v))
+            v_ty = env.get(f"_ty_{v}", "")
             new_v = self._f(sanitize_ident(v))
             env2[v] = new_v
-            rhs = f"{ve}.dropLast"
+            rhs = self._compile_remove_last_rhs(ve, v_ty, st.data.get("sym"), env)
         elif k == "remove_first":
             v = st.data["target"]
             ve = env.get(v, sanitize_ident(v))
@@ -5515,6 +5651,7 @@ class ImperativeCompiler:
         if k in ("append", "prepend"):
             expr_toks = st.data["expr"]
             tgt_toks = st.data["target"]
+            append_sym: Symbol | None = st.data.get("sym")
             val_e = self.expr.compile_expr(expr_toks, env, line)
             val_ty = self.expr._infer_toks_type(expr_toks, env, line) or self._infer_expr_type(expr_toks, env, None)
             if val_ty == "Option Char":
@@ -5557,7 +5694,11 @@ class ImperativeCompiler:
                         list_pay = list_c.payload_type or ""
                         elem_ty = list_pay[5:].strip() if list_pay.startswith("List ") else ""
                         val_c = _coerce_rhs_to_type(val_e, expr_toks, elem_ty, env, self.expr, line) if elem_ty else val_e
-                        list_upd = f"({val_c} :: _ps)" if is_prepend else f"(_ps ++ [{val_c}])"
+                        list_fn = self._resolve_list_append_fn(append_sym, list_pay, env)
+                        if list_fn is not None:
+                            list_upd = f"({list_fn} _ps ({val_c}))"
+                        else:
+                            list_upd = f"({val_c} :: _ps)" if is_prepend else f"(_ps ++ [{val_c}])"
                         other_pat = f".{other_c.ctor} _" if other_c.payload_type else f".{other_c.ctor}"
                         upd = f"(match {h_s} : {cur_fld} with | .{list_c.ctor} _ps => .{list_c.ctor} {list_upd} | {other_pat} => {imp_prf})"
                     else:
@@ -5580,7 +5721,11 @@ class ImperativeCompiler:
                 elif fld_ty.startswith("List "):
                     elem_ty = fld_ty[5:].strip()
                     val_c = _coerce_rhs_to_type(val_e, expr_toks, elem_ty, env, self.expr, line)
-                    upd = f"(({val_c}) :: {cur_fld})" if is_prepend else f"({cur_fld} ++ [{val_c}])"
+                    list_fn = self._resolve_list_append_fn(append_sym, fld_ty, env)
+                    if list_fn is not None:
+                        upd = f"({list_fn} {cur_fld} ({val_c}))"
+                    else:
+                        upd = f"(({val_c}) :: {cur_fld})" if is_prepend else f"({cur_fld} ++ [{val_c}])"
                 else:
                     upd = f"({cur_fld} ++ ({val_e}))"
                 if ssa:
@@ -5610,7 +5755,11 @@ class ImperativeCompiler:
                     else:
                         upd = f"(({val_e}) ++ {cur_fld})" if is_prepend else f"({cur_fld} ++ ({val_e}))"
                 else:
-                    upd = f"(({val_e}) :: {cur_fld})" if is_prepend else f"({cur_fld} ++ [{val_e}])"
+                    list_fn = self._resolve_list_append_fn(append_sym, ft, env)
+                    if list_fn is not None:
+                        upd = f"({list_fn} {cur_fld} ({val_e}))"
+                    else:
+                        upd = f"(({val_e}) :: {cur_fld})" if is_prepend else f"({cur_fld} ++ [{val_e}])"
                 if ssa:
                     new_e = self._f("env")
                     lines.append(f"let {new_e} := {{ {cur_e} with {fld} := {upd} }}")
@@ -7841,6 +7990,7 @@ def compile_declarative_definition(
                         effect="mut-self",
                         ret_type=ret_ty,
                         mut_self_var=self_var,
+                        mut_self_type=exp_params[0].type,
                         non_ctx_params=exp_params,
                     )
                     body_lines = ic.compile_body(call_stmts, init_env, init_types)

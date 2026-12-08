@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for normative struct invariants, leading Assert preconditions, and mid-algorithm Assert proofs.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthInv
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <h2 id="invariants" lean>Invariants and Assertions</h2>
 
 <p>A <dfn export id="small-byte" lean-kind="set" lean-type="UInt8" lean-name="isSmallByte">small byte</dfn> is a byte in the range 0x00 to 0x7F, inclusive.</p>

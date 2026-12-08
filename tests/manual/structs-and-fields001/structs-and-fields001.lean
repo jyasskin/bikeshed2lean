@@ -13,7 +13,7 @@ namespace SynthStructs
 
 open Bikeshed2Lean
 
-/-- Compiled from `structs-and-fields001.bs`:L15. -/
+/-- Compiled from `structs-and-fields001.bs`:L18. -/
 structure Gadget where
   label : String := ""
   count : Nat := 0
@@ -21,7 +21,7 @@ structure Gadget where
   items : List Char := []
   deriving Repr, Inhabited
 
-/-- Compiled from `structs-and-fields001.bs`:L23 (`#make-gadget`). -/
+/-- Compiled from `structs-and-fields001.bs`:L26 (`#make-gadget`). -/
 def makeGadget (lbl : String) : Gadget :=
   let g := ({} : Gadget)
   let g_1 := { g with label := lbl }

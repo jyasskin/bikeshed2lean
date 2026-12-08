@@ -13,37 +13,37 @@ namespace SynthEff
 
 open Bikeshed2Lean
 
-/-- Compiled from `algorithms-effects001.bs`:L15. -/
+/-- Compiled from `algorithms-effects001.bs`:L18. -/
 inductive EffErr where
   | badInput
   deriving DecidableEq, Repr
 
 instance : Bikeshed2Lean.ValueIdentity EffErr where
 
-/-- Compiled from `algorithms-effects001.bs`:L20 (`#alpha-cp`). -/
+/-- Compiled from `algorithms-effects001.bs`:L23 (`#alpha-cp`). -/
 def isAlphaCp (c : Char) : Bool :=
   (0x0061 ≤ c.toNat && c.toNat ≤ 0x007A)
 
-/-- Compiled from `algorithms-effects001.bs`:L21. -/
+/-- Compiled from `algorithms-effects001.bs`:L24. -/
 structure CounterBox where
   count : Nat := 0
   deriving Repr, Inhabited
 
-/-- Compiled from `algorithms-effects001.bs`:L26 (`#find-first`). -/
+/-- Compiled from `algorithms-effects001.bs`:L29 (`#find-first`). -/
 def findFirst (xs : List Nat) : Option Nat :=
   if (xs.isEmpty) then
     none
   else
     some ((xs.head!))
 
-/-- Compiled from `algorithms-effects001.bs`:L34 (`#check-nonzero`). -/
+/-- Compiled from `algorithms-effects001.bs`:L37 (`#check-nonzero`). -/
 def checkNonZero (n : Nat) : Except String Nat :=
   if (Bikeshed2Lean.isIdentical (n) (0)) then
     Except.error default
   else
     Except.ok (n)
 
-/-- Compiled from `algorithms-effects001.bs`:L42 (`#parse-nonempty`). -/
+/-- Compiled from `algorithms-effects001.bs`:L45 (`#parse-nonempty`). -/
 def parseNonEmpty (input : String) : Bikeshed2Lean.ParseOutcome EffErr String :=
   Bikeshed2Lean.runParseM (do
     if _h_if_1 : ((Bikeshed2Lean.isIdentical (input) (""))) then do
@@ -53,7 +53,7 @@ def parseNonEmpty (input : String) : Bikeshed2Lean.ParseOutcome EffErr String :=
       pure (input)
   ) input.toList
 
-/-- Compiled from `algorithms-effects001.bs`:L50 (`#collect-alpha`). -/
+/-- Compiled from `algorithms-effects001.bs`:L53 (`#collect-alpha`). -/
 def collectAlpha (input : String) (position : Nat) : String × Nat :=
   let _cw := Bikeshed2Lean.collectWhile (isAlphaCp) input.toList position
   (String.ofList _cw.1, _cw.2)
@@ -61,12 +61,12 @@ def collectAlpha (input : String) (position : Nat) : String × Nat :=
 @[simp] theorem collectAlpha_snd (input : String) (position : Nat) :
     (collectAlpha input position).2 = (Bikeshed2Lean.collectWhile (isAlphaCp) input.toList position).2 := rfl
 
-/-- Compiled from `algorithms-effects001.bs`:L65 (`#bump-box`). -/
+/-- Compiled from `algorithms-effects001.bs`:L68 (`#bump-box`). -/
 def bumpBox (box : CounterBox) (val : Nat) : CounterBox :=
   let box_1 := { box with count := val }
   box_1
 
-/-- Compiled from `algorithms-effects001.bs`:L72 (`#drain-queue`). -/
+/-- Compiled from `algorithms-effects001.bs`:L75 (`#drain-queue`). -/
 def drainQueue (queue : List Char) (consumer : Bikeshed2Lean.QueueConsumer Char Char Unit) : List Char :=
   let output := []
   let rec whileLoop_1 output_l (queue_l : List Char) : Except (List Char) _ :=

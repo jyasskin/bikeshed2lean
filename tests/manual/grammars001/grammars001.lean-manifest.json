@@ -6,6 +6,7 @@
   ],
   "module": "SynthGram.Generated",
   "namespace": "SynthGram",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean"
   ],

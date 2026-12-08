@@ -6,6 +6,7 @@
   ],
   "module": "SynthRef.Generated",
   "namespace": "SynthRef",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean"
   ],

@@ -9,8 +9,11 @@ Abstract: Focused golden test for polymorphic StringLike/CharLike dispatch acros
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthPoly
 Lean-Import: PolyBase https://example.test/poly-base.git main
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <pre class="biblio">
 {
   "poly-base": {

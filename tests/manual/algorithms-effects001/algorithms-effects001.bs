@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for pure, option, except, parse, mut-pos, mut-self, and mut-queue effects.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthEff
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <h2 id="effects" lean>Effects</h2>
 
 <table lean-kind="enum" lean-name="EffErr">

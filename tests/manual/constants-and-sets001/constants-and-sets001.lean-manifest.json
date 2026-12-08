@@ -6,6 +6,7 @@
   ],
   "module": "SynthSets.Generated",
   "namespace": "SynthSets",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean"
   ],

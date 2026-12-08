@@ -13,37 +13,37 @@ namespace SynthHtml
 
 open Bikeshed2Lean
 
-/-- Compiled from `html-reflection001.bs`:L14 (`#alpha-rune`). -/
+/-- Compiled from `html-reflection001.bs`:L17 (`#alpha-rune`). -/
 def isAlphaRune (c : Char) : Bool :=
   c == 'a'
 
-/-- Compiled from `html-reflection001.bs`:L19 (`#direct-rune`). -/
+/-- Compiled from `html-reflection001.bs`:L22 (`#direct-rune`). -/
 def isDirectRune (c : Char) : Bool :=
   c == 'b'
 
-/-- Compiled from `html-reflection001.bs`:L20 (`#para-num`). -/
+/-- Compiled from `html-reflection001.bs`:L23 (`#para-num`). -/
 def paraNum : Nat :=
   9
 
-/-- Compiled from `html-reflection001.bs`:L23 (`#sec-num`). -/
+/-- Compiled from `html-reflection001.bs`:L26 (`#sec-num`). -/
 def sectionNumber : Nat :=
   12
 
-/-- Compiled from `html-reflection001.bs`:L27 (`#op-check-alpha`). -/
+/-- Compiled from `html-reflection001.bs`:L30 (`#op-check-alpha`). -/
 def checkAlpha (c : Char) : Bool :=
   if (isAlphaRune c) then
     true
   else
     false
 
-/-- Compiled from `html-reflection001.bs`:L34 (`#anon-check`). -/
+/-- Compiled from `html-reflection001.bs`:L37 (`#anon-check`). -/
 def checkDirect (c : Char) : Bool :=
   if (isDirectRune c) then
     true
   else
     false
 
-/-- Compiled from `html-reflection001.bs`:L43 (`#op-countdown`). -/
+/-- Compiled from `html-reflection001.bs`:L46 (`#op-countdown`). -/
 def countdown (n : Nat) : Nat :=
   let rec whileLoop_1 (n_l : Nat) : Except (Nat) (Nat) :=
     if (n_l > 0) then
@@ -59,21 +59,21 @@ def countdown (n : Nat) : Nat :=
   | .ok n_4 =>
     n_4
 
-/-- Compiled from `html-reflection001.bs`:L55. -/
+/-- Compiled from `html-reflection001.bs`:L58. -/
 inductive TblKind where
   | one
   deriving DecidableEq, Repr
 
 instance : Bikeshed2Lean.ValueIdentity TblKind where
 
-/-- Compiled from `html-reflection001.bs`:L59. -/
+/-- Compiled from `html-reflection001.bs`:L62. -/
 inductive DlKind where
   | two
   deriving DecidableEq, Repr
 
 instance : Bikeshed2Lean.ValueIdentity DlKind where
 
-/-- Compiled from `html-reflection001.bs`:L64. -/
+/-- Compiled from `html-reflection001.bs`:L67. -/
 inductive UlKind where
   | three
   deriving DecidableEq, Repr

@@ -6,6 +6,7 @@
   ],
   "module": "SynthQueue.Generated",
   "namespace": "SynthQueue",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean",
     "SynthQueue.Prelude"

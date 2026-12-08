@@ -6,6 +6,7 @@
   ],
   "module": "SynthCross.Generated",
   "namespace": "SynthCross",
+  "aliasing": "no-aliasing",
   "imports": [
     "Bikeshed2Lean",
     "UpstreamCore",

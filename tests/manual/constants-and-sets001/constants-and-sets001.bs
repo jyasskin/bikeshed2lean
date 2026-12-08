@@ -8,8 +8,11 @@ Editor: Test Author
 Abstract: Focused golden test for constants, concrete and polymorphic sets, set families, and aliases.
 Boilerplate: omit conformance, omit copyright, omit feedback-header, omit header, omit footer, omit issues-index, omit index, omit idl-index, omit property-index, omit references, omit status, omit toc
 Lean-Namespace: SynthSets
+Lean-Aliasing: no-aliasing
 </pre>
 
+
+<p lean-aliasing-note>Values in this synthetic spec do not alias.</p>
 <h2 id="constants" lean-kind="const">Constants</h2>
 <p>A <dfn export id="c-dash" lean-type="Char">dash</dfn> is U+002D (-).</p>
 <p>A <dfn export id="c-zero" lean-type="UInt8">zero byte</dfn> is 0x00.</p>
