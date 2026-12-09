@@ -335,7 +335,7 @@ When a build fails, the failing stage tells you who acts and which escape hatch 
 
 | Stage & Owner | Command | Typical Failures | Fix / Escape Hatch |
 | --- | --- | --- | --- |
-| **1. HTML build** *(Spec editor)* | `bikeshed spec <spec>.bs <spec>.html` | Unknown `lean-*` typo, invalid [`lean-kind`](#41-valid-author-input-attributes)/[`lean-effect`](#41-valid-author-input-attributes), `Lean-Root`/`Lean-Import` syntax error, scoped `lean-params`/`lean-type` without `lean-kind`, invalid `lean-signature`. | Fix attribute spelling/placement or metadata; Bikeshed never runs Lean. |
+| **1. HTML build** *(Spec editor)* | `bikeshed spec <spec>.bs <spec>.html` | Unknown `lean-*` typo, invalid [`lean-kind`](#41-valid-author-input-attributes)/[`lean-effect`](#41-valid-author-input-attributes), `Lean-Root`/`Lean-Import` syntax error, scoped `lean-params`/`lean-type` without `lean-kind`, invalid `lean-signature`, missing or invalid `id` on an opted-in `.theorem`. | Fix attribute spelling/placement or metadata; Bikeshed never runs Lean. |
 | **2. Compiler & HTML check** *(Spec editor)* | `lake --dir lean env bikeshed2lean --input <spec>.bs [--check]` | Exit `1` (`CompileError: <file>:<line>: ...`): unrecognized prose/step/invariant/theorem, unresolved link, missing [`Termination:` note](#31-termination-notes), missing normative citation for `Lean-Import`, HTML/manifest mismatch, or `--check` drift. | Fix links or add a `Termination:` note; use `lean-ignore`, `lean-manual` ([`Prelude.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout)), or `lean-name` + `lean-signature`; re-run without `--check` on drift. |
 | **3. Lean typecheck** *(Proof engineer)* | `lake --dir lean build` | Type mismatch, unprovable `Assert:` / termination step, or any Lean warning (`warningAsError = true`). | Add a `lean-type` / `lean-ret` / `lean-params` hint, adjust [`Prelude.lean` / `Spec.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout), or fix the warning. |
 | **4. Proof audit** *(Proof engineer)* | `(cd lean && lake comparator)` | Exit `1`: theorem statement mismatch between `Challenge.lean` and [`Solution.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout), forbidden axiom, or `sorry` in `Solution.lean`. Exit `2`: missing `lean/lake-manifest.json` or `bubblewrap` unavailable. | Align `Solution.lean` theorem statements verbatim with `Challenge.lean` and finish proofs cleanly. On exit `2`, see the [Section 3.3 note](#33-normative-theorem-blocks-challengelean-and-lake-comparator). |
@@ -1337,7 +1337,7 @@ Building on `digit rune` and `alnum rune` from [Section 2.3](#23-set):
 1. **Annotate the theorem in `widget.bs`:**
 
    ```html
-   <p class="theorem" lean>Every [=digit rune=] is an [=alnum rune=].</p>
+   <p class="theorem" id="theorem-digit-alnum" lean>Every [=digit rune=] is an [=alnum rune=].</p>
    ```
 
 2. **Create `lean/Widget/Spec.lean`** from the [Section 3.4 template](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout), add `public import Widget.Spec` and `public import Widget.Solution` to `lean/Widget.lean` ([Section 3.4](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout) template), and create `lean/Widget/Solution.lean`:
@@ -1390,7 +1390,11 @@ Building on `digit rune` and `alnum rune` from [Section 2.3](#23-set):
 
 #### Theorem Compilation Rules
 
-Opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean-signature` on `<p class="theorem">`, `<div class="theorem">`, or child `<li>` / `<p>` / `<span>` items:
+Opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean-signature` on `<p class="theorem">`, `<div class="theorem">`, or child `<li>` / `<p>` / `<span>` items.
+Every opted-in `.theorem` container (whether opted in directly or via a child item) must carry a non-empty, whitespace-free `id` attribute
+so `Challenge.lean` docstrings can cite a stable anchor
+(unannotated `.theorem` blocks and `Theorem:` shorthand do not require an `id`,
+and child `<li>` / `<p>` / `<span>` items inherit the container `id` unless they define their own):
 
 - **Prose compilation (primary path):**
   `bikeshed2lean` compiles natural-language theorem prose directly into `public theorem ... := by sorry` obligations in `<NS>/Challenge.lean`:
@@ -1421,6 +1425,7 @@ Opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean
   annotate the `.theorem` element or child item with **both** `lean-name="..."` (required whenever `lean-signature` is used) and `lean-signature="..."`.
 - **Challenge & comparator invariants:**
   - `<NS>/Challenge.lean` imports `<NS>.Spec` and emits `set_option warn.sorry false` so package-level `warningAsError = true` allows intentional challenge `sorry` stubs while still catching other warnings.
+    Each generated theorem carries a `/-- ... -/` docstring containing the normalized spec prose and ``Compiled from `<spec>.bs`:L<line> (`#<id>`).`` (preferring an explicit child-item `id` when present).
     **Never** import `<NS>.Challenge` from `<NS>.lean` or `<NS>.Solution`.
   - Theorem statements in `Solution.lean` must match `Challenge.lean` verbatim — including type-alias (`abbrev`) names rather than their expansions (observed in the Lake bundled with Lean `v4.36.0`); only parameter names may differ.
   - Published HTML emits **zero** `data-lean-*` attributes on `.theorem` elements or their descendants, and `bikeshed2lean` keeps theorems outside `manifest["symbols"]` ([ADR 0003](decisions/0003-cross-spec-symbol-manifest-and-resolution.md)).

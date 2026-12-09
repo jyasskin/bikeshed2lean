@@ -380,6 +380,7 @@ def load_spec(
                 or "Attribute 'data-lean-" in ln
                 or "Attribute 'lean-" in ln
                 or "Scoped '" in ln
+                or "Opted-in theorem element" in ln
             ]
             if fatal_lines:
                 raise CompileError(

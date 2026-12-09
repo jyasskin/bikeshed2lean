@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import re
+import textwrap
 from typing import Any
 
 from bikeshed import lean as bs_lean
@@ -13,11 +14,13 @@ from bikeshed.h.tree import Element
 from .dom import (
     CompileError,
     Tok,
+    clean_ws,
     collect_opted_in_theorems,
     el_attr,
     el_has_attr,
     el_has_lean_attr,
     el_line,
+    el_text,
     is_ignored,
     tokenize_inline,
 )
@@ -43,6 +46,8 @@ class CompiledTheorem:
     signature: str
     line: int
     source_kind: str  # "prose" or "signature"
+    anchor_id: str
+    prose: str
 
 
 @dataclass
@@ -502,6 +507,8 @@ def _compile_prose_sentence(
     explicit_name: str | None,
     prose_ctx: _ProseContext,
     witnesses: list[_WitnessRecord],
+    anchor_id: str,
+    prose: str,
 ) -> list[CompiledTheorem]:
     tagged, refs, vars_list = _tag_sentence(toks, reg, line)
     if not tagged:
@@ -516,6 +523,8 @@ def _compile_prose_sentence(
             signature=sig,
             line=line,
             source_kind="prose",
+            anchor_id=anchor_id,
+            prose=prose,
         )
 
     # Pattern 1: Subtype containment (`Every <a>A</a> is an <a>B</a>`)
@@ -953,6 +962,115 @@ def _find_annotated_spans(el: Element, non_thm_ignored: frozenset[str]) -> list[
     return out
 
 
+def _validate_required_theorem_id(thm_el: Element, *, source_name: str) -> str:
+    """Validate that an opted-in `.theorem` container carries a non-empty, whitespace-free `id`."""
+    raw_id = el_attr(thm_el, "id")
+    if raw_id is None or not raw_id.strip():
+        raise CompileError(
+            "Opted-in theorem element must have a non-empty 'id' attribute.",
+            source=source_name,
+            line=el_line(thm_el),
+        )
+    if any(ch.isspace() for ch in raw_id):
+        raise CompileError(
+            f"Opted-in theorem element 'id' must not contain whitespace, got '{raw_id}'.",
+            source=source_name,
+            line=el_line(thm_el),
+        )
+    return raw_id
+
+
+def _resolve_item_anchor_id(
+    el: Element,
+    fallback_id: str,
+    *,
+    source_name: str,
+    stop_el: Element | None = None,
+) -> str:
+    """Prefer the nearest explicit `id` on `el` (up to `stop_el`), falling back to `fallback_id`."""
+    cur: Element | None = el
+    while cur is not None and cur is not stop_el:
+        raw_id = el_attr(cur, "id")
+        if raw_id is not None:
+            if not raw_id.strip():
+                raise CompileError(
+                    "Theorem item 'id' attribute must be non-empty.",
+                    source=source_name,
+                    line=el_line(cur),
+                )
+            if any(ch.isspace() for ch in raw_id):
+                raise CompileError(
+                    f"Theorem item 'id' must not contain whitespace, got '{raw_id}'.",
+                    source=source_name,
+                    line=el_line(cur),
+                )
+            return raw_id
+        cur = cur.parent
+    return fallback_id
+
+
+def _extract_theorem_prose(block_el: Element, non_thm_ignored: frozenset[str]) -> str:
+    """Extract normalized, Lean-doc-comment-safe prose from an enclosing theorem block element."""
+    parts: list[str] = []
+
+    def has_semantic_child(node: Element) -> bool:
+        for sub in node.children:
+            if isinstance(sub, Element):
+                if sub.tag in ("a", "dfn", "var"):
+                    return True
+                if has_semantic_child(sub):
+                    return True
+        return False
+
+    def walk(node: Element) -> None:
+        for ch in node.children:
+            if isinstance(ch, str):
+                parts.append(ch)
+                continue
+            if el_has_attr(ch, "data-lean-ignore") or is_ignored(ch, non_thm_ignored):
+                continue
+            if ch.tag in ("span", "div", "a") and ch.classes and "marker" in ch.classes:
+                continue
+            if ch.tag == "a" and ch.classes and "self-link" in ch.classes:
+                continue
+            if ch.tag == "br":
+                parts.append(" ")
+                continue
+            if ch.tag == "code" and not has_semantic_child(ch):
+                raw_text = el_text(ch, non_thm_ignored)
+                code_txt = clean_ws(raw_text)
+                if not code_txt and raw_text:
+                    code_txt = " "
+                if code_txt:
+                    if "`" in code_txt:
+                        max_run = max(len(m.group(0)) for m in re.finditer(r"`+", code_txt))
+                        fence = "`" * (max_run + 1)
+                        parts.append(f"{fence} {code_txt} {fence}")
+                    else:
+                        parts.append(f"`{code_txt}`")
+                continue
+            if ch.tag == "sup":
+                sup_txt = clean_ws(el_text(ch, non_thm_ignored))
+                if sup_txt:
+                    parts.append(f"^({sup_txt})" if " " in sup_txt else f"^{sup_txt}")
+                continue
+            is_block = ch.tag in ("p", "li", "div", "ul", "ol", "dl", "dt", "dd", "tr")
+            if is_block:
+                parts.append(" ")
+            walk(ch)
+            if is_block:
+                parts.append(" ")
+
+    walk(block_el)
+    text = clean_ws("".join(parts))
+    text = re.sub(r"\s+([,.;:)])", r"\1", text)
+    text = re.sub(r"\(\s+", "(", text)
+    while "/-" in text or "-/" in text:
+        text = text.replace("/-", "/ -").replace("-/", "- /")
+    text = re.sub(r" {2,}", " ", text)
+    return text.strip()
+
+
 def _compile_theorem_item(
     el: Element,
     reg: SymbolRegistry,
@@ -962,6 +1080,8 @@ def _compile_theorem_item(
     namespace: str | None,
     prose_ctx: _ProseContext,
     witnesses: list[_WitnessRecord],
+    anchor_id: str,
+    block_prose: str,
 ) -> list[CompiledTheorem]:
     line = el_line(el)
     raw_name = (el_attr(el, "bs-lean-name") or "").strip()
@@ -983,6 +1103,8 @@ def _compile_theorem_item(
                 signature=sig,
                 line=line,
                 source_kind="signature",
+                anchor_id=anchor_id,
+                prose=block_prose,
             )
         ]
 
@@ -999,6 +1121,7 @@ def _compile_theorem_item(
                 )
             out: list[CompiledTheorem] = []
             for sp in spans:
+                sp_anchor = _resolve_item_anchor_id(sp, anchor_id, source_name=source_name, stop_el=el)
                 out.extend(
                     _compile_theorem_item(
                         sp,
@@ -1008,6 +1131,8 @@ def _compile_theorem_item(
                         namespace=namespace,
                         prose_ctx=prose_ctx,
                         witnesses=witnesses,
+                        anchor_id=sp_anchor,
+                        block_prose=block_prose,
                     )
                 )
             return out
@@ -1039,6 +1164,8 @@ def _compile_theorem_item(
                 explicit_name=explicit_name,
                 prose_ctx=prose_ctx,
                 witnesses=witnesses,
+                anchor_id=anchor_id,
+                prose=block_prose,
             )
         )
     return out
@@ -1121,6 +1248,7 @@ def compile_theorems(
     seen_names: dict[str, int] = {}
 
     for thm_el in thm_els:
+        container_id = _validate_required_theorem_id(thm_el, source_name=source_name)
         prose_ctx = _ProseContext()
         if thm_el.tag == "div" and el_attr(thm_el, "bs-lean-signature") is None:
             items = _collect_div_theorem_items(
@@ -1136,6 +1264,13 @@ def compile_theorems(
                 )
             block_thms: list[CompiledTheorem] = []
             for item in items:
+                item_anchor = _resolve_item_anchor_id(
+                    item,
+                    container_id,
+                    source_name=source_name,
+                    stop_el=thm_el,
+                )
+                item_prose = _extract_theorem_prose(item, non_thm_ignored)
                 block_thms.extend(
                     _compile_theorem_item(
                         item,
@@ -1145,9 +1280,12 @@ def compile_theorems(
                         namespace=namespace,
                         prose_ctx=prose_ctx,
                         witnesses=witnesses,
+                        anchor_id=item_anchor,
+                        block_prose=item_prose,
                     )
                 )
         else:
+            block_prose = _extract_theorem_prose(thm_el, non_thm_ignored)
             block_thms = _compile_theorem_item(
                 thm_el,
                 reg,
@@ -1156,6 +1294,8 @@ def compile_theorems(
                 namespace=namespace,
                 prose_ctx=prose_ctx,
                 witnesses=witnesses,
+                anchor_id=container_id,
+                block_prose=block_prose,
             )
 
         for thm in block_thms:
@@ -1200,7 +1340,24 @@ def render_challenge_lean(
         "",
     ]
     for thm in theorems:
-        lines.append(f"/-- Compiled from `{source_name}`:L{thm.line}. -/")
+        provenance = f"Compiled from `{source_name}`:L{thm.line} (`#{thm.anchor_id}`)."
+        if not thm.prose:
+            lines.append(f"/-- {provenance} -/")
+        elif len(thm.prose) <= 96:
+            lines.append(f"/-- {thm.prose}")
+            lines.append(f"{provenance} -/")
+        else:
+            wrapped = textwrap.fill(
+                thm.prose,
+                width=96,
+                break_long_words=False,
+                break_on_hyphens=False,
+            )
+            lines.append("/--")
+            lines.append(wrapped)
+            lines.append("")
+            lines.append(provenance)
+            lines.append("-/")
         lines.append(f"public theorem {thm.name} {thm.signature} := by")
         lines.append("  sorry")
         lines.append("")

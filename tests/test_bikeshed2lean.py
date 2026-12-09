@@ -4077,6 +4077,22 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
                     "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"],
                 },
             )
+            # Challenge.lean emits per-theorem docstrings with normalized prose and anchor IDs.
+            self.assertRegex(
+                challenge_text,
+                r"/-- Every tiny string is a wide string\.\nCompiled from `thm-demo\.bs`:L\d+ \(`#thm-sub`\)\. -/\npublic theorem isWideString_of_isTinyString",
+            )
+            # Multi-<span> paragraph retains full enclosing <p> prose even for short <span> clauses,
+            # while preferring the child <span>'s own `id`.
+            self.assertRegex(
+                challenge_text,
+                r"/--\nFor any string, running the token parser with isRaw set to false succeeds with no parse errors\s+if[\s\S]*?\(and unique\)\. Running it with isRaw set to true[\s\S]*?\n\nCompiled from `thm-demo\.bs`:L\d+ \(`#sp-uniq1`\)\.\n-/\npublic theorem tok_unique",
+            )
+            self.assertRegex(
+                challenge_text,
+                r"/-- Empty pack is empty\.\nCompiled from `thm-demo\.bs`:L\d+ \(`#li-sig-1`\)\. -/\npublic theorem zero_arg_prop",
+            )
+
             # Dependent proof witness from earlier sentence is threaded automatically.
             self.assertIn(
                 "public theorem unpackTiny_packTiny (input : TinyText) : ThmDemo.unpackTiny (ThmDemo.packTiny input) (packTiny_all_isTinyByte input) = input := by",
@@ -4383,21 +4399,21 @@ end ThmDemo
 """
         bad_specs = [
             # Unrecognized prose inside opted-in theorem
-            (base_defs + '<p class=theorem lean>Some completely unrecognized theorem prose.</p></section>', "Unrecognized opted-in theorem prose"),
+            (base_defs + '<p class=theorem id="bad-prose" lean>Some completely unrecognized theorem prose.</p></section>', "Unrecognized opted-in theorem prose"),
             # Unannotated unique-derivation clause fails closed
-            (base_defs + '<p class=theorem lean>For any <a>string</a>, the <a>a parser</a> succeeds with no <a>parse errors</a> if and only if the input is a <a>valid a</a>, and every such input has a unique grammar derivation.</p></section>', "Unique-derivation clause"),
+            (base_defs + '<p class=theorem id="bad-uniq" lean>For any <a>string</a>, the <a>a parser</a> succeeds with no <a>parse errors</a> if and only if the input is a <a>valid a</a>, and every such input has a unique grammar derivation.</p></section>', "Unique-derivation clause"),
             # `lean-signature` without `lean-name`
-            (base_defs + '<p class=theorem lean-signature="True">Missing name.</p></section>', "requires a `lean-name`"),
+            (base_defs + '<p class=theorem id="bad-noname" lean-signature="True">Missing name.</p></section>', "requires a `lean-name`"),
             # Forbidden `:=` inside `lean-signature`
-            (base_defs + '<p class=theorem lean-name="bad_assign" lean-signature="(x : Nat) : x = x := rfl">Has assign.</p></section>', "':=' or 'sorry'"),
+            (base_defs + '<p class=theorem id="bad-assign" lean-name="bad_assign" lean-signature="(x : Nat) : x = x := rfl">Has assign.</p></section>', "':=' or 'sorry'"),
             # Forbidden `sorry` inside `lean-signature`
-            (base_defs + '<p class=theorem lean-name="bad_sorry" lean-signature="(x : Nat) : sorry">Has sorry.</p></section>', "':=' or 'sorry'"),
+            (base_defs + '<p class=theorem id="bad-sorry" lean-name="bad_sorry" lean-signature="(x : Nat) : sorry">Has sorry.</p></section>', "':=' or 'sorry'"),
             # Unbalanced delimiters inside `lean-signature`
-            (base_defs + '<p class=theorem lean-name="bad_bal" lean-signature="(x : Nat : x = x">Unbalanced.</p></section>', "unbalanced"),
+            (base_defs + '<p class=theorem id="bad-bal" lean-name="bad_bal" lean-signature="(x : Nat : x = x">Unbalanced.</p></section>', "unbalanced"),
             # Explicit `lean-name` on multi-function prose theorem
-            (base_defs + '<p class=theorem lean-name="single_name">Applying <a>id one</a> or <a>id two</a> to an <a>a string</a> returns an <a>a string</a>.</p></section>', "multiple Lean theorems"),
+            (base_defs + '<p class=theorem id="bad-multi" lean-name="single_name">Applying <a>id one</a> or <a>id two</a> to an <a>a string</a> returns an <a>a string</a>.</p></section>', "multiple Lean theorems"),
             # Duplicate theorem names
-            (base_defs + '<p class=theorem lean-name="dup_thm" lean-signature="True">One.</p><p class=theorem lean-name="dup_thm" lean-signature="True">Two.</p></section>', "Duplicate compiled theorem name"),
+            (base_defs + '<p class=theorem id="dup-1" lean-name="dup_thm" lean-signature="True">One.</p><p class=theorem id="dup-2" lean-name="dup_thm" lean-signature="True">Two.</p></section>', "Duplicate compiled theorem name"),
         ]
         for body, expected_msg in bad_specs:
             with self.assertRaises(CompileError) as ctx:
@@ -4405,7 +4421,7 @@ end ThmDemo
             self.assertIn(expected_msg, str(ctx.exception))
 
         # `--challenge-out` without `Lean-Namespace` fails closed.
-        no_ns_spec = make_spec('<p class=theorem lean-name="ok_thm" lean-signature="True">Ok.</p>', shortname="no-ns")
+        no_ns_spec = make_spec('<p class=theorem id="ok-no-ns" lean-name="ok_thm" lean-signature="True">Ok.</p>', shortname="no-ns")
         comp = SpecCompiler(content=no_ns_spec, source_name="no-ns.bs")
         try:
             comp.compile()
@@ -4415,6 +4431,145 @@ end ThmDemo
                 comp.build_comparator()
         finally:
             comp.close()
+
+    def test_theorem_id_enforcement_and_challenge_docstrings(self) -> None:
+        base_defs = """
+<section lean>
+<h2>Defs</h2>
+<p>A <dfn export id="s-a" lean-type="Char">a rune</dfn> is U+0061.</p>
+<p>A <dfn export id="s-ab" lean-type="Char">ab rune</dfn> is U+0061 or U+0062.</p>
+"""
+        # Missing, empty, and whitespace-containing `id` on `.theorem` containers and child items fail closed.
+        bad_id_cases = [
+            (base_defs + '<p class="theorem" lean>Every <a>a rune</a> is an <a>ab rune</a>.</p></section>', "must have a non-empty 'id' attribute"),
+            (base_defs + '<p class="theorem" id="" lean>Every <a>a rune</a> is an <a>ab rune</a>.</p></section>', "must have a non-empty 'id' attribute"),
+            (base_defs + '<p class="theorem" id="   " lean>Every <a>a rune</a> is an <a>ab rune</a>.</p></section>', "must have a non-empty 'id' attribute"),
+            (base_defs + '<p class="theorem" id="has space" lean>Every <a>a rune</a> is an <a>ab rune</a>.</p></section>', "must not contain whitespace, got 'has space'"),
+            (base_defs + '<div class="theorem"><ul><li lean>Every <a>a rune</a> is an <a>ab rune</a>.</li></ul></div></section>', "must have a non-empty 'id' attribute"),
+            (base_defs + '<div class="theorem" id="div space"><ul><li lean>Every <a>a rune</a> is an <a>ab rune</a>.</li></ul></div></section>', "must not contain whitespace, got 'div space'"),
+            (base_defs + '<p class="theorem"><span lean-name="sp_missing" lean-signature="True">No id on p.</span></p></section>', "must have a non-empty 'id' attribute"),
+            (base_defs + '<div class="theorem" id="ok-div"><ul><li id="bad li" lean-name="li_ws" lean-signature="True">Bad child id.</li></ul></div></section>', "must not contain whitespace, got 'bad li'"),
+            (base_defs + '<p class="theorem" id="ok-p"><span id="bad sp" lean-name="sp_ws" lean-signature="True">Bad span id.</span></p></section>', "must not contain whitespace, got 'bad sp'"),
+            (base_defs + '<p class="theorem" id="ok-p2"><span id="" lean-name="sp_empty" lean-signature="True">Empty span id.</span></p></section>', "must be non-empty"),
+        ]
+        for body, expected_msg in bad_id_cases:
+            with self.assertRaises(CompileError) as ctx:
+                compile_spec_text(make_spec(body, shortname="neg-id", extra_meta="Lean-Namespace: NegId\n"))
+            self.assertIn(expected_msg, str(ctx.exception), f"Failed for body={body!r}")
+
+        # Defense-in-depth: `compile_theorems` itself rejects missing or whitespace `.theorem` `id`
+        # even if Bikeshed DOM validation was bypassed after loading.
+        from b2l.dom import collect_opted_in_theorems, load_spec as load_dom_spec
+        from b2l.symbols import SymbolRegistry
+        from b2l.theorems import compile_theorems
+
+        loaded = load_dom_spec(
+            content=make_spec(
+                base_defs + '<p class="theorem" id="temp-id" lean-name="direct_ok" lean-signature="True">Ok.</p></section>',
+                shortname="direct-id",
+                extra_meta="Lean-Namespace: DirectId\n",
+            ),
+            source_name="direct-id.bs",
+        )
+        try:
+            thms = collect_opted_in_theorems(loaded.root, loaded.ignored_classes)
+            self.assertEqual(len(thms), 1)
+            empty_reg = SymbolRegistry("direct-id", "DirectId", "direct-id.bs")
+            thms[0].set("id", "bad id")
+            with self.assertRaises(CompileError) as ws_ctx:
+                compile_theorems(loaded.root, empty_reg, loaded.ignored_classes, source_name="direct-id.bs", namespace="DirectId")
+            self.assertIn("must not contain whitespace", str(ws_ctx.exception))
+            thms[0].removeAttr("id")
+            with self.assertRaises(CompileError) as miss_ctx:
+                compile_theorems(loaded.root, empty_reg, loaded.ignored_classes, source_name="direct-id.bs", namespace="DirectId")
+            self.assertIn("non-empty 'id' attribute", str(miss_ctx.exception))
+        finally:
+            loaded.spec.close()
+
+        # Positive docstring tests: short (<=96), long (>96 wrapped), empty prose, bare `<code>`
+        # (including backticks), `<code><a>` / `<code><var>` un-backticked, `/-` / `-/` escaping,
+        # child-id preference vs container-id inheritance, ignored children, and direct `<div class=theorem>`.
+        doc_bs = make_spec(
+            base_defs
+            + """
+<p class="theorem" id="thm-short" lean-name="short_thm" lean-signature="True">Bare <code>alpha</code>, tick <code>a`b</code>, linked <code><a>a rune</a></code>, var <code><var>x</var></code>, delims /- and -/ and /-/ ( ok ) . <span lean-ignore>Ignored tail.</span></p>
+<p class="theorem" id="thm-long" lean-name="long_thm" lean-signature="True">This theorem prose intentionally exceeds ninety-six characters so that the Challenge docstring renderer wraps it neatly across multiple lines with a blank line before provenance.</p>
+<p class="theorem" id="thm-empty" lean-name="empty_thm" lean-signature="True"></p>
+<p class="theorem" id="thm-parent-span">Prefix with <code>token</code>: <span id="sp-own" lean-name="span_own_id" lean-signature="True">first</span> and <span lean-name="span_inherit_id" lean-signature="True">second</span>.</p>
+<div class="theorem" id="thm-div-inherit">
+  <ul>
+    <li id="li-own" lean-name="li_own_id" lean-signature="True">Item with own id.</li>
+    <li lean-name="li_inherit_id" lean-signature="True">Item inheriting container id. <span class="note">Informative note skipped.</span></li>
+  </ul>
+</div>
+<div class="theorem" id="thm-div-direct" lean-name="div_direct_sig" lean-signature="True">
+  <p>First direct paragraph.</p>
+  <p>Second direct paragraph with <code>/-</code>.</p>
+</div>
+</section>
+""",
+            shortname="doc-thm",
+            extra_meta="Lean-Namespace: DocThm\n",
+        )
+        comp = SpecCompiler(content=doc_bs, source_name="doc-thm.bs")
+        try:
+            comp.compile()
+            ch = comp.render_challenge()
+        finally:
+            comp.close()
+
+        # Short prose (<= 96 chars? Let's verify exact rendered prose and delimiters!)
+        self.assertIn("Bare `alpha`, tick `` a`b ``, linked a rune, var x, delims / - and - / and / - / (ok).", ch)
+        self.assertNotIn("Ignored tail", ch)
+        self.assertNotIn("Informative note skipped", ch)
+        # Ensure zero unescaped `/-` or `-/` inside docstring prose bodies.
+        for block in re.findall(r"/--([\s\S]*?)-/", ch):
+            self.assertNotIn("/-", block, f"Unescaped `/-` in doc comment:\n{block}")
+            self.assertNotIn("-/", block, f"Unescaped `-/` in doc comment:\n{block}")
+        # Short prose uses two-line `/-- <prose>\nCompiled from ... -/`.
+        self.assertRegex(
+            ch,
+            r"/-- Bare `alpha`, tick `` a`b ``, linked a rune, var x, delims / - and - / and / - / \(ok\)\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#thm-short`\)\. -/\npublic theorem short_thm",
+        )
+        # Long prose (> 96 chars) wraps at <= 96 chars with `/--\n...\n\nCompiled from ...\n-/`.
+        m_long = re.search(
+            r"/--\n(?P<body>[\s\S]*?)\n\nCompiled from `doc-thm\.bs`:L\d+ \(`#thm-long`\)\.\n-/\npublic theorem long_thm",
+            ch,
+        )
+        self.assertIsNotNone(m_long, f"Expected wrapped multiline docstring for long_thm:\n{ch}")
+        assert m_long is not None
+        body_lines = m_long.group("body").splitlines()
+        self.assertGreater(len(body_lines), 1)
+        for bl in body_lines:
+            self.assertLessEqual(len(bl), 96, f"Wrapped docstring line exceeded 96 chars: {bl!r}")
+        # Empty prose uses single-line `/-- Compiled from ... -/`.
+        self.assertRegex(
+            ch,
+            r"/-- Compiled from `doc-thm\.bs`:L\d+ \(`#thm-empty`\)\. -/\npublic theorem empty_thm",
+        )
+        # Multi-<span> paragraph retains full `<p>` prose for both spans; child `id` overrides container `id`,
+        # while child without `id` inherits container `id`.
+        self.assertRegex(
+            ch,
+            r"/-- Prefix with `token`: first and second\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#sp-own`\)\. -/\npublic theorem span_own_id",
+        )
+        self.assertRegex(
+            ch,
+            r"/-- Prefix with `token`: first and second\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#thm-parent-span`\)\. -/\npublic theorem span_inherit_id",
+        )
+        self.assertRegex(
+            ch,
+            r"/-- Item with own id\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#li-own`\)\. -/\npublic theorem li_own_id",
+        )
+        self.assertRegex(
+            ch,
+            r"/-- Item inheriting container id\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#thm-div-inherit`\)\. -/\npublic theorem li_inherit_id",
+        )
+        # Direct `<div class=theorem lean-signature=...>` extracts prose across `<p>` children without fusing them.
+        self.assertRegex(
+            ch,
+            r"/-- First direct paragraph\. Second direct paragraph with `/ -`\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#thm-div-direct`\)\. -/\npublic theorem div_direct_sig",
+        )
 
 
 class TestPass24HtmlParityAndWarningAsError(unittest.TestCase):
@@ -4620,7 +4775,7 @@ class TestPass27DefaultPathsAndTerminationShorthand(unittest.TestCase):
             thm_bs.write_text(
                 make_spec(
                     thm_body
-                    + '<p class="theorem" lean>Every <a>tiny digit</a> is a <a>wide digit</a>.</p>\n',
+                    + '<p class="theorem" id="thm-tiny-wide" lean>Every <a>tiny digit</a> is a <a>wide digit</a>.</p>\n',
                     shortname="toy-thm",
                     extra_meta="Lean-Namespace: ToyThm\nLean-Root: formal\n",
                 ),
@@ -5042,8 +5197,8 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
 </ol>
 </div>
 
-<p class="theorem" lean>Applying [=encode tiny=] to any [=tiny string=] returns an [=octet sequence=] whose [=octets=] are all [=tiny octets=].</p>
-<p class="theorem" lean>[=encode tiny=] and [=decode tiny=] are mutual inverses between [=tiny strings=] and [=octet sequences=] whose [=octets=] are all [=tiny octets=].</p>
+<p class="theorem" id="thm-encode-tiny" lean>Applying [=encode tiny=] to any [=tiny string=] returns an [=octet sequence=] whose [=octets=] are all [=tiny octets=].</p>
+<p class="theorem" id="thm-codec-inv" lean>[=encode tiny=] and [=decode tiny=] are mutual inverses between [=tiny strings=] and [=octet sequences=] whose [=octets=] are all [=tiny octets=].</p>
 
 <div algorithm lean-ret="Nat">
 <p>To <dfn export id="fn-while-q">count queue</dfn> given a [=string=] <var>input</var>:</p>
