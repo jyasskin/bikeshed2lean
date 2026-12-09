@@ -34,8 +34,7 @@ def charToByte (c : Char) : UInt8 :=
   (UInt8.ofNat c.toNat)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L46 (`#require-writer`). -/
-def requireWriter (m : ModeTag) (_h_assert_1 : m ≠ SynthQueue.ModeTag.fallback ∧ isWideMode m = false) : Driver Char UInt8 :=
-  let _ := Bikeshed2Lean.isIdentical (m) (m)
+def requireWriter (m : ModeTag) (_h_assert_1 : Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.fallback) = false ∧ isWideMode m = false) : Driver Char UInt8 :=
   (SynthQueue.Driver.mkWriterFrom m charToByte)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L124 (`#run-driver`). -/

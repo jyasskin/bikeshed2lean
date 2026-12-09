@@ -2060,6 +2060,11 @@ Lean-Namespace: ToyApp
             self.assertIn("Bikeshed2Lean.upperHexDigitChar_toNat_le", app_lean)
             self.assertIn("Bikeshed2Lean.natToDecList_toNat_le", app_lean)
             self.assertIn("DocRec.shorten_preserves_hasOpaque", app_lean)
+            self.assertIn("def checkNonEmpty (input : ToyCore.SmallStr) (_h_assert_1 : Bikeshed2Lean.isIdentical (input.val) (\"\") = false) : Bool :=", app_lean)
+            self.assertIn("(by simpa [Bikeshed2Lean.isIdentical] using lbl.nonEmpty)", app_lean)
+            self.assertIn("(encodeMasked AppMode.modeA input mask (Or.inl rfl))", app_lean)
+            self.assertIn("Bikeshed2Lean.isIdentical (stateOverride) (some DocState.body) = true", app_lean)
+            self.assertNotIn("let _ := Bikeshed2Lean.isIdentical", app_lean)
             self.assertEqual(app_manifest["symbols"]["doc-path"]["kind"], "sum")
 
             # Assemble combined Lean file with polymorphic helpers + lossless `StringLike SmallStr SmallChar` + proven InvBundle!
@@ -2287,6 +2292,7 @@ private def parseDoc_invBundle : parseDocWith_InvBundle :=
         refine ⟨hinit.1, ?_⟩
         intro hst
         rcases hinit with ⟨_, _, hso, hnone, hsteq, hdoceq, _⟩
+        simp only [Bikeshed2Lean.isIdentical, beq_iff_eq] at hso
         rcases hso with rfl | rfl | rfl
         · have hd := hnone rfl
           subst hd
@@ -5112,6 +5118,19 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
             lean_code.index("(simp_all +zetaDelta [ModeFlag.isNotFast, BEq.beq]; done)"),
             lean_code.index("(simp_all +zetaDelta [bne, BEq.beq]; done)"),
         )
+        self.assertIn(
+            "def checkedId (a : Nat) (b : Nat) (_h_assert_1 : Bikeshed2Lean.isIdentical (a) (b) = true) : Nat :=",
+            lean_code,
+        )
+        self.assertIn(
+            "def needPrimaryOrFlag (tag : CodecTag) (flag : ModeFlag) (_h_assert_1 : Bikeshed2Lean.isIdentical (tag) (IdDemo.CodecTag.primary) = true ∨ ModeFlag.isNotFast flag = false) : Bool :=",
+            lean_code,
+        )
+        self.assertIn(
+            "have _h_assert_2 : Bikeshed2Lean.isIdentical (flag) (flag) = true := by simp_all",
+            lean_code,
+        )
+        self.assertNotIn("let _ := Bikeshed2Lean.isIdentical", lean_code)
 
         preamble = """
 namespace IdDemo
@@ -5169,7 +5188,7 @@ namespace IdDemo
 #guard dispatchTag .alt .safe == false
 #guard dispatchTag .alt .fast == true
 #guard dispatchTag .primary .safe == true
-theorem checkedId_eq (a : Nat) : checkedId a a rfl = a := rfl
+theorem checkedId_eq (a : Nat) : checkedId a a (by simp) = a := rfl
 theorem dite_isIdentical_generalize (cs : List Char) (i : Nat) :
     (if _h : Bikeshed2Lean.isIdentical cs[i]? (some 'a') then (1 : Nat) else 2) ≥ 1 := by
   simp only [Bikeshed2Lean.isIdentical]
@@ -5206,7 +5225,7 @@ instance : Bikeshed2Lean.SeqLike OctetSeq UInt8 where
   ofList := OctetSeq.mk
 end NegId
 """
-        cases: list[tuple[str, str, tuple[str, ...]]] = [
+        cases: list[tuple[str, str, tuple[str, ...], tuple[str, ...]]] = [
             (
                 "list-is",
                 """
@@ -5216,6 +5235,7 @@ end NegId
 </div>
 """,
                 ("ValueIdentity (List Nat)",),
+                (),
             ),
             (
                 "prod-is",
@@ -5226,6 +5246,7 @@ end NegId
 </div>
 """,
                 ("ValueIdentity (Nat × Nat)",),
+                (),
             ),
             (
                 "struct-is",
@@ -5236,6 +5257,7 @@ end NegId
 </div>
 """,
                 ("ValueIdentity PlainRec",),
+                (),
             ),
             (
                 "mixed-seqlike-list-is",
@@ -5246,6 +5268,7 @@ end NegId
 </div>
 """,
                 ("List UInt8", "OctetSeq"),
+                (),
             ),
             (
                 "list-assert-is",
@@ -5256,9 +5279,68 @@ end NegId
 </div>
 """,
                 ("ValueIdentity (List Nat)",),
+                ("(_h_assert_1 : Bikeshed2Lean.isIdentical (xs) (ys) = true)",),
+            ),
+            (
+                "sm-dd-list-assert-is",
+                """
+<ul lean-name="SmErr"><li><dfn export id="err-sm">sm-err</dfn></li></ul>
+<p>The <dfn export id="c-cur" lean-kind="const" lean-manual="c">c</dfn> is the current code point.</p>
+<div algorithm="bad-sm-dd" lean-kind="state-machine" lean-name="badSmDd" lean-state-type="BadSmState" lean-params="(input : String) (xs : List Nat) (ys : List Nat)">
+<p>The <dfn export id="fn-bad-sm-dd">bad sm dd</dfn> takes <var>input</var>, <var>xs</var>, and <var>ys</var>:</p>
+<ol>
+  <li>Let <var>state</var> be [=start state=].</li>
+  <li>
+    <p>Keep running the following state machine by switching on <var>state</var>:</p>
+    <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: start state = 1.</p>
+    <dl class="switch">
+      <dt><dfn id="st-dd-start">start state</dfn></dt>
+      <dd>
+        <ol>
+          <li>Assert: <var>xs</var> is <var>ys</var>.</li>
+          <li>If [=c=] is the EOF code point, then return.</li>
+          <li>Otherwise, [=sm-err=] validation error.</li>
+        </ol>
+      </dd>
+    </dl>
+  </li>
+</ol>
+</div>
+""",
+                ("ValueIdentity (List Nat)",),
+                ("def badSmDdWith_stateAssert", "Bikeshed2Lean.isIdentical (xs) (ys) = true"),
+            ),
+            (
+                "sm-ol-list-assert-is",
+                """
+<ul lean-name="SmErr"><li><dfn export id="err-sm">sm-err</dfn></li></ul>
+<p>The <dfn export id="c-cur" lean-kind="const" lean-manual="c">c</dfn> is the current code point.</p>
+<div algorithm="bad-sm-ol" lean-kind="state-machine" lean-name="badSmOl" lean-state-type="BadSmState" lean-params="(input : String) (xs : List Nat) (ys : List Nat)">
+<p>The <dfn export id="fn-bad-sm-ol">bad sm ol</dfn> takes <var>input</var>, <var>xs</var>, and <var>ys</var>:</p>
+<ol>
+  <li>Assert: <var>xs</var> is <var>ys</var>.</li>
+  <li>Let <var>state</var> be [=start state=].</li>
+  <li>
+    <p>Keep running the following state machine by switching on <var>state</var>:</p>
+    <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: start state = 1.</p>
+    <dl class="switch">
+      <dt><dfn id="st-ol-start">start state</dfn></dt>
+      <dd>
+        <ol>
+          <li>If [=c=] is the EOF code point, then return.</li>
+          <li>Otherwise, [=sm-err=] validation error.</li>
+        </ol>
+      </dd>
+    </dl>
+  </li>
+</ol>
+</div>
+""",
+                ("ValueIdentity (List Nat)",),
+                ("def badSmOlWith_initPre", "Bikeshed2Lean.isIdentical (xs) (ys) = true"),
             ),
         ]
-        for label, algo_html, expected in cases:
+        for label, algo_html, expected, expected_code in cases:
             with self.subTest(case=label):
                 bs = make_spec(
                     f'<section id="s-neg" lean><h2>Neg</h2>{base_defs}{algo_html}</section>',
@@ -5266,6 +5348,9 @@ end NegId
                     extra_meta="Lean-Namespace: NegId\n",
                 )
                 lean_code, _, _ = compile_spec_text(bs, source_name=f"neg-{label}.bs")
+                self.assertNotIn("let _ := Bikeshed2Lean.isIdentical", lean_code)
+                for snippet in expected_code:
+                    self.assertIn(snippet, lean_code)
                 full = lean_code.replace("namespace NegId\n", preamble + "\nnamespace NegId\n", 1)
                 self._assert_lean_fails(full, expected_substrs=expected)
 

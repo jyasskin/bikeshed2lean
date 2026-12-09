@@ -862,7 +862,7 @@
       "local_name": "requireWriter",
       "module": "SynthQueue.Generated",
       "kind": "algorithm",
-      "type": "(m : ModeTag) \u2192 (m \u2260 SynthQueue.ModeTag.fallback \u2227 isWideMode m = false) \u2192 Driver Char UInt8",
+      "type": "(m : ModeTag) \u2192 (Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.fallback) = false \u2227 isWideMode m = false) \u2192 Driver Char UInt8",
       "params": [
         {
           "name": "m",
@@ -871,7 +871,7 @@
         },
         {
           "name": "h_assert_1",
-          "type": "m \u2260 SynthQueue.ModeTag.fallback \u2227 isWideMode m = false"
+          "type": "Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.fallback) = false \u2227 isWideMode m = false"
         }
       ],
       "return_type": "Driver Char UInt8",

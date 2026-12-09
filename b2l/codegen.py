@@ -476,8 +476,12 @@ def compile_assert_prop(
             if re.match(r"^(?:the\s+)?empty\s+string$", rhs_full):
                 lhs_ref = reg.find_refined_type(lhs_ty)
                 cmp_lhs = f"{lhs_e}.val" if (lhs_ref is not None and (lhs_ref.refined_base or "String") == "String") else lhs_e
-                op = "≠" if neg else "="
-                return AssertInfo(prop=f"{cmp_lhs} {op} \"\"", kind="nonempty" if neg else "prop", meta={"expr": lhs_e})
+                want = "false" if neg else "true"
+                return AssertInfo(
+                    prop=f'Bikeshed2Lean.isIdentical ({cmp_lhs}) ("") = {want}',
+                    kind="nonempty" if neg else "prop",
+                    meta={"expr": lhs_e},
+                )
 
             # 7c. Sum-type variant or list check (`is [not] a <variant>`, `is [not] a list`)
             sum_sym = reg.find_sum_type(lhs_ty)
@@ -514,8 +518,11 @@ def compile_assert_prop(
                         rhs_ctor = f"{rsym.member_of}.{rsym.ctor}"
                         if lhs_ty.startswith("Option "):
                             rhs_ctor = f"some {rhs_ctor}"
-                        op = "≠" if neg else "="
-                        return AssertInfo(prop=f"{lhs_e} {op} {rhs_ctor}", kind="prop")
+                        want = "false" if neg else "true"
+                        return AssertInfo(
+                            prop=f"Bikeshed2Lean.isIdentical ({lhs_e}) ({rhs_ctor}) = {want}",
+                            kind="prop",
+                        )
                     if rsym.kind in ("set", "predicate", "lookup-table", "alias"):
                         pfn = ec._fn_name_for(rsym)
                         want = "false" if neg else "true"
@@ -529,7 +536,7 @@ def compile_assert_prop(
                             meta={"expr": lhs_e, "ref_sym": rsym} if kind_out == "refined" else {},
                         )
 
-            # 7e. General identity (`<lhs> = <rhs>` / `<lhs> ≠ <rhs>`); enforce `ValueIdentity` unless checking `none`
+            # 7e. General identity: keep structural `= none` / `≠ none`, and emit `Bikeshed2Lean.isIdentical` otherwise
             rhs_e = ec.compile_expr(rhs_toks, env, line)
             lhs_ref = reg.find_refined_type(lhs_ty)
             cmp_lhs = lhs_e
@@ -537,29 +544,15 @@ def compile_assert_prop(
                 cmp_lhs = f"{lhs_e}.val"
             elif lhs_ty.startswith("Option ") and rhs_e != "none" and not rhs_e.startswith("some ") and not rhs_e.startswith("(some "):
                 rhs_e = f"some ({rhs_e})"
-            op = "≠" if neg else "="
-            meta_id: dict[str, Any] = {} if rhs_e == "none" else {"identity_check_expr": cmp_lhs}
-            return AssertInfo(prop=f"{cmp_lhs} {op} {rhs_e}", kind="prop", meta=meta_id)
+            if rhs_e == "none":
+                op = "≠" if neg else "="
+                return AssertInfo(prop=f"{cmp_lhs} {op} {rhs_e}", kind="prop")
+            want = "false" if neg else "true"
+            return AssertInfo(prop=f"Bikeshed2Lean.isIdentical ({cmp_lhs}) ({rhs_e}) = {want}", kind="prop")
 
     # 8. Fail-closed fallback: compile as boolean condition via ExprCompiler
     bcond = ec.compile_cond_toks(toks, env, line)
     return AssertInfo(prop=f"({bcond}) = true", kind="prop")
-
-
-def collect_assert_identity_exprs(info: AssertInfo) -> list[str]:
-    """Collect deduplicated expressions whose `Assert: ... is ...` clause requires `Bikeshed2Lean.ValueIdentity`."""
-    out: list[str] = []
-
-    def walk(ai: AssertInfo) -> None:
-        expr = ai.meta.get("identity_check_expr")
-        if isinstance(expr, str) and expr and expr not in out:
-            out.append(expr)
-        for sub in ai.meta.get("clauses") or ():
-            if isinstance(sub, AssertInfo):
-                walk(sub)
-
-    walk(info)
-    return out
 
 
 def _extract_dite_refinements(
@@ -1588,7 +1581,7 @@ class ImperativeCompiler:
             env2[f"_refined_hyp_{expr_s}"] = h_name
             env2[f"_refined_ty_{expr_s}"] = ref_sym.refined_type or ""
         elif info.kind == "nonempty":
-            env2[f"_nonempty_hyp_{info.meta['expr']}"] = h_name
+            env2[f"_nonempty_hyp_{info.meta['expr']}"] = f"(by simpa using {h_name})"
         # General mid-algorithm assertion: fail-closed in Lean if unprovable (`S.is<Ctor>` are `@[simp]`)
         simp_defs: list[str] = []
         inv_defs: list[str] = []
@@ -1601,12 +1594,11 @@ class ImperativeCompiler:
             elif sym.kind in ("predicate", "alias") and sym.local_name in info.prop:
                 simp_defs.append(sym.local_name)
         extra = f" [{', '.join(simp_defs)}]" if simp_defs else ""
-        id_checks = [f"let _ := Bikeshed2Lean.isIdentical ({e}) ({e})" for e in collect_assert_identity_exprs(info)]
         if inv_defs:
             extra_inv = f" [{', '.join(simp_defs + inv_defs)}]"
-            lines = id_checks + [f"have {h_name} : {info.prop} := by first | (simp_all{extra}; done) | (simp_all{extra_inv}; done)"]
+            lines = [f"have {h_name} : {info.prop} := by first | (simp_all{extra}; done) | (simp_all{extra_inv}; done)"]
         else:
-            lines = id_checks + [f"have {h_name} : {info.prop} := by simp_all{extra}"]
+            lines = [f"have {h_name} : {info.prop} := by simp_all{extra}"]
         return lines, env2
 
     def _apply_dite_branches(

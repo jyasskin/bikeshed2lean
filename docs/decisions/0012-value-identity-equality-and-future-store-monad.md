@@ -1,7 +1,7 @@
 # 12. Value identity (`ValueIdentity`), structural equality (`BEq`), and future `Store` monad
 
 Date: 2026-12-06
-Updated: 2026-12-07
+Updated: 2026-12-08
 
 ## Context
 
@@ -50,7 +50,8 @@ That created three soundness hazards:
 3. **Distinct prose compilation for `is` vs. `equals`**:
    - Identity verbs (`is`, `is not`, `is identical to`, `are [not] identical [to each other]`, and linked forms such as `<a for=/>is</a>` or `<a for=/>identical to</a>`) compile to `Bikeshed2Lean.isIdentical` (except structural checks such as `is null`, inequalities, ranges, set predicates, and sum-type variant discriminant checks).
    - Equality verbs (`equals`, `does not equal`, `is [not] equal to`, `are [not] equal`) compile to `==` / `!=` (`BEq`).
-   - `Assert:` preconditions retain Lean `Prop` `=` / `≠` in function signatures for proof ergonomics, paired with a zero-cost body-level `let _ := Bikeshed2Lean.isIdentical (x) (x)` witness on non-null `is` assertions so `Assert: listA is listB` fails Lean typechecking.
+   - `Assert:` identity assertions emit `Bikeshed2Lean.isIdentical (a) (b) = true` (positive) or `Bikeshed2Lean.isIdentical (a) (b) = false` (negated) directly in function signatures, state-machine `stateAssert` predicates, and mid-body assertions,
+     uniformly across value types and non-`LawfulBEq` types.
 4. **Drop `DecidableEq` from default struct `deriving` and compile type `equality` to `BEq`**:
    - Generated `structure`s default to `deriving Repr, Inhabited` (when all fields have defaults) or `deriving Repr`, omitting `DecidableEq`, because a struct's value-vs-identity semantics is ambiguous.
    - Proof-side `DecidableEq` instances needed only for tactics or proofs live in proof files (derived from usage) rather than as proof-only annotations in `.bs` declarations; explicit `lean-deriving` remains supported only as a low-level override.
@@ -69,9 +70,9 @@ That created three soundness hazards:
 6. **`inout` value-threading and calling resolved container algorithms**:
    - Under value-threading, `mut-self` models an in-place first parameter by returning its updated value.
      Void `mut-self` algorithms continue to return `<SelfType>`,
-     while value-returning `mut-self` algorithms (such as an indexed `listRemove` returning a boolean flag alongside the filtered list) return `<RetType> × <SelfType>`, wrapping each returned value `v` as `(v, self)` and recording the product type in the symbol manifest.
-   - When `remove all` matches a two-argument `(Nat → α → Bool)` index-and-item predicate, `bikeshed2lean` lowers it to `Bikeshed2Lean.filterIdx` (with `@[simp]` lemmas `filterIdx_nil`, `filterIdx_const`, and `filterIdx_dropLast` in `Bikeshed2Lean/Loop.lean`).
-   - Across pure, `ParseM`, and `StepM` modes, when linked `append`, `prepend`, or `remove` (last item) steps target a `List` (not `String`, `StringLike`, refined `String`, or nominal `SeqLike`) and resolve to a matching two-explicit-param specification algorithm (such as Infra's `listAppend`, `listPrepend`, or indexed `mut-self` `listRemove`), `bikeshed2lean` emits a call to that resolved algorithm (projecting `.2` for pair-returning indexed removal) instead of hardcoding primitive `List` operators.
+     while value-returning `mut-self` algorithms return `<RetType> × <SelfType>`, wrapping each returned value `v` as `(v, self)` and recording the product type in the symbol manifest.
+   - Across pure, `ParseM`, and `StepM` modes, when linked `append`, `prepend`, or `remove` steps target a `List` (not `String`, `StringLike`, refined `String`, or nominal `SeqLike`) and resolve to a matching specification container algorithm,
+     `bikeshed2lean` emits a call to that resolved algorithm instead of hardcoding primitive `List` operators.
 7. **No mutated-alias warning**:
    - Do not add a heuristic mutated-alias compiler warning.
 8. **Future reference-identity modeling (opt-in per-algorithm-group `Store` monad)**:
@@ -83,4 +84,3 @@ That created three soundness hazards:
 - Writing `equals` on a plain `structure` without an opted-in `equality` definition fails Lean typechecking with a missing `BEq` instance.
 - Existing proofs over value types keep full `simp` ergonomics because `isIdentical` is `@[simp]`-reducible to `==` and `SeqLike` operations on `List α` reduce by `@[simp]` to standard `List` operations.
 - Downstream specifications using `ByteSequence` or `JSString` operate explicitly through `SeqLike` projections rather than transparent `List` unfolding.
-- The remaining narrow follow-up question—whether `Assert:` `ValueIdentity` checks should remain body-level vs. move into signatures—is tracked in workspace-level `OPEN_QUESTIONS.md`.

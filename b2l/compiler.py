@@ -24,7 +24,6 @@ from .codegen import (
     _resolve_plain_type_phrase,
     _resolve_sym_as_lean_type,
     _resolve_this_slot,
-    collect_assert_identity_exprs,
     compile_assert_prop,
     compile_declarative_definition,
     compile_state_machine_algorithm,
@@ -3397,12 +3396,6 @@ class SpecCompiler:
         def emit_one(fn_name: str, fn_params: list[ParamSpec], overrides: dict[str, str]) -> list[str]:
             ec = ExprCompiler(self.reg, self.source_name, inject_overrides=overrides)
             proof_ps = [p for p in fn_params if is_proof_param(p)]
-            lead_id_checks: list[str] = []
-            for ainfo in lead_assert_infos:
-                for id_e in collect_assert_identity_exprs(ainfo):
-                    if id_e not in lead_id_checks:
-                        lead_id_checks.append(id_e)
-            lead_id_lines = [f"let _ := Bikeshed2Lean.isIdentical ({e}) ({e})" for e in lead_id_checks]
             ic = ImperativeCompiler(
                 self.reg,
                 ec,
@@ -3432,7 +3425,7 @@ class SpecCompiler:
                 h_nm = f"h_assert_{idx_a + 1}"
                 init_env[f"_proof_ty_{idx_a + 1}"] = ainfo.prop
                 if ainfo.kind == "nonempty":
-                    init_env[f"_nonempty_hyp_{ainfo.meta['expr']}"] = h_nm
+                    init_env[f"_nonempty_hyp_{ainfo.meta['expr']}"] = f"(by simpa using {h_nm})"
                 elif ainfo.kind == "refined":
                     init_env[f"_refined_hyp_{ainfo.meta['expr']}"] = h_nm
                     init_env[f"_refined_ty_{ainfo.meta['expr']}"] = ainfo.meta["ref_sym"].refined_type or ""
@@ -3458,7 +3451,7 @@ class SpecCompiler:
                     ),
                     "input",
                 )
-                body_lines = lead_id_lines + ic.compile_body(stmts, init_env, init_types)
+                body_lines = ic.compile_body(stmts, init_env, init_types)
                 body_joined = "\n".join(body_lines)
                 eff_parse_binders = self._format_effective_binders(fn_params, body_joined, extra_used={input_p})
                 out = [
@@ -3489,7 +3482,7 @@ class SpecCompiler:
                 if ic.mut_self_returns_pair:
                     sym.return_type = full_ret
                 sym.type = format_fn_type(fn_params, full_ret)
-            body_lines = lead_id_lines + ic.compile_body(stmts, init_env, init_types)
+            body_lines = ic.compile_body(stmts, init_env, init_types)
             body_joined = "\n".join(body_lines)
             eff_binders = self._format_effective_binders(fn_params, body_joined)
             out = [

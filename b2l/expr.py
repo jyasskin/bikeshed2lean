@@ -3393,6 +3393,58 @@ class ExprCompiler:
             return arg_expr
         return self._maybe_refine_expr(arg_expr, src_ty, exp_ps[0].type, env)
 
+    @staticmethod
+    def _strip_outer_parens(s: str) -> str:
+        """Strip balanced redundant outer parentheses from a Lean expression string."""
+        s = s.strip()
+        while s.startswith("(") and s.endswith(")"):
+            depth = 0
+            balanced = True
+            for idx, ch in enumerate(s):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and idx < len(s) - 1:
+                        balanced = False
+                        break
+            if not balanced or depth != 0:
+                break
+            s = s[1:-1].strip()
+        return s
+
+    @classmethod
+    def _extract_is_identical_eq(cls, s: str) -> tuple[str, str, str] | None:
+        """Parse `Bikeshed2Lean.isIdentical (<lhs>) (<rhs>) = <true|false>` into `(lhs, rhs, want)`."""
+        s = cls._strip_outer_parens(s)
+        prefix = "Bikeshed2Lean.isIdentical "
+        if not s.startswith(prefix):
+            return None
+        rest = s[len(prefix) :].strip()
+        args: list[str] = []
+        for _ in range(2):
+            if not rest.startswith("("):
+                return None
+            depth = 0
+            end = -1
+            for idx, ch in enumerate(rest):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        end = idx
+                        break
+            if end < 0:
+                return None
+            args.append(rest[1:end].strip())
+            rest = rest[end + 1 :].strip()
+        if rest == "= true":
+            return args[0], args[1], "true"
+        if rest == "= false":
+            return args[0], args[1], "false"
+        return None
+
     def synthesize_call_proof_arg(
         self,
         proof_ty: str,
@@ -3405,33 +3457,77 @@ class ExprCompiler:
         goal = proof_ty
         for pnm, aexpr in param_map.items():
             goal = re.sub(rf"\b{re.escape(pnm)}\b", aexpr, goal)
-        # 1. Non-empty check `(<x>).val ≠ ""` when `x` has a wrapper type carrying `.nonEmpty`
-        m_ne = re.match(r"^\(?([A-Za-z_][A-Za-z0-9_'.]*)\)?\.val\s*≠\s*\"\"$", goal.strip())
-        if m_ne:
-            x_e = m_ne.group(1)
+        # 1. Non-empty check `Bikeshed2Lean.isIdentical (<x>) ("") = false` (or `(<x>).val ≠ ""`)
+        #    when `x` comes from a wrapper type carrying `.nonEmpty` or a local non-empty hypothesis
+        ident_goal = self._extract_is_identical_eq(goal)
+        ne_expr: str | None = None
+        is_ident_ne = False
+        if ident_goal is not None and ident_goal[1] == '""' and ident_goal[2] == "false":
+            ne_expr = self._strip_outer_parens(ident_goal[0])
+            is_ident_ne = True
+        else:
+            m_ne = re.match(r"^\(?([A-Za-z_][A-Za-z0-9_'.]*)\)?\.val\s*(?:≠|!=)\s*\"\"$", goal.strip())
+            if m_ne:
+                ne_expr = f"{m_ne.group(1)}.val"
+        if ne_expr is not None:
+            x_e = self._strip_outer_parens(ne_expr[:-4]) if ne_expr.endswith(".val") else ne_expr
+
+            def _wrap_ne(proof_expr: str) -> str:
+                if is_ident_ne:
+                    if proof_expr.startswith("(by "):
+                        return proof_expr
+                    return f"(by simpa [Bikeshed2Lean.isIdentical] using {proof_expr})"
+                return proof_expr if proof_expr.startswith("(") else f"({proof_expr})"
+
             for pnm, aexpr in param_map.items():
-                if aexpr == x_e:
+                a_clean = self._strip_outer_parens(aexpr)
+                if a_clean in (x_e, ne_expr):
                     x_ty = ty_map.get(pnm, "")
                     if self.reg.find_wrapper_type(x_ty) is not None:
-                        base_w = x_e[:-4] if x_e.endswith(".val") else x_e
-                        return f"({base_w}.nonEmpty)"
-            hne = env.get(f"_nonempty_hyp_{x_e}")
+                        base_w = a_clean[:-4] if a_clean.endswith(".val") else a_clean
+                        return _wrap_ne(f"{base_w}.nonEmpty")
+            hne = env.get(f"_nonempty_hyp_{x_e}") or env.get(f"_nonempty_hyp_{ne_expr}")
             if hne:
-                return hne
-            if x_e.endswith(".val"):
-                base_w = x_e[:-4]
-                if self.reg.find_wrapper_type(env.get(f"_ty_{base_w}", "")) is not None:
-                    return f"({base_w}.nonEmpty)"
-        # 2. Disjunction `A ∨ B ...` where a disjunct is a syntactic reflexivity `X = X`
-        disjs = [d.strip().strip("()") for d in goal.split("∨")]
+                return _wrap_ne(hne)
+            for cand in (x_e, ne_expr):
+                if cand.endswith(".val"):
+                    base_w = self._strip_outer_parens(cand[:-4])
+                    if self.reg.find_wrapper_type(env.get(f"_ty_{base_w}", "")) is not None:
+                        return _wrap_ne(f"{base_w}.nonEmpty")
+                elif self.reg.find_wrapper_type(env.get(f"_ty_{cand}", "")) is not None:
+                    return _wrap_ne(f"{cand}.nonEmpty")
+        # 2. Disjunction `A ∨ B ...` where a disjunct is syntactically reflexive
+        #    (`X = X` or `Bikeshed2Lean.isIdentical (X) (X) = true`)
+        disjs = [d.strip() for d in goal.split("∨")]
         if len(disjs) >= 2:
             for idx, d in enumerate(disjs):
-                parts = [x.strip() for x in d.split("=", 1)]
-                if len(parts) == 2 and parts[0] == parts[1]:
+                d_clean = self._strip_outer_parens(d)
+                leaf_proof: str | None = None
+                ident_d = self._extract_is_identical_eq(d_clean)
+                if ident_d is not None and ident_d[2] == "true":
+                    lhs_d = self._strip_outer_parens(ident_d[0])
+                    rhs_d = self._strip_outer_parens(ident_d[1])
+                    lhs_norm = re.sub(r"^some\s+\(([A-Za-z_][A-Za-z0-9_'.]*)\)$", r"some \1", lhs_d)
+                    rhs_norm = re.sub(r"^some\s+\(([A-Za-z_][A-Za-z0-9_'.]*)\)$", r"some \1", rhs_d)
+                    if lhs_norm == rhs_norm:
+                        # Closed constructors/literals reduce definitionally (`rfl`), whereas
+                        # symbolic variables (`a : Nat`) need `simp` via `LawfulBEq`.
+                        is_closed_const = bool(
+                            re.match(
+                                r'^(?:true|false|none|\d+|"[^"]*"|\'[^\']*\'|(?:some\s+)?[A-Z][A-Za-z0-9_.\']*)$',
+                                lhs_norm,
+                            )
+                        )
+                        leaf_proof = "rfl" if is_closed_const else "(by first | rfl | simp [Bikeshed2Lean.isIdentical])"
+                else:
+                    parts = [x.strip() for x in d_clean.split("=", 1)]
+                    if len(parts) == 2 and parts[0] == parts[1]:
+                        leaf_proof = "rfl"
+                if leaf_proof is not None:
                     if idx == 0:
-                        return "(Or.inl rfl)"
-                    # Construct right-nested Or.inr ... (Or.inl rfl) / Or.inr rfl
-                    term = "rfl" if idx == len(disjs) - 1 else "Or.inl rfl"
+                        return f"(Or.inl {leaf_proof})"
+                    # Construct right-nested Or.inr ... (Or.inl leaf) / Or.inr leaf
+                    term = leaf_proof if idx == len(disjs) - 1 else f"Or.inl {leaf_proof}"
                     for _ in range(idx):
                         term = f"Or.inr ({term})"
                     return f"({term})"
@@ -3501,11 +3597,21 @@ class ExprCompiler:
                         f"| none => (first | (simp_all +zetaDelta; done) | (dup_prop_hyps; (try simp +zetaDelta at *); (try simp_all +zetaDelta); done)) "
                         f"| some _b => (first | (simp_all +zetaDelta [{all_s}]; done) | (dup_prop_hyps; (try simp +zetaDelta [{all_s}] at *); (try simp_all +zetaDelta); done)))"
                     )
-        # Fallback for disjunctions containing `<lhs> = <rhs>` where `<lhs>` has custom non-`LawfulBEq` `BEq` (`cases _hc : <lhs>`)
-        first_disj = disjs[0] if disjs else goal.strip()
-        m_eq_lhs = re.match(r"^([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*=", first_disj)
-        if m_eq_lhs and len(disjs) >= 2:
-            lhs_e = m_eq_lhs.group(1)
+        # Fallback for disjunctions containing `<lhs> = <rhs>` or `Bikeshed2Lean.isIdentical (<lhs>) (<rhs>) = ...`
+        # where `<lhs>` has custom non-`LawfulBEq` `BEq` (`cases _hc : <lhs>`)
+        first_disj = self._strip_outer_parens(disjs[0]) if disjs else goal.strip()
+        lhs_e_fb: str | None = None
+        ident_fb = self._extract_is_identical_eq(first_disj)
+        if ident_fb is not None:
+            cand_lhs = self._strip_outer_parens(ident_fb[0])
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*$", cand_lhs):
+                lhs_e_fb = cand_lhs
+        else:
+            m_eq_lhs = re.match(r"^([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*=", first_disj)
+            if m_eq_lhs:
+                lhs_e_fb = m_eq_lhs.group(1)
+        if lhs_e_fb and len(disjs) >= 2:
+            lhs_e = lhs_e_fb
             case_close_arms: list[str] = [
                 "(simp_all +zetaDelta; done)",
                 "(simp_all +zetaDelta [BEq.beq]; done)",
