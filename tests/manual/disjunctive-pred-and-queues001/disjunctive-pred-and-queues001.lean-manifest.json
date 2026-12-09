@@ -870,7 +870,7 @@
           "raw_binder": "(m : ModeTag)"
         },
         {
-          "name": "h_assert_1",
+          "name": "precondition",
           "type": "Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.fallback) = false \u2227 isWideMode m = false"
         }
       ],

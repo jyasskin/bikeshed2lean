@@ -30,32 +30,32 @@ def defaultTag : String :=
   "ok"
 
 /-- Compiled from `constants-and-sets001.bs`:L23 (`#digit-rune`). -/
-def isDigitRune (c : Char) : Bool :=
-  (0x0030 ≤ c.toNat && c.toNat ≤ 0x0039)
+def isDigitRune (char : Char) : Bool :=
+  (0x0030 ≤ char.toNat && char.toNat ≤ 0x0039)
 
 /-- Compiled from `constants-and-sets001.bs`:L24 (`#small-rune`). -/
-def isSmallRune (c : Char) : Bool :=
-  c == '!' || isDigitRune c
+def isSmallRune (char : Char) : Bool :=
+  char == '!' || isDigitRune char
 
 /-- Compiled from `constants-and-sets001.bs`:L25 (`#nonzero-digit`). -/
-def isNonzeroDigitRune (c : Char) : Bool :=
-  (isDigitRune c && c != '0')
+def isNonzeroDigitRune (char : Char) : Bool :=
+  (isDigitRune char && char != '0')
 
 /-- Compiled from `constants-and-sets001.bs`:L26 (`#low-byte`). -/
-def isLowByte (b : UInt8) : Bool :=
-  (0x00 ≤ b && b ≤ 0x1F) || b == 0x7F
+def isLowByte (byte : UInt8) : Bool :=
+  (0x00 ≤ byte && byte ≤ 0x1F) || byte == 0x7F
 
 /-- Compiled from `constants-and-sets001.bs`:L27 (`#high-rune`). -/
 def isHighRune {C : Type} [CharLike C] (c : C) : Bool :=
   CharLike.toNat c == 0x0009 || CharLike.toNat c == 0x000A || CharLike.toNat c == 0x10000
 
 /-- Compiled from `constants-and-sets001.bs`:L30 (`#base-band`). -/
-def isBaseBand (c : Char) : Bool :=
-  isDigitRune c || c == '-'
+def isBaseBand (char : Char) : Bool :=
+  isDigitRune char || char == '-'
 
 /-- Compiled from `constants-and-sets001.bs`:L31 (`#ext-band`). -/
-def isExtendedBand (c : Char) : Bool :=
-  isBaseBand c || c == '+'
+def isExtendedBand (char : Char) : Bool :=
+  isBaseBand char || char == '+'
 
 /-- Set family enum generated from `constants-and-sets001.bs` `TokenBand` set-family definitions. -/
 inductive TokenBand where
@@ -70,8 +70,8 @@ def TokenBand.contains : TokenBand → Char → Bool
   | .extended => isExtendedBand
 
 /-- Compiled from `constants-and-sets001.bs`:L33 (`#check-digit`). -/
-def checkDigit (c : Char) : Bool :=
-  isDigitRune c
+def checkDigit (char : Char) : Bool :=
+  isDigitRune char
 
 end SynthSets
 

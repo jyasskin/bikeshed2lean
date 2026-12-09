@@ -17,91 +17,103 @@ Contains zero specification-specific names or definitions.
 namespace Bikeshed2Lean
 
 /-- Abstraction for character-like element types with numeric code values. -/
-class CharLike (C : Type) extends ValueIdentity C, Inhabited C where
+class CharLike (Elem : Type) extends ValueIdentity Elem, Inhabited Elem where
   /-- Numeric code value of the character-like element. -/
-  toNat : C → Nat
+  toNat : Elem → Nat
   /-- Construct an element from its numeric code value (total; out-of-range
       inputs map to a safe default rather than wrapping modularly). -/
-  ofNat : Nat → C
-  /-- Embed a Lean `Char` into `C`. -/
-  ofChar : Char → C := fun c => ofNat c.toNat
+  ofNat : Nat → Elem
+  /-- Embed a Lean `Char` into `Elem`. -/
+  ofChar : Char → Elem := fun char => ofNat char.toNat
 
-/-- Abstraction for string-like sequences whose logical elements have type `C`
-    (determined functionally from `S` via `outParam`). -/
-class StringLike (S : Type) (C : outParam Type) extends ValueIdentity S, Inhabited S where
+/-- Abstraction for string-like sequences whose logical elements have type `Elem`
+    (determined functionally from `Seq` via `outParam`). -/
+class StringLike (Seq : Type) (Elem : outParam Type) extends ValueIdentity Seq, Inhabited Seq where
   /-- Decode a sequence into its list of logical elements. -/
-  toChars : S → List C
+  toChars : Seq → List Elem
   /-- Encode a list of logical elements back into a sequence. -/
-  ofChars : List C → S
+  ofChars : List Elem → Seq
   /-- Empty sequence. -/
-  empty : S := ofChars []
+  empty : Seq := ofChars []
   /-- Append a single logical element to the end of a sequence. -/
-  push : S → C → S := fun s c => ofChars (toChars s ++ [c])
+  push : Seq → Elem → Seq := fun seq char => ofChars (toChars seq ++ [char])
   /-- Prepend a single logical element to the start of a sequence. -/
-  prepend : C → S → S := fun c s => ofChars (c :: toChars s)
-  /-- Join a list of sequences separated by `sep`. -/
-  intercalate : S → List S → S :=
-    fun sep xs => ofChars (List.intercalate (toChars sep) (xs.map toChars))
+  prepend : Elem → Seq → Seq := fun char seq => ofChars (char :: toChars seq)
+  /-- Join a list of sequences using the first argument as separator between adjacent items. -/
+  intercalate : Seq → List Seq → Seq :=
+    fun separator parts => ofChars (List.intercalate (toChars separator) (parts.map toChars))
 
+/-- Standard `CharLike` instance for Lean's native `Char`. -/
 instance : CharLike Char where
   toNat := Char.toNat
   ofNat := Char.ofNat
   ofChar := id
 
+/-- Standard `StringLike` instance for Lean's native `String`. -/
 instance : StringLike String Char where
   toChars := String.toList
   ofChars := String.ofList
   empty := ""
   push := String.push
-  prepend := fun c s => String.singleton c ++ s
+  prepend := fun char str => String.singleton char ++ str
   intercalate := String.intercalate
 
-@[simp] theorem CharLike.toNat_char (c : Char) :
-    CharLike.toNat c = c.toNat := rfl
+/-- `CharLike.toNat` on a native `Char` reduces to `Char.toNat`. -/
+@[simp] theorem CharLike.toNat_char (char : Char) :
+    CharLike.toNat char = char.toNat := rfl
 
-@[simp] theorem CharLike.ofNat_char (n : Nat) :
-    CharLike.ofNat n = Char.ofNat n := rfl
+/-- `CharLike.ofNat` targeting `Char` reduces to `Char.ofNat`. -/
+@[simp] theorem CharLike.ofNat_char (code : Nat) :
+    CharLike.ofNat code = Char.ofNat code := rfl
 
-@[simp] theorem CharLike.ofChar_char (c : Char) :
-    CharLike.ofChar c = c := rfl
+/-- `CharLike.ofChar` targeting `Char` is the identity. -/
+@[simp] theorem CharLike.ofChar_char (char : Char) :
+    CharLike.ofChar char = char := rfl
 
-@[simp] theorem StringLike.toChars_string (s : String) :
-    StringLike.toChars s = s.toList := rfl
+/-- `StringLike.toChars` on a native `String` reduces to `String.toList`. -/
+@[simp] theorem StringLike.toChars_string (str : String) :
+    StringLike.toChars str = str.toList := rfl
 
-@[simp] theorem StringLike.ofChars_string (cs : List Char) :
-    StringLike.ofChars cs = String.ofList cs := rfl
+/-- `StringLike.ofChars` targeting `String` reduces to `String.ofList`. -/
+@[simp] theorem StringLike.ofChars_string (chars : List Char) :
+    StringLike.ofChars chars = String.ofList chars := rfl
 
+/-- The empty `StringLike` value for `String` is `""`. -/
 @[simp] theorem StringLike.empty_string :
     (StringLike.empty : String) = "" := rfl
 
-@[simp] theorem StringLike.push_string (s : String) (c : Char) :
-    StringLike.push s c = s.push c := rfl
+/-- `StringLike.push` on a native `String` reduces to `String.push`. -/
+@[simp] theorem StringLike.push_string (str : String) (char : Char) :
+    StringLike.push str char = str.push char := rfl
 
-@[simp] theorem StringLike.prepend_string (c : Char) (s : String) :
-    StringLike.prepend c s = String.singleton c ++ s := rfl
+/-- `StringLike.prepend` on a native `String` prepends a single-character string. -/
+@[simp] theorem StringLike.prepend_string (char : Char) (str : String) :
+    StringLike.prepend char str = String.singleton char ++ str := rfl
 
-@[simp] theorem StringLike.intercalate_string (sep : String) (xs : List String) :
-    StringLike.intercalate sep xs = String.intercalate sep xs := rfl
+/-- `StringLike.intercalate` on native `String`s reduces to `String.intercalate`. -/
+@[simp] theorem StringLike.intercalate_string (separator : String) (parts : List String) :
+    StringLike.intercalate separator parts = String.intercalate separator parts := rfl
 
 /-- Decode any `StringLike` sequence whose elements have `CharLike` numeric code values
     into a Lean `String`. -/
-def StringLike.toString {S C : Type} [StringLike S C] [CharLike C] (s : S) : String :=
-  String.ofList ((StringLike.toChars s).map (fun c => Char.ofNat (CharLike.toNat c)))
+def StringLike.toString {Seq Elem : Type} [StringLike Seq Elem] [CharLike Elem] (seq : Seq) : String :=
+  String.ofList ((StringLike.toChars seq).map (fun elem => Char.ofNat (CharLike.toNat elem)))
 
-@[simp] theorem StringLike.toString_string (s : String) :
-    StringLike.toString s = s := by
+/-- Converting a native `String` via `StringLike.toString` returns it unchanged. -/
+@[simp] theorem StringLike.toString_string (str : String) :
+    StringLike.toString str = str := by
   simp [StringLike.toString]
 
 /-- Converting any 8-bit unsigned integer to `Char` preserves its numeric value. -/
-@[simp] theorem char_ofNat_uint8_toNat (b : UInt8) :
-    (Char.ofNat b.toNat).toNat = b.toNat := by
-  have hb : b.toNat < 256 := b.toNat_lt
-  have hvalid : Nat.isValidChar b.toNat := Or.inl (by omega)
-  simp [Char.ofNat, hvalid, Char.ofNatAux, Char.toNat]
+@[simp] theorem char_ofNat_uint8_toNat (byte : UInt8) :
+    (Char.ofNat byte.toNat).toNat = byte.toNat := by
+  have byteBound : byte.toNat < 256 := byte.toNat_lt
+  have validChar : Nat.isValidChar byte.toNat := Or.inl (by omega)
+  simp [Char.ofNat, validChar, Char.ofNatAux, Char.toNat]
 
 /-- Order comparison on `UInt8` reduces directly to `Nat` comparison on `.toNat`. -/
-theorem uint8_le_iff_toNat (a b : UInt8) :
-    (a ≤ b) ↔ a.toNat ≤ b.toNat :=
+theorem uint8_le_iff_toNat (left right : UInt8) :
+    (left ≤ right) ↔ left.toNat ≤ right.toNat :=
   UInt8.le_iff_toNat_le
 
 end Bikeshed2Lean

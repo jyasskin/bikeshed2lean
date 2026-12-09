@@ -72,11 +72,21 @@ class GrammarCompiler:
         # Maps rule sym.id -> additive weight `plus K` parsed from measure definitions
         self.measure_weights: dict[str, int] = {}
         self.ctx_origin_lines: dict[str, int] = {}
-        self._fresh = 0
 
-    def _f(self, pfx: str) -> str:
-        self._fresh += 1
-        return f"{pfx}{self._fresh}"
+    @staticmethod
+    def _alloc_var(base: str, used: frozenset[str], *, sibling_total: int = 1, sibling_idx: int = 1) -> str:
+        """Pick a descriptive existential variable name, appending a small 1-based index only on collision or sibling multiplicity."""
+        if sibling_total > 1:
+            n = sibling_idx
+            while f"{base}{n}" in used:
+                n += 1
+            return f"{base}{n}"
+        if base not in used:
+            return base
+        n = 2
+        while f"{base}{n}" in used:
+            n += 1
+        return f"{base}{n}"
 
     def add_rule(
         self,
@@ -598,7 +608,7 @@ class GrammarCompiler:
                     dd_p = direct_children(ch, "p", self.ignored)
                     dd_toks = tokenize_inline(dd_p[0] if dd_p else ch, self.ignored)
                     dd_g = self._parse_inline(entry, dd_toks, el_line(ch) or line)
-                    cond_expr = self._compile_switch_dt_cond(dt_toks, f"bv.{field_name}", prev_conds, el_line(cur_dt) or line, val_ty=field_ty)
+                    cond_expr = self._compile_switch_dt_cond(dt_toks, f"ctxVal.{field_name}", prev_conds, el_line(cur_dt) or line, val_ty=field_ty)
                     if not (len(dt_toks) == 1 and dt_toks[0].kind == "text" and dt_toks[0].val.strip().lower() in ("anything else", "otherwise")):
                         prev_conds.append(cond_expr)
                     branches.append(GExpr("guard_ctx_cond", {"param": ctx_p.name, "cond": cond_expr, "body": dd_g}))
@@ -620,8 +630,8 @@ class GrammarCompiler:
                 call_args = " ".join(pargs + [s_arg])
                 return f"{fn} {call_args}"
             r_pred = self.reg.ref_for_lean(ref_sym)
-            call_args = " ".join(pargs + [f"⟨{s_arg}, _h⟩"])
-            return f"(if _h : {r_pred} ({s_arg}) = true then {fn} {call_args} else false)"
+            call_args = " ".join(pargs + [f"⟨{s_arg}, isValid⟩"])
+            return f"(if isValid : {r_pred} ({s_arg}) = true then {fn} {call_args} else false)"
         arg_expr = f"{s_arg}.val" if (val_ref is not None and (val_ref.refined_base or "String") == "String" and last_ty == "String") else s_arg
         call_args = " ".join(pargs + [arg_expr])
         return f"{fn} {call_args}"
@@ -706,7 +716,7 @@ class GrammarCompiler:
                                 "guard_ctx_cond",
                                 {
                                     "param": ctx_p.name,
-                                    "cond": f"{pred_fn} bv = {want}",
+                                    "cond": f"{pred_fn} ctxVal = {want}",
                                     "body": self._parse_inline(entry, sub, line),
                                 },
                             )
@@ -1065,14 +1075,14 @@ class GrammarCompiler:
                 rsym = self.reg.resolve_tok(t, line, required=True)
                 assert rsym is not None
                 if rsym.kind in ("set", "predicate"):
-                    pred_parts.append(f"{self.reg.ref_for_lean(rsym)} c")
+                    pred_parts.append(f"{self.reg.ref_for_lean(rsym)} char")
         for c in cps:
-            pred_parts.append(f"c == {lean_char(c)}")
+            pred_parts.append(f"char == {lean_char(c)}")
         if not pred_parts:
             return "(fun _ => false)"
-        if len(pred_parts) == 1 and pred_parts[0].endswith(" c") and "==" not in pred_parts[0]:
-            return pred_parts[0][:-2]
-        return f"(fun c => {' || '.join(pred_parts)})"
+        if len(pred_parts) == 1 and pred_parts[0].endswith(" char") and "==" not in pred_parts[0]:
+            return pred_parts[0][:-5]
+        return f"(fun char => {' || '.join(pred_parts)})"
 
     def _parse_char_class_toks(self, toks: list[Tok], line: int) -> list[str]:
         preds: list[str] = []
@@ -1116,7 +1126,9 @@ class GrammarCompiler:
         for sid in ordered:
             e = self.entries[sid]
             assert e.ast is not None
-            all_params = list(e.ctx_params) + list(e.local_params) + [ParamSpec(name="s", type="String")]
+            used_prefix = {p.name for p in e.ctx_params} | {p.name for p in e.local_params}
+            input_var = "str" if "input" in used_prefix else "input"
+            all_params = list(e.ctx_params) + list(e.local_params) + [ParamSpec(name=input_var, type="String")]
             e.sym.context_params = list(e.ctx_params)
             e.sym.params = all_params
             e.sym.return_type = "Prop"
@@ -1124,7 +1136,8 @@ class GrammarCompiler:
 
             binders = " ".join(p.to_lean_binder() for p in all_params)
             local_var = e.local_params[0].name if e.local_params else None
-            prop_str = self._compile_gexpr(e.ast, "s", e, local_var=local_var)
+            init_used = frozenset(p.name for p in all_params)
+            prop_str = self._compile_gexpr(e.ast, input_var, e, local_var=local_var, used=init_used)
             blocks.append(
                 [
                     f"/-- Compiled from `{self.source}`:L{e.line} (`#{e.sym.id}`). -/",
@@ -1156,6 +1169,7 @@ class GrammarCompiler:
         cur: GrammarRuleEntry,
         *,
         local_var: str | None = None,
+        used: frozenset[str] = frozenset(),
     ) -> str:
         k = g.kind
         if k == "lit":
@@ -1190,10 +1204,11 @@ class GrammarCompiler:
             return cond
         if k == "char_rep":
             pred_body = " || ".join(g.data["preds"])
+            v = self._alloc_var("char", used)
+            pred_renamed = re.sub(r"\bc\b", v, pred_body)
             if g.data["min"] == 1 and g.data["max"] == 1:
-                v = self._f("ch")
-                return f"∃ {v} : Char, {s_var} = String.singleton {v} ∧ ({pred_body.replace(' c', ' ' + v)}) = true"
-            base = f"∀ c ∈ {s_var}.toList, ({pred_body}) = true"
+                return f"∃ {v} : Char, {s_var} = String.singleton {v} ∧ ({pred_renamed}) = true"
+            base = f"∀ {v} ∈ {s_var}.toList, ({pred_renamed}) = true"
             if g.data["min"] >= 1:
                 return f"{s_var} ≠ \"\" ∧ ({base})"
             return base
@@ -1226,17 +1241,19 @@ class GrammarCompiler:
                     conds.append(f"{s_var} {op} {lean_str(lit)}")
             return " ∧ ".join(conds)
         if k == "alt":
-            parts = [f"({self._compile_gexpr(b, s_var, cur, local_var=local_var)})" for b in g.data["branches"]]
+            parts = [f"({self._compile_gexpr(b, s_var, cur, local_var=local_var, used=used)})" for b in g.data["branches"]]
             return " ∨ ".join(parts)
         if k == "opt":
-            return f"{s_var} = \"\" ∨ ({self._compile_gexpr(g.data['body'], s_var, cur)})"
+            return f"{s_var} = \"\" ∨ ({self._compile_gexpr(g.data['body'], s_var, cur, used=used)})"
         if k == "repeat":
             elem = g.data["elem"]
             sep = g.data["sep"]
             min_n = g.data["min"]
             max_n = g.data["max"]
-            xs = self._f("parts")
-            p = self._f("p")
+            xs = self._alloc_var("segments", used)
+            used_after_xs = used | {xs}
+            p = self._alloc_var("segment", used_after_xs)
+            used_inner = used_after_xs | {p}
             clauses: list[str] = []
             if min_n == max_n and min_n is not None:
                 clauses.append(f"{xs}.length = {min_n}")
@@ -1244,7 +1261,7 @@ class GrammarCompiler:
                 clauses.append(f"{xs}.length = {local_var}")
             elif min_n >= 1:
                 clauses.append(f"{xs}.length ≥ {min_n}")
-            elem_p = self._compile_gexpr(elem, p, cur)
+            elem_p = self._compile_gexpr(elem, p, cur, used=used_inner)
             clauses.append(f"(∀ {p} ∈ {xs}, {elem_p})")
             clauses.append(f"{s_var} = String.ofList (List.intercalate [{lean_char(ord(sep))}] ({xs}.map String.toList))")
             if local_var is not None and min_n >= 1:
@@ -1263,57 +1280,69 @@ class GrammarCompiler:
                 for it in items
             )
             use_weighted_sub = weight is not None and has_local_ref
+            non_lit_count = sum(1 for it in items if it.kind != "lit")
             vars_: list[str] = []
+            item_vars: list[tuple[GExpr, str | None]] = []
+            cur_used = set(used)
+            sib_idx = 0
+            for it in items:
+                if it.kind == "lit":
+                    item_vars.append((it, None))
+                    continue
+                sib_idx += 1
+                vi = self._alloc_var("part", frozenset(cur_used), sibling_total=non_lit_count, sibling_idx=sib_idx)
+                cur_used.add(vi)
+                vars_.append(vi)
+                item_vars.append((it, vi))
+            inner_used = frozenset(cur_used)
             seq_conds: list[str] = []
             lit_strs: list[str] = []
             rem_arg = f"({local_var} - {weight})" if use_weighted_sub else None
-            for it in items:
-                if it.kind == "lit":
+            for it, vi in item_vars:
+                if vi is None:
                     lit_strs.append(lean_str(it.data["str"]))
                     continue
-                vi = self._f("s")
-                vars_.append(vi)
                 lit_strs.append(vi)
                 if use_weighted_sub and it.kind == "ref" and self.entries[it.data["target_id"]].local_params:
                     seq_conds.append(self._call_rule(it.data["target_id"], vi, rem_arg))
                 else:
-                    seq_conds.append(f"({self._compile_gexpr(it, vi, cur)})")
+                    seq_conds.append(f"({self._compile_gexpr(it, vi, cur, used=inner_used)})")
             if not vars_:
                 return f"{s_var} = " + " ++ ".join(lit_strs)
             q_vars = [f"({v} : String)" for v in vars_]
             prefix_w = f"{local_var} ≥ {weight + 1} ∧ " if use_weighted_sub and weight is not None else ""
             return prefix_w + "∃ " + " ".join(q_vars) + ", " + " ∧ ".join(seq_conds + [f"{s_var} = " + " ++ ".join(lit_strs)])
         if k == "filter_not_prefix":
-            base_p = self._compile_gexpr(g.data["base"], s_var, cur)
+            base_p = self._compile_gexpr(g.data["base"], s_var, cur, used=used)
             pref = g.data["prefix_expr"] if "prefix_expr" in g.data else lean_str(g.data["prefix_lit"])
             return f"({base_p}) ∧ {s_var}.startsWith {pref} = false"
         if k == "filter_not_prefix_g":
-            base_p = self._compile_gexpr(g.data["base"], s_var, cur)
-            pre = self._f("pre")
-            post = self._f("post")
-            pref_p = self._compile_gexpr(g.data["prefix"], pre, cur)
+            base_p = self._compile_gexpr(g.data["base"], s_var, cur, used=used)
+            pre = self._alloc_var("leading", used)
+            post = self._alloc_var("rest", used | {pre})
+            pref_p = self._compile_gexpr(g.data["prefix"], pre, cur, used=used | {pre, post})
             return f"({base_p}) ∧ ¬(∃ ({pre} : String) ({post} : String), ({pref_p}) ∧ {s_var} = {pre} ++ {post})"
         if k == "filter_first_not":
-            base_p = self._compile_gexpr(g.data["base"], s_var, cur)
+            base_p = self._compile_gexpr(g.data["base"], s_var, cur, used=used)
             return f"({base_p}) ∧ {s_var}.toList.head? ≠ some {lean_char(g.data['cp'])}"
         if k == "filter_not_preds":
-            base_p = self._compile_gexpr(g.data["base"], s_var, cur)
+            base_p = self._compile_gexpr(g.data["base"], s_var, cur, used=used)
             negs = [f"{self._call_bool_pred(ps, s_var)} = false" for ps in g.data["preds"]]
             return f"({base_p}) ∧ " + " ∧ ".join(negs)
         if k == "guard_nonnull":
             p = g.data["param"]
-            inner = self._compile_gexpr(g.data["body"], s_var, cur, local_var=local_var)
+            inner = self._compile_gexpr(g.data["body"], s_var, cur, local_var=local_var, used=used)
             return f"{p}.isSome = true ∧ ({inner})"
         if k == "guard_ctx_cond":
             p = g.data["param"]
             cond = g.data["cond"]
-            inner = self._compile_gexpr(g.data["body"], s_var, cur, local_var=local_var)
-            return f"(∃ bv, {p} = some bv ∧ ({cond}) ∧ ({inner}))"
+            inner = self._compile_gexpr(g.data["body"], s_var, cur, local_var=local_var, used=used | {"ctxVal"})
+            return f"(∃ ctxVal, {p} = some ctxVal ∧ ({cond}) ∧ ({inner}))"
         if k == "measure_split":
-            pre_v = self._f("pre")
-            post_v = self._f("post")
-            n1 = self._f("n")
-            n2 = self._f("n")
+            pre_v = self._alloc_var("before", used)
+            post_v = self._alloc_var("after", used | {pre_v})
+            n1 = self._alloc_var("count", used | {pre_v, post_v}, sibling_total=2, sibling_idx=1)
+            n2 = self._alloc_var("count", used | {pre_v, post_v, n1}, sibling_total=2, sibling_idx=2)
             pre_call = self._call_rule(g.data["pre_id"], pre_v, n1)
             post_calls = [f"({self._call_rule(pid, post_v, n2)})" for pid in g.data["post_ids"]]
             post_disj = " ∨ ".join(post_calls)
@@ -1326,9 +1355,9 @@ class GrammarCompiler:
             )
         if k == "switch":
             default_g = g.data.get("default")
-            acc = self._compile_gexpr(default_g, s_var, cur, local_var=local_var) if default_g is not None else "False"
+            acc = self._compile_gexpr(default_g, s_var, cur, local_var=local_var, used=used) if default_g is not None else "False"
             for cond_e, body_g in reversed(g.data["cases"]):
-                body_p = self._compile_gexpr(body_g, s_var, cur, local_var=local_var)
+                body_p = self._compile_gexpr(body_g, s_var, cur, local_var=local_var, used=used)
                 acc = f"(if {cond_e} then ({body_p}) else ({acc}))"
             return acc
         raise CompileError(f"Unsupported GExpr kind {k!r}", source=self.source, line=cur.line)

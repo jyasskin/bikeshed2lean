@@ -163,7 +163,7 @@
       "type": "Char \u2192 Bool",
       "params": [
         {
-          "name": "c",
+          "name": "char",
           "type": "Char"
         }
       ],
@@ -208,7 +208,7 @@
       "type": "Char \u2192 Bool",
       "params": [
         {
-          "name": "c",
+          "name": "char",
           "type": "Char"
         }
       ],
@@ -247,7 +247,7 @@
       "type": "Char \u2192 Bool",
       "params": [
         {
-          "name": "c",
+          "name": "char",
           "type": "Char"
         }
       ],
@@ -286,7 +286,7 @@
       "type": "UInt8 \u2192 Bool",
       "params": [
         {
-          "name": "b",
+          "name": "byte",
           "type": "UInt8"
         }
       ],
@@ -423,7 +423,7 @@
       "type": "Char \u2192 Bool",
       "params": [
         {
-          "name": "c",
+          "name": "char",
           "type": "Char"
         }
       ],
@@ -464,7 +464,7 @@
       "type": "Char \u2192 Bool",
       "params": [
         {
-          "name": "c",
+          "name": "char",
           "type": "Char"
         }
       ],
@@ -505,7 +505,7 @@
       "type": "Char \u2192 Bool",
       "params": [
         {
-          "name": "c",
+          "name": "char",
           "type": "Char"
         }
       ],

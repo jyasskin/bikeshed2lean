@@ -13,570 +13,630 @@ namespace Bikeshed2Lean
 
 /-! ## Structured Loop Control Flow -/
 
-/-- Step outcome for structured loops supporting `continue` (`next`), `break` (`stop`),
-    and early `return` (`ret`). -/
-inductive LoopStep (σ ρ : Type) where
-  | next (s : σ)
-  | stop (s : σ)
-  | ret (r : ρ)
+/-- Outcome of executing a `for`-each or `while` loop that may return early
+    from the enclosing algorithm. -/
+inductive LoopOutcome (Ret State : Type) where
+  /-- The loop exited early via a `return` statement inside its body. -/
+  | earlyReturn (value : Ret)
+  /-- The loop finished normally (either reaching the end or via `break`), yielding updated state. -/
+  | completed (state : State)
+  deriving Repr, DecidableEq
+
+/-- Step outcome returned by a single iteration of a structured `for each` loop. -/
+inductive LoopStep (State Ret : Type) where
+  /-- Proceed to the next iteration with updated loop state (`continue`). -/
+  | next (state : State)
+  /-- Exit the loop normally with the current state (`break`). -/
+  | stop (state : State)
+  /-- Exit both the loop and the enclosing algorithm immediately (`return value`). -/
+  | ret (value : Ret)
 
 /-- Total structural `for each` loop combinator over a list. -/
-def forEachLoop {α σ ρ : Type} (xs : List α) (body : α → σ → LoopStep σ ρ) (s : σ) :
-    Except ρ σ :=
-  match xs with
-  | [] => .ok s
-  | x :: rest =>
-      match body x s with
-      | .next s' => forEachLoop rest body s'
-      | .stop s' => .ok s'
-      | .ret r => .error r
+def forEachLoop {Elem State Ret : Type} (items : List Elem)
+    (body : Elem → State → LoopStep State Ret) (state : State) :
+    LoopOutcome Ret State :=
+  match items with
+  | [] => .completed state
+  | item :: rest =>
+      match body item state with
+      | .next nextState => forEachLoop rest body nextState
+      | .stop finalState => .completed finalState
+      | .ret value => .earlyReturn value
 
 /-- Total monadic `for each` loop combinator over a list. -/
-def forEachLoopM {m : Type → Type} [Monad m] {α σ ρ : Type}
-    (xs : List α) (body : α → σ → m (LoopStep σ ρ)) (s : σ) : m (Except ρ σ) :=
-  match xs with
-  | [] => pure (.ok s)
-  | x :: rest => do
-      match ← body x s with
-      | .next s' => forEachLoopM rest body s'
-      | .stop s' => pure (.ok s')
-      | .ret r => pure (.error r)
+def forEachLoopM {m : Type → Type} [Monad m] {Elem State Ret : Type}
+    (items : List Elem) (body : Elem → State → m (LoopStep State Ret)) (state : State) :
+    m (LoopOutcome Ret State) :=
+  match items with
+  | [] => pure (.completed state)
+  | item :: rest => do
+      match ← body item state with
+      | .next nextState => forEachLoopM rest body nextState
+      | .stop finalState => pure (.completed finalState)
+      | .ret value => pure (.earlyReturn value)
 
-/-- Total indexed `for each` loop combinator supporting skipping `k` subsequent items
-    via structural recursion on the remaining list. -/
-def forEachSkipLoopAux {α σ ρ : Type} (body : Nat → α → σ → LoopStep (σ × Nat) ρ) :
-    List α → Nat → Nat → σ → Except ρ σ
-  | [], _, _, s => .ok s
-  | _ :: xs, idx, skip + 1, s => forEachSkipLoopAux body xs (idx + 1) skip s
-  | x :: xs, idx, 0, s =>
-      match body idx x s with
-      | .next (s', skip) => forEachSkipLoopAux body xs (idx + 1) skip s'
-      | .stop (s', _) => .ok s'
-      | .ret r => .error r
+/-- Auxiliary structural `for each` loop combinator supporting skipping `skipCount`
+    subsequent items while tracking the zero-based item index. -/
+def forEachSkipLoopAux {Elem State Ret : Type}
+    (body : Nat → Elem → State → LoopStep (State × Nat) Ret) :
+    List Elem → Nat → Nat → State → LoopOutcome Ret State
+  | [], _, _, state => .completed state
+  | _ :: rest, index, skipCount + 1, state =>
+      forEachSkipLoopAux body rest (index + 1) skipCount state
+  | item :: rest, index, 0, state =>
+      match body index item state with
+      | .next (nextState, skipCount) =>
+          forEachSkipLoopAux body rest (index + 1) skipCount nextState
+      | .stop (finalState, _) => .completed finalState
+      | .ret value => .earlyReturn value
 
-/-- Total indexed `for each` loop combinator starting at index `0`. -/
-def forEachSkipLoop {α σ ρ : Type} (xs : List α)
-    (body : Nat → α → σ → LoopStep (σ × Nat) ρ) (s : σ) : Except ρ σ :=
-  forEachSkipLoopAux body xs 0 0 s
+/-- Total indexed `for each` loop combinator starting at index `0`.
+Each iteration returns `(nextState, skipCount)` inside `LoopStep.next` to advance past
+`skipCount` following items (for spec steps like "skip the next two bytes"). -/
+def forEachSkipLoop {Elem State Ret : Type} (items : List Elem)
+    (body : Nat → Elem → State → LoopStep (State × Nat) Ret) (state : State) :
+    LoopOutcome Ret State :=
+  forEachSkipLoopAux body items 0 0 state
 
-/-- Progress-carrying stateful queue consumer: consumes from an input queue `List α`,
-    produces output items `List β`, optionally reports an error/signal `Option γ`,
+/-- Progress-carrying stateful queue consumer: consumes from an input queue `List InElem`,
+    produces output items `List OutElem`, optionally reports an error/signal `Option Err`,
     and guarantees the remaining queue never grows and strictly shrinks whenever an
     error/signal is reported. -/
-structure QueueConsumer (α β γ : Type) where
-  run : List α → List β × Option γ × List α
-  progress : ∀ xs, (run xs).2.2.length ≤ xs.length ∧
-    ((run xs).2.1.isSome → (run xs).2.2.length < xs.length)
+structure QueueConsumer (InElem OutElem Err : Type) where
+  /-- Execute the consumer on an input queue, returning `(output, error?, remainingInput)`. -/
+  run : List InElem → List OutElem × Option Err × List InElem
+  /-- Termination guarantee: remaining input never grows, and strictly shrinks on error. -/
+  progress : ∀ items, (run items).2.2.length ≤ items.length ∧
+    ((run items).2.1.isSome → (run items).2.2.length < items.length)
 
 /-! ## Indexed Collection with Proven Monotonicity & Progress -/
 
-/-- Collect consecutive elements from `xs` starting at `pos` while `p` holds,
-    returning `(collected, nextPos)`. -/
-def collectWhileAux {α : Type} (p : α → Bool) (xs : List α) (pos : Nat) (acc : List α) :
-    List α × Nat :=
-  if h : pos < xs.length then
-    if p xs[pos] then
-      collectWhileAux p xs (pos + 1) (acc ++ [xs[pos]])
+/-- Auxiliary accumulator collecting consecutive elements from `items` starting at
+    `position` while `pred` holds, returning `(collected, nextPosition)`. -/
+def collectWhileAux {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+    (position : Nat) (result : List Elem) : List Elem × Nat :=
+  if inBounds : position < items.length then
+    if pred items[position] then
+      collectWhileAux pred items (position + 1) (result ++ [items[position]])
     else
-      (acc, pos)
+      (result, position)
   else
-    (acc, pos)
-termination_by xs.length - pos
+    (result, position)
+termination_by items.length - position
 decreasing_by omega
 
-/-- Collect consecutive elements from `xs` starting at `pos` while `p` holds. -/
-def collectWhile {α : Type} (p : α → Bool) (xs : List α) (pos : Nat) : List α × Nat :=
-  collectWhileAux p xs pos []
+/-- Collect consecutive elements from `items` starting at `position` while `pred` holds. -/
+def collectWhile {Elem : Type} (pred : Elem → Bool) (items : List Elem) (position : Nat) :
+    List Elem × Nat :=
+  collectWhileAux pred items position []
 
-theorem collectWhileAux_ge {α : Type} (p : α → Bool) (xs : List α) (pos : Nat) (acc : List α) :
-    pos ≤ (collectWhileAux p xs pos acc).2 := by
+/-- `collectWhileAux` never moves the position backward. -/
+theorem collectWhileAux_ge {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+    (position : Nat) (result : List Elem) :
+    position ≤ (collectWhileAux pred items position result).2 := by
   unfold collectWhileAux
   split
   · split
-    · have ih := collectWhileAux_ge p xs (pos + 1) (acc ++ [xs[pos]])
+    · have nextBound := collectWhileAux_ge pred items (position + 1) (result ++ [items[position]])
       omega
     · exact Nat.le_refl _
   · exact Nat.le_refl _
-termination_by xs.length - pos
+termination_by items.length - position
 decreasing_by omega
 
-theorem collectWhile_ge {α : Type} (p : α → Bool) (xs : List α) (pos : Nat) :
-    pos ≤ (collectWhile p xs pos).2 :=
-  collectWhileAux_ge p xs pos []
+/-- `collectWhile` never moves the position backward. -/
+theorem collectWhile_ge {Elem : Type} (pred : Elem → Bool) (items : List Elem) (position : Nat) :
+    position ≤ (collectWhile pred items position).2 :=
+  collectWhileAux_ge pred items position []
 
-theorem collectWhileAux_gt_of_pred {α : Type} (p : α → Bool) (xs : List α) (pos : Nat)
-    (acc : List α) (h : pos < xs.length) (hp : p xs[pos] = true) :
-    pos < (collectWhileAux p xs pos acc).2 := by
+/-- `collectWhileAux` strictly advances the position whenever the starting element satisfies `pred`. -/
+theorem collectWhileAux_gt_of_pred {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+    (position : Nat) (result : List Elem)
+    (inBounds : position < items.length) (predTrue : pred items[position] = true) :
+    position < (collectWhileAux pred items position result).2 := by
   unfold collectWhileAux
-  simp only [h, ↓reduceDIte, hp, ↓reduceIte]
-  have hge := collectWhileAux_ge p xs (pos + 1) (acc ++ [xs[pos]])
+  simp only [inBounds, ↓reduceDIte, predTrue, ↓reduceIte]
+  have nextBound := collectWhileAux_ge pred items (position + 1) (result ++ [items[position]])
   omega
 
-theorem collectWhile_gt_of_pred {α : Type} (p : α → Bool) (xs : List α) (pos : Nat)
-    (h : pos < xs.length) (hp : p xs[pos] = true) :
-    pos < (collectWhile p xs pos).2 :=
-  collectWhileAux_gt_of_pred p xs pos [] h hp
+/-- `collectWhile` strictly advances the position whenever the starting element satisfies `pred`. -/
+theorem collectWhile_gt_of_pred {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+    (position : Nat) (inBounds : position < items.length) (predTrue : pred items[position] = true) :
+    position < (collectWhile pred items position).2 :=
+  collectWhileAux_gt_of_pred pred items position [] inBounds predTrue
 
-theorem collectWhileAux_stop {α : Type} (p : α → Bool) (xs : List α) (pos : Nat) (acc : List α)
-    (hlt : (collectWhileAux p xs pos acc).2 < xs.length) :
-    p xs[(collectWhileAux p xs pos acc).2] = false := by
-  unfold collectWhileAux at hlt ⊢
-  split at hlt
-  · rename_i hpos
-    simp only [hpos, ↓reduceDIte]
-    split at hlt
-    · rename_i hp
-      simp only [hp, ↓reduceIte]
-      exact collectWhileAux_stop p xs (pos + 1) (acc ++ [xs[pos]]) hlt
-    · rename_i hp
-      simp only [hp]
-      exact Bool.eq_false_iff.mpr hp
-  · rename_i hpos
+/-- Whenever `collectWhileAux` stops before the end of `items`, the stopping element fails `pred`. -/
+theorem collectWhileAux_stop {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+    (position : Nat) (result : List Elem)
+    (stopInBounds : (collectWhileAux pred items position result).2 < items.length) :
+    pred items[(collectWhileAux pred items position result).2] = false := by
+  unfold collectWhileAux at stopInBounds ⊢
+  split at stopInBounds
+  · rename_i posInBounds
+    simp only [posInBounds, ↓reduceDIte]
+    split at stopInBounds
+    · rename_i predHolds
+      simp only [predHolds, ↓reduceIte]
+      exact collectWhileAux_stop pred items (position + 1) (result ++ [items[position]]) stopInBounds
+    · rename_i predFails
+      simp only [predFails]
+      exact Bool.eq_false_iff.mpr predFails
+  · rename_i outOfBounds
     omega
-termination_by xs.length - pos
+termination_by items.length - position
 decreasing_by omega
 
-theorem collectWhile_stop {α : Type} (p : α → Bool) (xs : List α) (pos : Nat)
-    (hlt : (collectWhile p xs pos).2 < xs.length) :
-    p xs[(collectWhile p xs pos).2] = false :=
-  collectWhileAux_stop p xs pos [] hlt
+/-- Whenever `collectWhile` stops before the end of `items`, the stopping element fails `pred`. -/
+theorem collectWhile_stop {Elem : Type} (pred : Elem → Bool) (items : List Elem) (position : Nat)
+    (stopInBounds : (collectWhile pred items position).2 < items.length) :
+    pred items[(collectWhile pred items position).2] = false :=
+  collectWhileAux_stop pred items position [] stopInBounds
 
-theorem collectWhileAux_le_len {α : Type} (p : α → Bool) (xs : List α) (pos : Nat) (acc : List α)
-    (hle : pos ≤ xs.length) : (collectWhileAux p xs pos acc).2 ≤ xs.length := by
+/-- `collectWhileAux` never advances past `items.length`. -/
+theorem collectWhileAux_le_len {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+    (position : Nat) (result : List Elem) (posLeLength : position ≤ items.length) :
+    (collectWhileAux pred items position result).2 ≤ items.length := by
   unfold collectWhileAux
   split
   · split
-    · exact collectWhileAux_le_len p xs (pos + 1) (acc ++ [xs[pos]]) (by omega)
-    · exact hle
-  · exact hle
-termination_by xs.length - pos
+    · exact collectWhileAux_le_len pred items (position + 1) (result ++ [items[position]]) (by omega)
+    · exact posLeLength
+  · exact posLeLength
+termination_by items.length - position
 decreasing_by omega
 
-theorem collectWhile_le_len {α : Type} (p : α → Bool) (xs : List α) (pos : Nat)
-    (hle : pos ≤ xs.length) : (collectWhile p xs pos).2 ≤ xs.length :=
-  collectWhileAux_le_len p xs pos [] hle
+/-- `collectWhile` never advances past `items.length`. -/
+theorem collectWhile_le_len {Elem : Type} (pred : Elem → Bool) (items : List Elem) (position : Nat)
+    (posLeLength : position ≤ items.length) :
+    (collectWhile pred items position).2 ≤ items.length :=
+  collectWhileAux_le_len pred items position [] posLeLength
 
 /-! ## Polymorphic Sequence Helpers -/
 
-/-- Filter elements of `xs` with access to their zero-based index (`0, 1, ...`). -/
-def filterIdx {α : Type} (p : Nat → α → Bool) (xs : List α) : List α :=
-  go 0 xs
+/-- Filter elements of `items` with access to their zero-based index (`0, 1, ...`). -/
+def filterIdx {Elem : Type} (pred : Nat → Elem → Bool) (items : List Elem) : List Elem :=
+  go 0 items
 where
-  go : Nat → List α → List α
+  go : Nat → List Elem → List Elem
     | _, [] => []
-    | i, x :: rest => if p i x then x :: go (i + 1) rest else go (i + 1) rest
+    | index, item :: rest =>
+        if pred index item then item :: go (index + 1) rest else go (index + 1) rest
 
-@[simp] theorem filterIdx_nil {α : Type} (p : Nat → α → Bool) :
-    filterIdx p [] = [] := rfl
+/-- Filtering the empty list with `filterIdx` yields `[]`. -/
+@[simp] theorem filterIdx_nil {Elem : Type} (pred : Nat → Elem → Bool) :
+    filterIdx pred [] = [] := rfl
 
-private theorem filterIdx_go_const {α : Type} (p : α → Bool) :
-    ∀ (k : Nat) (xs : List α), filterIdx.go (fun _ x => p x) k xs = xs.filter p
+private theorem filterIdx_go_const {Elem : Type} (pred : Elem → Bool) :
+    ∀ (offset : Nat) (items : List Elem),
+      filterIdx.go (fun _ item => pred item) offset items = items.filter pred
   | _, [] => rfl
-  | k, x :: rest => by
+  | offset, item :: rest => by
       simp only [filterIdx.go, List.filter_cons]
-      split <;> simp [filterIdx_go_const p (k + 1) rest]
+      split <;> simp [filterIdx_go_const pred (offset + 1) rest]
 
-@[simp] theorem filterIdx_const {α : Type} (p : α → Bool) (xs : List α) :
-    filterIdx (fun _ x => p x) xs = xs.filter p :=
-  filterIdx_go_const p 0 xs
+/-- `filterIdx` with an index-independent predicate reduces to `List.filter`. -/
+@[simp] theorem filterIdx_const {Elem : Type} (pred : Elem → Bool) (items : List Elem) :
+    filterIdx (fun _ item => pred item) items = items.filter pred :=
+  filterIdx_go_const pred 0 items
 
-private theorem filterIdx_go_dropLast {α : Type} :
-    ∀ (k : Nat) (xs : List α),
-      filterIdx.go (fun i _ => !(i == k + xs.length - 1)) k xs = xs.dropLast
+private theorem filterIdx_go_dropLast {Elem : Type} :
+    ∀ (offset : Nat) (items : List Elem),
+      filterIdx.go (fun index _ => !(index == offset + items.length - 1)) offset items =
+        items.dropLast
   | _, [] => rfl
-  | k, [_] => by simp [filterIdx.go]
-  | k, x :: y :: rest => by
-      have hidx : k + (x :: y :: rest).length - 1 = (k + 1) + (y :: rest).length - 1 := by
+  | _, [_] => by simp [filterIdx.go]
+  | offset, first :: second :: rest => by
+      have lastIndexEq :
+          offset + (first :: second :: rest).length - 1 =
+            (offset + 1) + (second :: rest).length - 1 := by
         simp only [List.length_cons]
         omega
-      have hne : (k == (k + 1) + (y :: rest).length - 1) = false := by
+      have notLast : (offset == (offset + 1) + (second :: rest).length - 1) = false := by
         simp only [beq_eq_false_iff_ne, ne_eq, List.length_cons]
         omega
-      rw [hidx, filterIdx.go, hne]
-      simp only [Bool.not_false, ↓reduceIte, List.dropLast_cons_of_ne_nil (List.cons_ne_nil y rest)]
-      exact congrArg (x :: ·) (filterIdx_go_dropLast (k + 1) (y :: rest))
+      rw [lastIndexEq, filterIdx.go, notLast]
+      simp only [Bool.not_false, ↓reduceIte,
+        List.dropLast_cons_of_ne_nil (List.cons_ne_nil second rest)]
+      exact congrArg (first :: ·) (filterIdx_go_dropLast (offset + 1) (second :: rest))
 
-@[simp] theorem filterIdx_dropLast {α : Type} (xs : List α) :
-    filterIdx (fun i _ => !(i == xs.length - 1)) xs = xs.dropLast := by
-  simpa [filterIdx] using filterIdx_go_dropLast 0 xs
+/-- Filtering out only the last index reduces to `List.dropLast`. -/
+@[simp] theorem filterIdx_dropLast {Elem : Type} (items : List Elem) :
+    filterIdx (fun index _ => !(index == items.length - 1)) items = items.dropLast := by
+  simpa [filterIdx] using filterIdx_go_dropLast 0 items
 
-/-- Smallest index `i` where `a[i]? ≠ b[i]?` (or `min a.length b.length` if one is a prefix). -/
-def firstDiffIndex {α : Type} [BEq α] : List α → List α → Nat
+/-- Smallest index where two lists differ (or the shorter length if one is a prefix). -/
+def firstDiffIndex {Elem : Type} [BEq Elem] : List Elem → List Elem → Nat
   | [], _ => 0
   | _, [] => 0
-  | x :: xs, y :: ys =>
-      if x == y then 1 + firstDiffIndex xs ys else 0
+  | leftItem :: leftRest, rightItem :: rightRest =>
+      if leftItem == rightItem then 1 + firstDiffIndex leftRest rightRest else 0
 
-/-- Swap elements `i` and `j` of `xs`, using `default` on out-of-bounds indices. -/
-def swapAt {α : Type} [Inhabited α] (xs : List α) (i j : Nat) : List α :=
-  let vi := xs[i]?.getD default
-  let vj := xs[j]?.getD default
-  (xs.set i vj).set j vi
+/-- Swap elements at `indexA` and `indexB` of `items`, using `default` on out-of-bounds indices. -/
+def swapAt {Elem : Type} [Inhabited Elem] (items : List Elem) (indexA indexB : Nat) : List Elem :=
+  let valueAtA := items[indexA]?.getD default
+  let valueAtB := items[indexB]?.getD default
+  (items.set indexA valueAtB).set indexB valueAtA
 
-/-- Split `xs` at the first element satisfying `p`. -/
-def splitFirst {α : Type} (p : α → Bool) : List α → List α × Option (α × List α)
+/-- Split `items` at the first element satisfying `pred`. -/
+def splitFirst {Elem : Type} (pred : Elem → Bool) :
+    List Elem → List Elem × Option (Elem × List Elem)
   | [] => ([], none)
-  | x :: xs =>
-      if p x then ([], some (x, xs))
+  | item :: rest =>
+      if pred item then ([], some (item, rest))
       else
-        let (pre, tail) := splitFirst p xs
-        (x :: pre, tail)
+        let (prefixItems, tail) := splitFirst pred rest
+        (item :: prefixItems, tail)
 
-/-- Split `xs` at the last element satisfying `p`. -/
-def splitLast {α : Type} (p : α → Bool) : List α → Option (List α × α × List α)
+/-- Split `items` at the last element satisfying `pred`. -/
+def splitLast {Elem : Type} (pred : Elem → Bool) :
+    List Elem → Option (List Elem × Elem × List Elem)
   | [] => none
-  | x :: xs =>
-      match splitLast p xs with
-      | some (pre, sep, post) => some (x :: pre, sep, post)
-      | none => if p x then some ([], x, xs) else none
+  | item :: rest =>
+      match splitLast pred rest with
+      | some (prefixItems, separator, suffixItems) =>
+          some (item :: prefixItems, separator, suffixItems)
+      | none => if pred item then some ([], item, rest) else none
 
-/-- Drop leading elements satisfying `p`. -/
-def dropWhile {α : Type} (p : α → Bool) : List α → List α
+/-- Drop leading elements satisfying `pred`. -/
+def dropWhile {Elem : Type} (pred : Elem → Bool) : List Elem → List Elem
   | [] => []
-  | x :: xs => if p x then dropWhile p xs else x :: xs
+  | item :: rest => if pred item then dropWhile pred rest else item :: rest
 
-/-- Drop trailing elements satisfying `p`. -/
-def dropWhileEnd {α : Type} (p : α → Bool) (xs : List α) : List α :=
-  (dropWhile p xs.reverse).reverse
+/-- Drop trailing elements satisfying `pred`. -/
+def dropWhileEnd {Elem : Type} (pred : Elem → Bool) (items : List Elem) : List Elem :=
+  (dropWhile pred items.reverse).reverse
 
-/-- Remove leading and trailing elements satisfying `p`. -/
-def trimList {α : Type} (p : α → Bool) (xs : List α) : List α :=
-  dropWhileEnd p (dropWhile p xs)
+/-- Remove leading and trailing elements satisfying `pred`. -/
+def trimList {Elem : Type} (pred : Elem → Bool) (items : List Elem) : List Elem :=
+  dropWhileEnd pred (dropWhile pred items)
 
-/-- True iff the first or last element of `xs` satisfies `p`. -/
-def hasLeadingOrTrailing {α : Type} (p : α → Bool) (xs : List α) : Bool :=
-  match xs.head?, xs.getLast? with
-  | some h, some t => p h || p t
+/-- True iff the first or last element of `items` satisfies `pred`. -/
+def hasLeadingOrTrailing {Elem : Type} (pred : Elem → Bool) (items : List Elem) : Bool :=
+  match items.head?, items.getLast? with
+  | some first, some last => pred first || pred last
   | _, _ => false
 
-/-- Strip at most one leading element equal to `x`. -/
-def stripLeading {α : Type} [BEq α] (x : α) : List α → List α
-  | y :: rest => if y == x then rest else y :: rest
+/-- Strip at most one leading element equal to `target`. -/
+def stripLeading {Elem : Type} [BEq Elem] (target : Elem) : List Elem → List Elem
+  | first :: rest => if first == target then rest else first :: rest
   | [] => []
 
-/-- Strip at most one leading character `ch` from a `String`. -/
-def stripLeadingChar (ch : Char) (s : String) : String :=
-  String.ofList (stripLeading ch s.toList)
+/-- Strip at most one leading character `char` from a `String`. -/
+def stripLeadingChar (char : Char) (input : String) : String :=
+  String.ofList (stripLeading char input.toList)
 
-/-- Replace every consecutive run of one or more elements satisfying `p` with a single `rep`. -/
-def collapseRunsAux {α : Type} (p : α → Bool) (rep : α) (inRun : Bool) : List α → List α
+/-- Auxiliary helper replacing consecutive runs of elements matching `pred` with a single `replacement`. -/
+def collapseRunsAux {Elem : Type} (pred : Elem → Bool) (replacement : Elem) (inRun : Bool) :
+    List Elem → List Elem
   | [] => []
-  | x :: xs =>
-      if p x then
-        if inRun then collapseRunsAux p rep true xs
-        else rep :: collapseRunsAux p rep true xs
+  | item :: rest =>
+      if pred item then
+        if inRun then collapseRunsAux pred replacement true rest
+        else replacement :: collapseRunsAux pred replacement true rest
       else
-        x :: collapseRunsAux p rep false xs
+        item :: collapseRunsAux pred replacement false rest
 
-/-- Replace every consecutive run of elements satisfying `p` with a single `rep`. -/
-def collapseRuns {α : Type} (p : α → Bool) (rep : α) (xs : List α) : List α :=
-  collapseRunsAux p rep false xs
+/-- Replace every consecutive run of elements satisfying `pred` with a single `replacement`. -/
+def collapseRuns {Elem : Type} (pred : Elem → Bool) (replacement : Elem) (items : List Elem) :
+    List Elem :=
+  collapseRunsAux pred replacement false items
 
-/-- Replace every adjacent pair `(a, b)` with a single `rep`. -/
-def replacePair {α : Type} [BEq α] (a b rep : α) : List α → List α
+/-- Replace every adjacent pair `(firstTarget, secondTarget)` with a single `replacement`. -/
+def replacePair {Elem : Type} [BEq Elem] (firstTarget secondTarget replacement : Elem) :
+    List Elem → List Elem
   | [] => []
-  | [x] => [x]
-  | x :: y :: rest =>
-      if x == a && y == b then
-        rep :: replacePair a b rep rest
+  | [item] => [item]
+  | first :: second :: rest =>
+      if first == firstTarget && second == secondTarget then
+        replacement :: replacePair firstTarget secondTarget replacement rest
       else
-        x :: replacePair a b rep (y :: rest)
+        first :: replacePair firstTarget secondTarget replacement (second :: rest)
 
-/-- True iff `xs[idx + 1]?` and `xs[idx + 2]?` both exist and satisfy `p`. -/
-def hasTwoFollowing {α : Type} (p : α → Bool) (xs : List α) (idx : Nat) : Bool :=
-  match xs[idx + 1]?, xs[idx + 2]? with
-  | some x1, some x2 => p x1 && p x2
+/-- True iff `items[index + 1]?` and `items[index + 2]?` both exist and satisfy `pred`. -/
+def hasTwoFollowing {Elem : Type} (pred : Elem → Bool) (items : List Elem) (index : Nat) : Bool :=
+  match items[index + 1]?, items[index + 2]? with
+  | some first, some second => pred first && pred second
   | _, _ => false
 
-/-- True iff `xs` starts with at least two elements both satisfying `p`. -/
-def startsWithTwo {α : Type} (p : α → Bool) : List α → Bool
-  | x1 :: x2 :: _ => p x1 && p x2
+/-- True iff `items` starts with at least two elements both satisfying `pred`. -/
+def startsWithTwo {Elem : Type} (pred : Elem → Bool) : List Elem → Bool
+  | first :: second :: _ => pred first && pred second
   | _ => false
 
 /-- Append a `String` to an `Option String` (treating `none` as `""`). -/
-def appendOptionStr (opt : Option String) (s : String) : Option String :=
-  some (opt.getD "" ++ s)
+def appendOptionStr (value? : Option String) (suffix : String) : Option String :=
+  some (value?.getD "" ++ suffix)
 
 /-- Append a `Char` to an `Option String` (treating `none` as `""`). -/
-def appendOptionChar (opt : Option String) (c : Char) : Option String :=
-  some ((opt.getD "").push c)
+def appendOptionChar (value? : Option String) (char : Char) : Option String :=
+  some ((value?.getD "").push char)
 
-/-- Append a value to an `Option α` (`none` becomes `some s`). -/
-def appendOption {α : Type} [Append α] (opt : Option α) (s : α) : Option α :=
-  match opt with
-  | none => some s
-  | some prev => some (prev ++ s)
+/-- Append a value to an `Option Elem` (`none` becomes `some suffix`). -/
+def appendOption {Elem : Type} [Append Elem] (value? : Option Elem) (suffix : Elem) :
+    Option Elem :=
+  match value? with
+  | none => some suffix
+  | some prev => some (prev ++ suffix)
 
-@[simp] theorem appendOption_none {α : Type} [Append α] (s : α) :
-    appendOption (none : Option α) s = some s := rfl
+/-- Appending to `none` produces `some suffix`. -/
+@[simp] theorem appendOption_none {Elem : Type} [Append Elem] (suffix : Elem) :
+    appendOption (none : Option Elem) suffix = some suffix := rfl
 
-@[simp] theorem appendOption_some {α : Type} [Append α] (a s : α) :
-    appendOption (some a) s = some (a ++ s) := rfl
+/-- Appending to `some prev` concatenates `prev ++ suffix`. -/
+@[simp] theorem appendOption_some {Elem : Type} [Append Elem] (prev suffix : Elem) :
+    appendOption (some prev) suffix = some (prev ++ suffix) := rfl
 
-/-- True iff `xs` contains `trigger` followed by two elements both satisfying `p`. -/
-def hasPairMatching {α : Type} [BEq α] (trigger : α) (p : α → Bool) : List α → Bool
+/-- True iff `items` contains `trigger` followed by two elements both satisfying `pred`. -/
+def hasPairMatching {Elem : Type} [BEq Elem] (trigger : Elem) (pred : Elem → Bool) :
+    List Elem → Bool
   | [] => false
-  | x :: rest =>
-      if x == trigger then
+  | item :: rest =>
+      if item == trigger then
         match rest with
-        | x1 :: x2 :: _ => if p x1 && p x2 then true else hasPairMatching trigger p rest
-        | _ => hasPairMatching trigger p rest
+        | first :: second :: _ =>
+            if pred first && pred second then true else hasPairMatching trigger pred rest
+        | _ => hasPairMatching trigger pred rest
       else
-        hasPairMatching trigger p rest
+        hasPairMatching trigger pred rest
 
-/-- True iff `xs` contains `trigger` whose following two elements are missing or fail `p`. -/
-def hasFollowingPairViolation {α : Type} [BEq α] (trigger : α) (p : α → Bool) : List α → Bool
+/-- True iff `items` contains `trigger` whose following two elements are missing or fail `pred`. -/
+def hasFollowingPairViolation {Elem : Type} [BEq Elem] (trigger : Elem) (pred : Elem → Bool) :
+    List Elem → Bool
   | [] => false
-  | x :: rest =>
-      let bad :=
-        if x == trigger then
+  | item :: rest =>
+      let isViolation :=
+        if item == trigger then
           match rest with
-          | x1 :: x2 :: _ => !(p x1 && p x2)
+          | first :: second :: _ => !(pred first && pred second)
           | _ => true
         else false
-      bad || hasFollowingPairViolation trigger p rest
+      isViolation || hasFollowingPairViolation trigger pred rest
 
 /-- Match a sequence of either single units satisfying `singlePred` or escaped units
-    consisting of `esc` followed by two elements satisfying `escPred`, excluding `excluded`. -/
-def matchesEscapedUnits {α : Type} [BEq α]
-    (singlePred : α → Bool) (esc : α) (escPred : α → Bool) (excluded : α → Bool) :
-    List α → Bool
+    consisting of `escapeMarker` followed by two elements satisfying `escapePred`,
+    excluding elements satisfying `excluded`. -/
+def matchesEscapedUnits {Elem : Type} [BEq Elem]
+    (singlePred : Elem → Bool) (escapeMarker : Elem)
+    (escapePred : Elem → Bool) (excluded : Elem → Bool) : List Elem → Bool
   | [] => true
-  | x :: rest =>
-      if x == esc then
+  | item :: rest =>
+      if item == escapeMarker then
         match rest with
-        | x1 :: x2 :: tail =>
-            if escPred x1 && escPred x2 && !excluded esc && !excluded x1 && !excluded x2 then
-              matchesEscapedUnits singlePred esc escPred excluded tail
+        | first :: second :: tail =>
+            if escapePred first && escapePred second &&
+                !excluded escapeMarker && !excluded first && !excluded second then
+              matchesEscapedUnits singlePred escapeMarker escapePred excluded tail
             else false
         | _ => false
       else
-        if singlePred x && !excluded x then
-          matchesEscapedUnits singlePred esc escPred excluded rest
+        if singlePred item && !excluded item then
+          matchesEscapedUnits singlePred escapeMarker escapePred excluded rest
         else false
 
 /-! ## Generic Radix & Digit Conversion Helpers -/
 
-/-- Decimal value of a single base-10 digit character (0 for non-digits). -/
-def decDigitVal (c : Char) : Nat :=
-  if 0x30 ≤ c.toNat && c.toNat ≤ 0x39 then c.toNat - 0x30 else 0
+/-- Decimal value of a single base-10 digit character (`0` for non-digits). -/
+def decDigitVal (char : Char) : Nat :=
+  if 0x30 ≤ char.toNat && char.toNat ≤ 0x39 then char.toNat - 0x30 else 0
 
-/-- Hexadecimal value of a single base-16 digit character (0 for non-digits). -/
-def hexDigitVal (c : Char) : Nat :=
-  let n := c.toNat
-  if 0x30 ≤ n && n ≤ 0x39 then n - 0x30
-  else if 0x41 ≤ n && n ≤ 0x46 then n - 0x41 + 10
-  else if 0x61 ≤ n && n ≤ 0x66 then n - 0x61 + 10
+/-- Hexadecimal value of a single base-16 digit character (`0` for non-digits). -/
+def hexDigitVal (char : Char) : Nat :=
+  let code := char.toNat
+  if 0x30 ≤ code && code ≤ 0x39 then code - 0x30
+  else if 0x41 ≤ code && code ≤ 0x46 then code - 0x41 + 10
+  else if 0x61 ≤ code && code ≤ 0x66 then code - 0x61 + 10
   else 0
 
-/-- Hexadecimal value of a single base-16 digit byte (0 for non-digits). -/
-def hexByteVal (b : UInt8) : Nat :=
-  if 0x30 ≤ b && b ≤ 0x39 then b.toNat - 0x30
-  else if 0x41 ≤ b && b ≤ 0x46 then b.toNat - 0x41 + 10
-  else if 0x61 ≤ b && b ≤ 0x66 then b.toNat - 0x61 + 10
+/-- Hexadecimal value of a single base-16 digit byte (`0` for non-digits). -/
+def hexByteVal (byte : UInt8) : Nat :=
+  if 0x30 ≤ byte && byte ≤ 0x39 then byte.toNat - 0x30
+  else if 0x41 ≤ byte && byte ≤ 0x46 then byte.toNat - 0x41 + 10
+  else if 0x61 ≤ byte && byte ≤ 0x66 then byte.toNat - 0x61 + 10
   else 0
 
 /-- Uppercase hexadecimal digit character for a nibble `0..15`. -/
-def upperHexDigitChar (n : Nat) : Char :=
-  if n < 10 then Char.ofNat (0x30 + n) else Char.ofNat (0x41 + (n - 10))
+def upperHexDigitChar (num : Nat) : Char :=
+  if num < 10 then Char.ofNat (0x30 + num) else Char.ofNat (0x41 + (num - 10))
 
 /-- Lowercase hexadecimal digit character for a nibble `0..15`. -/
-def lowerHexDigitChar (n : Nat) : Char :=
-  if n < 10 then Char.ofNat (0x30 + n) else Char.ofNat (0x61 + (n - 10))
+def lowerHexDigitChar (num : Nat) : Char :=
+  if num < 10 then Char.ofNat (0x30 + num) else Char.ofNat (0x61 + (num - 10))
 
-/-- True iff `c` is a valid digit in base `radix` (`2 ≤ radix ≤ 16`). -/
-def isRadixDigit (radix : Nat) (c : Char) : Bool :=
-  let n := c.toNat
-  if 0x30 ≤ n && n ≤ 0x39 then n - 0x30 < radix
-  else if 0x41 ≤ n && n ≤ 0x46 then n - 0x41 + 10 < radix
-  else if 0x61 ≤ n && n ≤ 0x66 then n - 0x61 + 10 < radix
+/-- True iff `char` is a valid digit in base `radix` (`2 ≤ radix ≤ 16`). -/
+def isRadixDigit (radix : Nat) (char : Char) : Bool :=
+  let code := char.toNat
+  if 0x30 ≤ code && code ≤ 0x39 then code - 0x30 < radix
+  else if 0x41 ≤ code && code ≤ 0x46 then code - 0x41 + 10 < radix
+  else if 0x61 ≤ code && code ≤ 0x66 then code - 0x61 + 10 < radix
   else false
 
 /-- Parse a list of base-`radix` digits into a `Nat`. -/
-def parseRadixNat (radix : Nat) (cs : List Char) : Nat :=
-  cs.foldl (fun acc c => acc * radix + hexDigitVal c) 0
+def parseRadixNat (radix : Nat) (chars : List Char) : Nat :=
+  chars.foldl (fun result char => result * radix + hexDigitVal char) 0
 
-/-- True iff `s` is a non-empty base-`radix` numeral in `[lo, hi]` with no leading zeros
+/-- True iff `input` is a non-empty base-`radix` numeral in `[low, high]` with no leading zeros
     unless `"0"`. -/
-def isShortestRadixInRange (radix lo hi : Nat) (s : String) : Bool :=
-  let cs := s.toList
-  let n := parseRadixNat radix cs
-  !cs.isEmpty && cs.all (isRadixDigit radix) && (cs.length == 1 || cs.head? != some '0') &&
-    lo ≤ n && n ≤ hi
+def isShortestRadixInRange (radix low high : Nat) (input : String) : Bool :=
+  let chars := input.toList
+  let num := parseRadixNat radix chars
+  !chars.isEmpty && chars.all (isRadixDigit radix) &&
+    (chars.length == 1 || chars.head? != some '0') &&
+    low ≤ num && num ≤ high
 
-/-- True iff `s` is a non-empty base-`radix` numeral in `[lo, hi]` (leading zeros allowed). -/
-def isRadixInRange (radix lo hi : Nat) (s : String) : Bool :=
-  let cs := s.toList
-  let n := parseRadixNat radix cs
-  !cs.isEmpty && cs.all (isRadixDigit radix) && lo ≤ n && n ≤ hi
+/-- True iff `input` is a non-empty base-`radix` numeral in `[low, high]` (leading zeros allowed). -/
+def isRadixInRange (radix low high : Nat) (input : String) : Bool :=
+  let chars := input.toList
+  let num := parseRadixNat radix chars
+  !chars.isEmpty && chars.all (isRadixDigit radix) && low ≤ num && num ≤ high
 
-/-- Decimal digit character for `n % 10` (`'0'`–`'9'`). -/
-def decDigitChar (n : Nat) : Char :=
-  Char.ofNat (0x30 + (n % 10))
+/-- Decimal digit character for `num % 10` (`'0'`–`'9'`). -/
+def decDigitChar (num : Nat) : Char :=
+  Char.ofNat (0x30 + (num % 10))
 
-/-- Structural accumulator helper for shortest decimal formatting. -/
-def natToDecListAux : Nat → Nat → List Char → List Char
-  | 0, _, acc => acc
-  | fuel + 1, n, acc =>
-      let d := decDigitChar n
-      let q := n / 10
-      if q == 0 then d :: acc
-      else natToDecListAux fuel q (d :: acc)
+/-- Helper for `natToDecList` bounded by `remainingDigits` (passed as `num + 1`, which always
+exceeds the decimal digit count of `num`). Structural recursion on `remainingDigits` lets Lean's
+compile-time evaluator reduce decimal formatting directly inside `decide` and `rfl` proofs
+without needing internal stdlib imports. -/
+def natToDecListAux : Nat → Nat → List Char
+  | 0, num => [decDigitChar (num % 10)]
+  | remainingDigits + 1, num =>
+    if num < 10 then
+      [decDigitChar num]
+    else
+      natToDecListAux remainingDigits (num / 10) ++ [decDigitChar (num % 10)]
 
 /-- Format a natural number in shortest decimal as a `List Char`. -/
-def natToDecList (n : Nat) : List Char :=
-  natToDecListAux (n + 1) n []
+def natToDecList (num : Nat) : List Char :=
+  natToDecListAux (num + 1) num
 
 /-- Format a natural number in shortest lowercase hexadecimal as a `List Char`. -/
-def natToLowerHexAux (n : Nat) : List Char :=
-  if n < 16 then
-    [lowerHexDigitChar n]
+def natToLowerHexAux (num : Nat) : List Char :=
+  if num < 16 then
+    [lowerHexDigitChar num]
   else
-    natToLowerHexAux (n / 16) ++ [lowerHexDigitChar (n % 16)]
+    natToLowerHexAux (num / 16) ++ [lowerHexDigitChar (num % 16)]
 
 /-- Format a natural number in shortest lowercase hexadecimal as a `String`. -/
-def natToLowerHex (n : Nat) : String :=
-  String.ofList (natToLowerHexAux n)
+def natToLowerHex (num : Nat) : String :=
+  String.ofList (natToLowerHexAux num)
 
-/-- Replace the element at 0-based index `idx` in `xs` with `val` (no-op if out of bounds). -/
-def replaceAt {α : Type} (xs : List α) (idx : Nat) (val : α) : List α :=
-  xs.set idx val
+/-- Replace the element at 0-based `index` in `items` with `value` (no-op if out of bounds). -/
+def replaceAt {Elem : Type} (items : List Elem) (index : Nat) (value : Elem) : List Elem :=
+  items.set index value
 
-/-- Every element in `replaceAt xs idx val` either was already in `xs` or equals `val`. -/
-theorem mem_replaceAt {α : Type} :
-    ∀ (xs : List α) (idx : Nat) (val : α) {x : α}, x ∈ replaceAt xs idx val → x ∈ xs ∨ x = val
-  | [], _, _, _, hx => by simp [replaceAt] at hx
-  | y :: ys, 0, val, x, hx => by
-      simp only [replaceAt, List.set_cons_zero, List.mem_cons] at hx ⊢
-      rcases hx with rfl | hy
+/-- Every element in `replaceAt items index value` either was already in `items` or equals `value`. -/
+theorem mem_replaceAt {Elem : Type} :
+    ∀ (items : List Elem) (index : Nat) (value : Elem) {elem : Elem},
+      elem ∈ replaceAt items index value → elem ∈ items ∨ elem = value
+  | [], _, _, _, elemMem => by simp [replaceAt] at elemMem
+  | first :: rest, 0, value, elem, elemMem => by
+      simp only [replaceAt, List.set_cons_zero, List.mem_cons] at elemMem ⊢
+      rcases elemMem with rfl | inRest
       · exact Or.inr rfl
-      · exact Or.inl (Or.inr hy)
-  | y :: ys, idx + 1, val, x, hx => by
-      simp only [replaceAt, List.set_cons_succ, List.mem_cons] at hx ⊢
-      rcases hx with rfl | hy
+      · exact Or.inl (Or.inr inRest)
+  | first :: rest, index + 1, value, elem, elemMem => by
+      simp only [replaceAt, List.set_cons_succ, List.mem_cons] at elemMem ⊢
+      rcases elemMem with rfl | inRest
       · exact Or.inl (Or.inl rfl)
-      · rcases mem_replaceAt ys idx val hy with hm | heq
-        · exact Or.inl (Or.inr hm)
-        · exact Or.inr heq
+      · rcases mem_replaceAt rest index value inRest with memTail | eqVal
+        · exact Or.inl (Or.inr memTail)
+        · exact Or.inr eqVal
 
 /-- Dropping a prefix preserves any `List.all` predicate. -/
-theorem all_drop {α : Type} (p : α → Bool) (xs : List α) (n : Nat) (h : xs.all p = true) :
-    (xs.drop n).all p = true := by
-  simp only [List.all_eq_true] at h ⊢
-  intro x hx
-  exact h x (List.mem_of_mem_drop hx)
+theorem all_drop {Elem : Type} (pred : Elem → Bool) (items : List Elem) (count : Nat)
+    (allSatisfy : items.all pred = true) : (items.drop count).all pred = true := by
+  simp only [List.all_eq_true] at allSatisfy ⊢
+  intro elem elemMem
+  exact allSatisfy elem (List.mem_of_mem_drop elemMem)
 
 /-- Uppercase hexadecimal digits for nibbles `0..15` have numeric code value at most `0x7F`. -/
-theorem upperHexDigitChar_toNat_le (n : Nat) (hn : n < 16) :
-    (upperHexDigitChar n).toNat ≤ 0x7F := by
+theorem upperHexDigitChar_toNat_le (num : Nat) (boundProof : num < 16) :
+    (upperHexDigitChar num).toNat ≤ 0x7F := by
   unfold upperHexDigitChar
   split
-  · have hvalid : Nat.isValidChar (0x30 + n) := Or.inl (by omega)
-    simp [Char.ofNat, hvalid, Char.ofNatAux, Char.toNat]
+  · have validChar : Nat.isValidChar (0x30 + num) := Or.inl (by omega)
+    simp [Char.ofNat, validChar, Char.ofNatAux, Char.toNat]
     omega
-  · have hvalid : Nat.isValidChar (0x41 + (n - 10)) := Or.inl (by omega)
-    simp [Char.ofNat, hvalid, Char.ofNatAux, Char.toNat]
+  · have validChar : Nat.isValidChar (0x41 + (num - 10)) := Or.inl (by omega)
+    simp [Char.ofNat, validChar, Char.ofNatAux, Char.toNat]
     omega
 
 /-- Lowercase hexadecimal digits for nibbles `0..15` have numeric code value at most `0x7F`. -/
-theorem lowerHexDigitChar_toNat_le (n : Nat) (hn : n < 16) :
-    (lowerHexDigitChar n).toNat ≤ 0x7F := by
+theorem lowerHexDigitChar_toNat_le (num : Nat) (boundProof : num < 16) :
+    (lowerHexDigitChar num).toNat ≤ 0x7F := by
   unfold lowerHexDigitChar
   split
-  · have hvalid : Nat.isValidChar (0x30 + n) := Or.inl (by omega)
-    simp [Char.ofNat, hvalid, Char.ofNatAux, Char.toNat]
+  · have validChar : Nat.isValidChar (0x30 + num) := Or.inl (by omega)
+    simp [Char.ofNat, validChar, Char.ofNatAux, Char.toNat]
     omega
-  · have hvalid : Nat.isValidChar (0x61 + (n - 10)) := Or.inl (by omega)
-    simp [Char.ofNat, hvalid, Char.ofNatAux, Char.toNat]
+  · have validChar : Nat.isValidChar (0x61 + (num - 10)) := Or.inl (by omega)
+    simp [Char.ofNat, validChar, Char.ofNatAux, Char.toNat]
     omega
 
 /-- Every character produced by `natToLowerHexAux` has numeric code value at most `0x7F`. -/
-theorem natToLowerHexAux_toNat_le (n : Nat) :
-    ∀ c ∈ natToLowerHexAux n, c.toNat ≤ 0x7F := by
+theorem natToLowerHexAux_toNat_le (num : Nat) :
+    ∀ char ∈ natToLowerHexAux num, char.toNat ≤ 0x7F := by
   unfold natToLowerHexAux
   split
-  · rename_i hlt
-    intro c hc
-    simp only [List.mem_singleton] at hc
-    rw [hc]
-    exact lowerHexDigitChar_toNat_le n hlt
-  · rename_i hge
-    intro c hc
-    simp only [List.mem_append, List.mem_singleton] at hc
-    rcases hc with hrec | rfl
-    · exact natToLowerHexAux_toNat_le (n / 16) c hrec
-    · exact lowerHexDigitChar_toNat_le (n % 16) (Nat.mod_lt n (by decide))
-termination_by n
+  · rename_i isSingleDigit
+    intro char charMem
+    simp only [List.mem_singleton] at charMem
+    rw [charMem]
+    exact lowerHexDigitChar_toNat_le num isSingleDigit
+  · rename_i isMultiDigit
+    intro char charMem
+    simp only [List.mem_append, List.mem_singleton] at charMem
+    rcases charMem with inPrefix | rfl
+    · exact natToLowerHexAux_toNat_le (num / 16) char inPrefix
+    · exact lowerHexDigitChar_toNat_le (num % 16) (Nat.mod_lt num (by decide))
+termination_by num
 
-private theorem decDigitChar_toNat_le (n : Nat) : (decDigitChar n).toNat ≤ 0x7F := by
+private theorem decDigitChar_toNat_le (num : Nat) : (decDigitChar num).toNat ≤ 0x7F := by
   unfold decDigitChar
-  have hlt : n % 10 < 10 := Nat.mod_lt n (by decide)
-  have hvalid : Nat.isValidChar (0x30 + n % 10) := Or.inl (by omega)
-  simp [Char.ofNat, hvalid, Char.ofNatAux, Char.toNat]
+  have remBound : num % 10 < 10 := Nat.mod_lt num (by decide)
+  have validChar : Nat.isValidChar (0x30 + num % 10) := Or.inl (by omega)
+  simp [Char.ofNat, validChar, Char.ofNatAux, Char.toNat]
   omega
 
 private theorem natToDecListAux_toNat_le :
-    ∀ (fuel n : Nat) (acc : List Char),
-      (∀ c ∈ acc, c.toNat ≤ 0x7F) →
-      ∀ c ∈ natToDecListAux fuel n acc, c.toNat ≤ 0x7F
-  | 0, _, acc, hacc, c, hc => hacc c hc
-  | fuel + 1, n, acc, hacc, c, hc => by
-      simp only [natToDecListAux] at hc
-      split at hc
-      · simp only [List.mem_cons] at hc
-        rcases hc with rfl | hmem
-        · exact decDigitChar_toNat_le n
-        · exact hacc c hmem
-      · apply natToDecListAux_toNat_le fuel (n / 10) (decDigitChar n :: acc)
-        · intro x hx
-          simp only [List.mem_cons] at hx
-          rcases hx with rfl | hmem
-          · exact decDigitChar_toNat_le n
-          · exact hacc x hmem
-        · exact hc
+    ∀ (remainingDigits num : Nat), ∀ char ∈ natToDecListAux remainingDigits num, char.toNat ≤ 0x7F
+  | 0, num, char, charMem => by
+    simp only [natToDecListAux, List.mem_singleton] at charMem
+    rw [charMem]
+    exact decDigitChar_toNat_le (num % 10)
+  | remainingDigits + 1, num, char, charMem => by
+    simp only [natToDecListAux] at charMem
+    split at charMem
+    · simp only [List.mem_singleton] at charMem
+      rw [charMem]
+      exact decDigitChar_toNat_le num
+    · simp only [List.mem_append, List.mem_singleton] at charMem
+      rcases charMem with inPrefix | rfl
+      · exact natToDecListAux_toNat_le remainingDigits (num / 10) char inPrefix
+      · exact decDigitChar_toNat_le (num % 10)
 
 /-- Every character produced by `natToDecList` has numeric code value at most `0x7F`. -/
-theorem natToDecList_toNat_le (n : Nat) :
-    ∀ c ∈ natToDecList n, c.toNat ≤ 0x7F :=
-  natToDecListAux_toNat_le (n + 1) n [] (by intro _ h; cases h)
+theorem natToDecList_toNat_le (num : Nat) :
+    ∀ char ∈ natToDecList num, char.toNat ≤ 0x7F :=
+  natToDecListAux_toNat_le (num + 1) num
 
 /-- Encode a single `Char` as 1 (BMP) or 2 (supplementary) UTF-16 code units. -/
-def charToUTF16Units (c : Char) : List UInt16 :=
-  let n := c.toNat
-  if n < 0x10000 then
-    [UInt16.ofNat n]
+def charToUTF16Units (char : Char) : List UInt16 :=
+  let code := char.toNat
+  if code < 0x10000 then
+    [UInt16.ofNat code]
   else
-    let u := n - 0x10000
-    [UInt16.ofNat (0xD800 + (u >>> 10)), UInt16.ofNat (0xDC00 + (u &&& 0x3FF))]
+    let offset := code - 0x10000
+    [UInt16.ofNat (0xD800 + (offset >>> 10)), UInt16.ofNat (0xDC00 + (offset &&& 0x3FF))]
 
 /-- Encode a Lean `String` into its sequence of UTF-16 code units (`List UInt16`). -/
-def utf16CodeUnits (s : String) : List UInt16 :=
-  s.toList.flatMap charToUTF16Units
+def utf16CodeUnits (input : String) : List UInt16 :=
+  input.toList.flatMap charToUTF16Units
 
 /-- Decode a single unpaired UTF-16 code unit into a `Char`,
     replacing reserved `0xD800..0xDFFF` code units with `U+FFFD`. -/
-def singleUTF16CodeUnitToChar (u : UInt16) : Char :=
-  let n := u.toNat
-  if 0xD800 ≤ n && n ≤ 0xDFFF then Char.ofNat 0xFFFD else Char.ofNat n
+def singleUTF16CodeUnitToChar (unit : UInt16) : Char :=
+  let code := unit.toNat
+  if 0xD800 ≤ code && code ≤ 0xDFFF then Char.ofNat 0xFFFD else Char.ofNat code
 
 /-- Decode a sequence of UTF-16 code units into a list of `Char`s,
     combining valid high/low lead-trail code-unit pairs and mapping unpaired
     `0xD800..0xDFFF` units to `U+FFFD`. -/
 def fromUTF16CodeUnitsAux : List UInt16 → List Char
   | [] => []
-  | hi :: lo :: rest =>
-      let h := hi.toNat
-      let l := lo.toNat
-      if 0xD800 ≤ h && h ≤ 0xDBFF && 0xDC00 ≤ l && l ≤ 0xDFFF then
-        let cp := 0x10000 + ((h - 0xD800) <<< 10) + (l - 0xDC00)
-        Char.ofNat cp :: fromUTF16CodeUnitsAux rest
+  | leadUnit :: trailUnit :: rest =>
+      let leadCode := leadUnit.toNat
+      let trailCode := trailUnit.toNat
+      if 0xD800 ≤ leadCode && leadCode ≤ 0xDBFF && 0xDC00 ≤ trailCode && trailCode ≤ 0xDFFF then
+        let codePoint := 0x10000 + ((leadCode - 0xD800) <<< 10) + (trailCode - 0xDC00)
+        Char.ofNat codePoint :: fromUTF16CodeUnitsAux rest
       else
-        singleUTF16CodeUnitToChar hi :: fromUTF16CodeUnitsAux (lo :: rest)
-  | [u] => [singleUTF16CodeUnitToChar u]
+        singleUTF16CodeUnitToChar leadUnit :: fromUTF16CodeUnitsAux (trailUnit :: rest)
+  | [unit] => [singleUTF16CodeUnitToChar unit]
 
 /-- Decode a sequence of UTF-16 code units (`List UInt16`) into a Lean `String`. -/
-def fromUTF16CodeUnits (cus : List UInt16) : String :=
-  String.ofList (fromUTF16CodeUnitsAux cus)
+def fromUTF16CodeUnits (codeUnits : List UInt16) : String :=
+  String.ofList (fromUTF16CodeUnitsAux codeUnits)
 
 end Bikeshed2Lean
 

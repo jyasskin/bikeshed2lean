@@ -944,10 +944,15 @@ class SpecCompiler:
             existing_proof_ps = [p for p in sym.params if is_proof_param(p)]
             existing_proof_norm = {p.type.replace(" ", "") for p in existing_proof_ps}
             new_proof_ps: list[ParamSpec] = []
+            used_pnames = {p.name for p in sym.params}
             for idx_a, st_a in enumerate(lead_asserts):
                 info = compile_assert_prop(st_a.data["toks"], a_env, ec_tmp, self.reg, st_a.line, self.source_name)
                 if info.prop.replace(" ", "") not in existing_proof_norm:
-                    new_proof_ps.append(ParamSpec(name=f"h_assert_{idx_a + 1}", type=info.prop))
+                    pnm = "precondition" if len(lead_asserts) == 1 else f"precondition{idx_a + 1}"
+                    if pnm in used_pnames:
+                        pnm = f"precondition{idx_a + 1}"
+                    used_pnames.add(pnm)
+                    new_proof_ps.append(ParamSpec(name=pnm, type=info.prop))
                     existing_proof_norm.add(info.prop.replace(" ", ""))
             sym.params = existing_val_ps + existing_proof_ps + new_proof_ps
 
@@ -1886,7 +1891,7 @@ class SpecCompiler:
                                 if rs is not None and (rs.type or rs.return_type or rs.member_of):
                                     subj_ty = rs.type or rs.return_type or rs.member_of
                                     break
-                sym.params = list(sym.context_params) + [ParamSpec(name="x", type=subj_ty or "String")]
+                sym.params = list(sym.context_params) + [ParamSpec(name="value", type=subj_ty or "String")]
             elif sym.kind == "algorithm" and ent.ol_el is None and ent.inline_toks is None:
                 subj_ty = _infer_declarative_subject_type(toks, sym.id, self.reg, ent.line)
                 if subj_ty:
@@ -2965,14 +2970,14 @@ class SpecCompiler:
         return "a", "b"
 
     def _compile_equality_p_body(self, type_sym: Symbol, tail_toks: list[Tok], line: int) -> tuple[str, str, str]:
-        """Compile declarative `<Type>'s equality` paragraph body into `(lean_bool_expr, binder_a, binder_b)`."""
+        """Compile declarative `<Type>'s equality` paragraph body into `(lean_bool_expr, binder_left, binder_right)`."""
         va, vb = self._extract_equality_vars(tail_toks)
         tname = type_sym.local_name
         env: dict[str, str] = {
-            va: "a",
-            vb: "b",
-            sanitize_ident(va): "a",
-            sanitize_ident(vb): "b",
+            va: "left",
+            vb: "right",
+            sanitize_ident(va): "left",
+            sanitize_ident(vb): "right",
             f"_ty_{va}": tname,
             f"_ty_{vb}": tname,
             f"_ty_{sanitize_ident(va)}": tname,
@@ -3005,8 +3010,8 @@ class SpecCompiler:
                 source=self.source_name,
                 line=line,
             )
-        ba = "a" if re.search(r"\ba\b", cond_e) else "_a"
-        bb = "b" if re.search(r"\bb\b", cond_e) else "_b"
+        ba = "left" if re.search(r"\bleft\b", cond_e) else "_left"
+        bb = "right" if re.search(r"\bright\b", cond_e) else "_right"
         return cond_e, ba, bb
 
     def _try_emit_p_type_equality(self, el: Element, unit: ScopedUnit) -> None:
@@ -3029,10 +3034,10 @@ class SpecCompiler:
                 )
             fields = type_sym.fields or []
             if not fields:
-                binders, body = "_a _b", "true"
+                binders, body = "_left _right", "true"
             else:
-                binders = "a b"
-                body = " && ".join(f"(a.{f.name} == b.{f.name})" for f in fields)
+                binders = "left right"
+                body = " && ".join(f"(left.{f.name} == right.{f.name})" for f in fields)
             self._emit_block(
                 [
                     f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
@@ -3052,16 +3057,16 @@ class SpecCompiler:
             ec = ExprCompiler(self.reg, self.source_name)
             ic = ImperativeCompiler(self.reg, ec, self.source_name, effect="pure", ret_type="Bool")
             init_env: dict[str, str] = {
-                va: "a",
-                vb: "b",
-                sanitize_ident(va): "a",
-                sanitize_ident(vb): "b",
+                va: "left",
+                vb: "right",
+                sanitize_ident(va): "left",
+                sanitize_ident(vb): "right",
             }
             init_types: dict[str, str] = {va: tname, vb: tname, sanitize_ident(va): tname, sanitize_ident(vb): tname}
             body_lines = ic.compile_body(stmts, init_env, init_types)
             joined = "\n".join(body_lines)
-            ba = "a" if re.search(r"\ba\b", joined) else "_a"
-            bb = "b" if re.search(r"\bb\b", joined) else "_b"
+            ba = "left" if re.search(r"\bleft\b", joined) else "_left"
+            bb = "right" if re.search(r"\bright\b", joined) else "_right"
             blk = [
                 f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
                 f"instance : BEq {tname} where",
@@ -3278,14 +3283,24 @@ class SpecCompiler:
                     a_env[p.name] = p.name
                     a_env[f"_ty_{p.name}"] = p.type
             ec_a = ExprCompiler(self.reg, self.source_name)
-            existing_proof_norm = {p.type.replace(" ", "") for p in params if is_proof_param(p)}
+            existing_proof_norm = {p.type.replace(" ", ""): p.name for p in params if is_proof_param(p)}
             assert_ps: list[ParamSpec] = []
+            assert_pnames: list[str] = []
+            used_pnames = {p.name for p in params}
             for idx_a, st_a in enumerate(lead_assert_stmts):
                 info = compile_assert_prop(st_a.data["toks"], a_env, ec_a, self.reg, st_a.line, self.source_name)
                 lead_assert_infos.append(info)
-                if info.prop.replace(" ", "") not in existing_proof_norm:
-                    assert_ps.append(ParamSpec(name=f"h_assert_{idx_a + 1}", type=info.prop))
-                    existing_proof_norm.add(info.prop.replace(" ", ""))
+                norm_p = info.prop.replace(" ", "")
+                if norm_p not in existing_proof_norm:
+                    pnm = "precondition" if len(lead_assert_stmts) == 1 else f"precondition{idx_a + 1}"
+                    if pnm in used_pnames:
+                        pnm = f"precondition{idx_a + 1}"
+                    used_pnames.add(pnm)
+                    assert_ps.append(ParamSpec(name=pnm, type=info.prop))
+                    existing_proof_norm[norm_p] = pnm
+                    assert_pnames.append(pnm)
+                else:
+                    assert_pnames.append(existing_proof_norm[norm_p])
             params = list(params) + assert_ps
             sym.params = params
 
@@ -3306,8 +3321,8 @@ class SpecCompiler:
                 else:
                     b_args.append(bp.name)
             w_ty = f"{bundle_name} {' '.join(b_args)}" if b_args else bundle_name
-            w_param = ParamSpec(name="w", type=w_ty)
-            inv_extra_env["_inv_w_var"] = "w"
+            w_param = ParamSpec(name="invariants", type=w_ty)
+            inv_extra_env["_inv_w_var"] = "invariants"
 
             ctx_names_set = {p.name for p in sym.context_params}
             ctx_ps = [p for p in params if p.name in ctx_names_set]
@@ -3319,7 +3334,7 @@ class SpecCompiler:
                 for p in non_ctx_ps:
                     if not p.implicit and not p.instance and not is_proof_param(p):
                         if p.type.split(".")[-1] == inv_struct_name and p.name in sm_passed_vars:
-                            hnm = f"hinv_{p.name}"
+                            hnm = f"{p.name}Valid"
                             hinv_ps.append(ParamSpec(name=hnm, type=f"{inv_struct_fn} {p.name}"))
                             inv_extra_env[f"_inv_hyp_{p.name}"] = hnm
             params = ctx_ps + [w_param] + non_ctx_ps + hinv_ps
@@ -3385,7 +3400,7 @@ class SpecCompiler:
         mut_self_var = None
         mut_self_type = None
         exp_params = [p for p in params if not (p.implicit or p.instance) and not is_proof_param(p)]
-        ctx_names = {p.name for p in sym.context_params} | ({"w"} if inv_caller_mode else set())
+        ctx_names = {p.name for p in sym.context_params} | ({"invariants"} if inv_caller_mode else set())
         non_ctx_params = [p for p in exp_params if p.name not in ctx_names]
         if effect == "mut-pos" and exp_params:
             mut_pos_var = exp_params[-1].name
@@ -3393,7 +3408,18 @@ class SpecCompiler:
             mut_self_var = non_ctx_params[0].name
             mut_self_type = non_ctx_params[0].type
 
-        def emit_one(fn_name: str, fn_params: list[ParamSpec], overrides: dict[str, str]) -> list[str]:
+        def emit_one(
+            fn_name: str,
+            fn_params: list[ParamSpec],
+            overrides: dict[str, str],
+            *,
+            doc_note: str | None = None,
+        ) -> list[str]:
+            doc_comment = (
+                f"/-- Compiled from `{self.source_name}`:L{line} (`#{sym.id}`).\n{doc_note} -/"
+                if doc_note
+                else f"/-- Compiled from `{self.source_name}`:L{line} (`#{sym.id}`). -/"
+            )
             ec = ExprCompiler(self.reg, self.source_name, inject_overrides=overrides)
             proof_ps = [p for p in fn_params if is_proof_param(p)]
             ic = ImperativeCompiler(
@@ -3422,7 +3448,7 @@ class SpecCompiler:
                     init_env[p.name] = p.name
                     init_types[p.name] = p.type
             for idx_a, ainfo in enumerate(lead_assert_infos):
-                h_nm = f"h_assert_{idx_a + 1}"
+                h_nm = assert_pnames[idx_a] if idx_a < len(assert_pnames) else ("precondition" if len(lead_assert_infos) == 1 else f"precondition{idx_a + 1}")
                 init_env[f"_proof_ty_{idx_a + 1}"] = ainfo.prop
                 if ainfo.kind == "nonempty":
                     init_env[f"_nonempty_hyp_{ainfo.meta['expr']}"] = f"(by simpa using {h_nm})"
@@ -3455,7 +3481,7 @@ class SpecCompiler:
                 body_joined = "\n".join(body_lines)
                 eff_parse_binders = self._format_effective_binders(fn_params, body_joined, extra_used={input_p})
                 out = [
-                    f"/-- Compiled from `{self.source_name}`:L{line} (`#{sym.id}`). -/",
+                    doc_comment,
                     f"def {fn_name} {eff_parse_binders} : {full_ret} :=",
                     f"  Bikeshed2Lean.runParseM (do",
                 ]
@@ -3486,7 +3512,7 @@ class SpecCompiler:
             body_joined = "\n".join(body_lines)
             eff_binders = self._format_effective_binders(fn_params, body_joined)
             out = [
-                f"/-- Compiled from `{self.source_name}`:L{line} (`#{sym.id}`). -/",
+                doc_comment,
                 f"def {fn_name}" + (f" {eff_binders}" if eff_binders else "") + f" : {full_ret} :=",
             ]
             out.extend("  " + ln for ln in body_lines)
@@ -3514,11 +3540,11 @@ class SpecCompiler:
                             lem_name = f"{fn_name}_preserves_{pred_short}"
                             lem_binders = " ".join(p.to_lean_binder() for p in fn_params)
                             lem_args = " ".join(p.name for p in fn_params if not p.implicit and not p.instance)
-                            h_pre_src = f"h_assert_{idx_a + 1}"
+                            h_pre_src = assert_pnames[idx_a] if idx_a < len(assert_pnames) else ("precondition" if len(lead_assert_infos) == 1 else f"precondition{idx_a + 1}")
                             out.append("")
                             out.append(f"theorem {lem_name} {lem_binders} :")
                             out.append(f"    {pfn_a} ({fn_name} {lem_args}) = {want_a} := by")
-                            out.append(f"  have _h_pre := {h_pre_src}")
+                            out.append(f"  have := {h_pre_src}")
                             out.append(f"  unfold {fn_name}")
                             out.append(
                                 f"  repeat (first | (focus (simp_all +zetaDelta; done)) | (focus (simp_all +zetaDelta [{pfn_a}]; done)) | (focus split))"
@@ -3533,7 +3559,18 @@ class SpecCompiler:
             self._emit_block(emit_one(target_fn_name, params, {}))
         elif inject_param is not None and wrapper_name is not None and inject_target_sym is not None:
             # Emit parameterized `<name>With` plus default `<name>` delegating to `<name>With <target>`
-            self._emit_block(emit_one(wrapper_name, [inject_param] + params, inject_overrides))
+            target_ref = self.reg.ref_for_lean(inject_target_sym)
+            self._emit_block(
+                emit_one(
+                    wrapper_name,
+                    [inject_param] + params,
+                    inject_overrides,
+                    doc_note=(
+                        f"Parameterizes the call to `{target_ref}` via `{inject_param.name}` "
+                        "so callers and proofs can substitute an alternative implementation."
+                    ),
+                )
+            )
             binders = " ".join(p.to_lean_binder() for p in params)
             fwd = " ".join(p.name for p in params if not (p.implicit or p.instance))
             ic_tmp = ImperativeCompiler(
@@ -3552,12 +3589,41 @@ class SpecCompiler:
             full_ret = f"Bikeshed2Lean.ParseOutcome {err_s} {ret_s}" if effect == "parse" else ic_tmp._full_ret_type()
             self._emit_block(
                 [
+                    f"/-- Compiled from `{self.source_name}`:L{line} (`#{sym.id}`), using the default `{target_ref}` implementation. -/",
                     f"def {sym.local_name}" + (f" {binders}" if binders else "") + f" : {full_ret} :=",
-                    f"  {wrapper_name} {self.reg.ref_for_lean(inject_target_sym)}" + (f" {fwd}" if fwd else ""),
+                    f"  {wrapper_name} {target_ref}" + (f" {fwd}" if fwd else ""),
                 ]
             )
         else:
             self._emit_block(emit_one(sym.local_name, params, {}))
+
+    @staticmethod
+    def _param_is_read_in_body(name: str, body: str) -> bool:
+        """Return True if `name` is referenced before being shadowed by a `let` binding in its branch."""
+        pat = re.compile(rf"(?<!\.)\b{re.escape(name)}\b")
+        let_re = re.compile(r"^let\s+([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^:=←]*)?(?::=|←)(.*)$")
+        shadow_indent: int | None = None
+        for ln in body.splitlines():
+            stripped = ln.lstrip()
+            if not stripped or stripped.startswith("--"):
+                continue
+            indent = len(ln) - len(stripped)
+            if shadow_indent is not None:
+                if indent < shadow_indent or (
+                    indent == shadow_indent and (stripped.startswith("else") or stripped.startswith("|"))
+                ):
+                    shadow_indent = None
+                else:
+                    continue
+            m_let = let_re.match(stripped)
+            if m_let and m_let.group(1) == name:
+                if pat.search(m_let.group(2)):
+                    return True
+                shadow_indent = indent
+                continue
+            if pat.search(stripped):
+                return True
+        return False
 
     @staticmethod
     def _format_effective_binders(
@@ -3573,7 +3639,7 @@ class SpecCompiler:
             if p.implicit or p.instance or p.name.startswith("_"):
                 parts.append(p.to_lean_binder())
                 continue
-            used_in_body = bool(re.search(rf"\b{re.escape(p.name)}\b", body_joined)) or (p.name in used_extra)
+            used_in_body = SpecCompiler._param_is_read_in_body(p.name, body_joined) or (p.name in used_extra)
             used_in_later_type = any(
                 re.search(rf"\b{re.escape(p.name)}\b", q.type) for q in fn_params[idx + 1 :] if q.type
             )

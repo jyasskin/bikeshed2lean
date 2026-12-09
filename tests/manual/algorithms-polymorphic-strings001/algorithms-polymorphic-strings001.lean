@@ -24,8 +24,8 @@ def splitSmall (input : PolyBase.SmallStr) : List PolyBase.SmallStr :=
 
 /-- Compiled from `algorithms-polymorphic-strings001.bs`:L53 (`#lower-if-small`). -/
 def lowerIfSmall (input : String) : Option PolyBase.SmallStr :=
-  if _h_if_1 : (PolyBase.isSmallStr input) then
-    (some ((PolyBase.toLower (⟨input, _h_if_1⟩ : PolyBase.SmallStr))))
+  if branchCondition : (PolyBase.isSmallStr input) then
+    (some ((PolyBase.toLower (⟨input, branchCondition⟩ : PolyBase.SmallStr))))
   else
     none
 

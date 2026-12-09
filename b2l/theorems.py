@@ -67,14 +67,14 @@ def _lower_first(name: str) -> str:
 def _var_for_type(ty: str) -> str:
     leaf = ty.strip().split(".")[-1]
     if leaf == "String":
-        return "s"
+        return "input"
     if leaf == "Char":
-        return "c"
+        return "char"
     if leaf == "UInt8":
-        return "b"
+        return "byte"
     if leaf == "Nat":
-        return "n"
-    return "x"
+        return "count"
+    return "value"
 
 
 def _strip_namespace_prefix(name: str, namespace: str | None) -> str:
@@ -382,7 +382,7 @@ def _require_callable(sym: Symbol, *, source_name: str, line: int) -> None:
 
 def _clean_binder_name(name: str) -> str:
     cleaned = name.lstrip("_")
-    return cleaned or "h"
+    return cleaned or "precondition"
 
 
 def _binders_without_defaults(params: Sequence[ParamSpec]) -> tuple[list[str], list[str]]:
@@ -530,7 +530,7 @@ def _compile_prose_sentence(
         pa = reg.ref_for_lean(sym_a)
         pb = reg.ref_for_lean(sym_b)
         name = explicit_name or f"{sym_b.local_name}_of_{sym_a.local_name}"
-        sig = f"({v} : {carrier}) (h : {pa} {v} = true) : {pb} {v} = true"
+        sig = f"({v} : {carrier}) (inputValid : {pa} {v} = true) : {pb} {v} = true"
         return [make_thm(name, sig)]
 
     # Pattern 2: `Applying <a>f1</a>, ... to an <a>A</a> [on any <a>D</a>] returns ...`
@@ -589,7 +589,7 @@ def _compile_prose_sentence(
                     out_thms.append(make_thm(name, sig, witness=wit))
                 else:
                     prop = f"{seq_call}.all {elem_pred_ref} = true"
-                    sig = f"({v} : {p0_ty}) (h : {in_pred_ref} {v} = true) : {prop}"
+                    sig = f"({v} : {p0_ty}) (inputValid : {in_pred_ref} {v} = true) : {prop}"
                     out_thms.append(make_thm(name, sig))
             return out_thms
 
@@ -615,19 +615,19 @@ def _compile_prose_sentence(
                 if len(data_ps) >= 2:
                     p1 = data_ps[1]
                     p1_ty = p1.type or "Char"
-                    v1 = "d" if p1_ty == "Char" else _clean_binder_name(p1.name)
+                    v1 = "delimiter" if p1_ty == "Char" else _clean_binder_name(p1.name)
                     if v1 == v0:
                         v1 = f"{v1}2"
                     binders.append(f"({v1} : {p1_ty})")
                     call_args.append(v1)
                 if not _is_refined_type_of(p0_ty, in_sym, reg):
-                    binders.append(f"(h : {in_pred_ref} {v0} = true)")
+                    binders.append(f"(inputValid : {in_pred_ref} {v0} = true)")
                 fn_ref = reg.ref_for_lean(fn_sym)
                 call_expr = f"{fn_ref} {' '.join(call_args)}"
                 elem_ty = ret_ty[5:].strip() if ret_ty.startswith("List ") else ""
-                t_expr = "t.val" if _needs_val_unwrap(elem_ty, ret_pred, reg) else "t"
+                item_expr = "item.val" if _needs_val_unwrap(elem_ty, ret_pred, reg) else "item"
                 name = explicit_name or f"{ret_pred.local_name}_{fn_sym.local_name}"
-                sig = f"{' '.join(binders)} : ∀ t ∈ {call_expr}, {ret_pred_ref} {t_expr} = true"
+                sig = f"{' '.join(binders)} : ∀ item ∈ {call_expr}, {ret_pred_ref} {item_expr} = true"
                 out_thms.append(make_thm(name, sig))
             return out_thms
 
@@ -659,7 +659,7 @@ def _compile_prose_sentence(
                     binders.append(f"({enm} : {extra_p.type})")
                     call_args.append(enm)
                 if not _is_refined_type_of(p0_ty, in_sym, reg):
-                    binders.append(f"(h : {in_pred_ref} {v0} = true)")
+                    binders.append(f"(inputValid : {in_pred_ref} {v0} = true)")
                 fn_ref = reg.ref_for_lean(fn_sym)
                 call_expr = f"{fn_ref} {' '.join(call_args)}"
                 target = f"({call_expr}).val" if _needs_val_unwrap(ret_ty, ret_pred, reg) else f"({call_expr})"
@@ -776,7 +776,7 @@ def _compile_prose_sentence(
                 if found_wit is not None:
                     out_args.append(f"({found_wit.thm_name} {x_var})")
                 else:
-                    h_nm = "h" if len(out_proofs) == 1 else f"h_{idx_op + 1}"
+                    h_nm = "precondition" if len(out_proofs) == 1 else f"precondition{idx_op + 1}"
                     binders.append(f"({h_nm} : {expected_prop})")
                     out_args.append(h_nm)
 
@@ -894,7 +894,7 @@ def _compile_prose_sentence(
                 )
             flag_vals[matched_p.name] = fm.group("val").lower()
 
-        call_args = ["s"]
+        call_args = ["input"]
         for extra_p in data_ps[1:]:
             if extra_p.name in flag_vals:
                 call_args.append(flag_vals[extra_p.name])
@@ -917,13 +917,13 @@ def _compile_prose_sentence(
             )
         gram_in_ty = gram_data[0].type if gram_data else "String"
         ref_in = reg.find_refined_type(in_ty)
-        s_gram = "s.val" if (ref_in is not None and gram_in_ty == _pred_carrier_type(ref_in)) else "s"
+        s_gram = "input.val" if (ref_in is not None and gram_in_ty == _pred_carrier_type(ref_in)) else "input"
 
         parser_call = f"{reg.ref_for_lean(parser_sym)} {' '.join(call_args)}"
         gram_call = f"{reg.ref_for_lean(gram_sym)} {s_gram}"
         rhs = f'{s_gram} = "" ∨ {gram_call}' if m_eq.group("empty") else gram_call
         name = explicit_name or f"{parser_sym.local_name}_zero_errors_iff_{_lower_first(gram_sym.local_name)}"
-        sig = f"(s : {in_ty}) : (∃ v, {parser_call} = ⟨some v, []⟩) ↔ {rhs}"
+        sig = f"(input : {in_ty}) : (∃ parsed, {parser_call} = ⟨some parsed, []⟩) ↔ {rhs}"
         return [make_thm(name, sig)]
 
     raise CompileError(

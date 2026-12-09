@@ -14,55 +14,55 @@ namespace SynthGram
 open Bikeshed2Lean
 
 /-- Compiled from `grammars001.bs`:L18 (`#letter`). -/
-def isLetter (c : Char) : Bool :=
-  (0x0061 ≤ c.toNat && c.toNat ≤ 0x007A)
+def isLetter (char : Char) : Bool :=
+  (0x0061 ≤ char.toNat && char.toNat ≤ 0x007A)
 
 /-- Compiled from `grammars001.bs`:L19 (`#numeral`). -/
-def isNumeral (c : Char) : Bool :=
-  (0x0030 ≤ c.toNat && c.toNat ≤ 0x0039)
+def isNumeral (char : Char) : Bool :=
+  (0x0030 ≤ char.toNat && char.toNat ≤ 0x0039)
 
 /-- Compiled from `grammars001.bs`:L20 (`#magic-prefix`). -/
 def magicPrefix : String :=
   "zap"
 
 /-- Compiled from `grammars001.bs`:L22 (`#escaped-pair`). -/
-def escapeAtomList (cs : List Char) : Bool :=
-  Bikeshed2Lean.hasPairMatching '%' isNumeral cs
+def escapeAtomList (chars : List Char) : Bool :=
+  Bikeshed2Lean.hasPairMatching '%' isNumeral chars
 
-def escapeAtom (s : String) : Bool :=
-  escapeAtomList s.toList
+def escapeAtom (str : String) : Bool :=
+  escapeAtomList str.toList
 
 /-- Compiled from `grammars001.bs`:L23 (`#token-atom`). -/
-def tokenAtom (excluded : Char → Bool) (cs : List Char) : Bool :=
-  Bikeshed2Lean.matchesEscapedUnits isLetter '%' isNumeral excluded cs
+def tokenAtom (excluded : Char → Bool) (chars : List Char) : Bool :=
+  Bikeshed2Lean.matchesEscapedUnits isLetter '%' isNumeral excluded chars
 
 /-- Compiled from `grammars001.bs`:L25 (`#word`). -/
-def isWord (s : String) : Prop :=
-  s ≠ "" ∧ (∀ c ∈ s.toList, (isLetter c) = true)
+def isWord (input : String) : Prop :=
+  input ≠ "" ∧ (∀ char ∈ input.toList, (isLetter char) = true)
 
 /-- Compiled from `grammars001.bs`:L26 (`#number`). -/
-def isNumber (s : String) : Prop :=
-  ∃ (s1 : String) (s3 : String), (∃ ch2 : Char, s1 = String.singleton ch2 ∧ (isNumeral ch2) = true) ∧ (∀ c ∈ s3.toList, (isNumeral c) = true) ∧ s = s1 ++ s3
+def isNumber (input : String) : Prop :=
+  ∃ (part1 : String) (part2 : String), (∃ char : Char, part1 = String.singleton char ∧ (isNumeral char) = true) ∧ (∀ char ∈ part2.toList, (isNumeral char) = true) ∧ input = part1 ++ part2
 
 /-- Compiled from `grammars001.bs`:L27 (`#pair`). -/
-def isPair (s : String) : Prop :=
-  ∃ (s4 : String) (s5 : String), (isWord s4) ∧ (s5 = "" ∨ (isNumber s5)) ∧ s = s4 ++ ":" ++ s5
+def isPair (input : String) : Prop :=
+  ∃ (part1 : String) (part2 : String), (isWord part1) ∧ (part2 = "" ∨ (isNumber part2)) ∧ input = part1 ++ ":" ++ part2
 
 /-- Compiled from `grammars001.bs`:L28 (`#dotted`). -/
-def isDottedWords (s : String) : Prop :=
-  ∃ parts6 : List String, parts6.length ≥ 1 ∧ (∀ p7 ∈ parts6, isWord p7) ∧ s = String.ofList (List.intercalate ['.'] (parts6.map String.toList))
+def isDottedWords (input : String) : Prop :=
+  ∃ segments : List String, segments.length ≥ 1 ∧ (∀ segment ∈ segments, isWord segment) ∧ input = String.ofList (List.intercalate ['.'] (segments.map String.toList))
 
 /-- Compiled from `grammars001.bs`:L29 (`#non-magic`). -/
-def isNonMagicWord (s : String) : Prop :=
-  (isWord s) ∧ s.startsWith magicPrefix = false
+def isNonMagicWord (input : String) : Prop :=
+  (isWord input) ∧ input.startsWith magicPrefix = false
 
 /-- Compiled from `grammars001.bs`:L30 (`#small-int`). -/
-def isSmallRange (s : String) : Prop :=
-  Bikeshed2Lean.isRadixInRange 10 0 255 s = true
+def isSmallRange (input : String) : Prop :=
+  Bikeshed2Lean.isRadixInRange 10 0 255 input = true
 
 /-- Compiled from `grammars001.bs`:L32 (`#tagged`). -/
-def isTagged (mode : String) (s : String) : Prop :=
-  (if (Bikeshed2Lean.isIdentical (mode) ("fast")) then (isWord s) else (isPair s))
+def isTagged (mode : String) (input : String) : Prop :=
+  (if (Bikeshed2Lean.isIdentical (mode) ("fast")) then (isWord input) else (isPair input))
 
 end SynthGram
 

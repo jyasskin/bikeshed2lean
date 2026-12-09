@@ -14,12 +14,12 @@ namespace SynthHtml
 open Bikeshed2Lean
 
 /-- Compiled from `html-reflection001.bs`:L17 (`#alpha-rune`). -/
-def isAlphaRune (c : Char) : Bool :=
-  c == 'a'
+def isAlphaRune (char : Char) : Bool :=
+  char == 'a'
 
 /-- Compiled from `html-reflection001.bs`:L22 (`#direct-rune`). -/
-def isDirectRune (c : Char) : Bool :=
-  c == 'b'
+def isDirectRune (char : Char) : Bool :=
+  char == 'b'
 
 /-- Compiled from `html-reflection001.bs`:L23 (`#para-num`). -/
 def paraNum : Nat :=
@@ -45,19 +45,19 @@ def checkDirect (c : Char) : Bool :=
 
 /-- Compiled from `html-reflection001.bs`:L46 (`#op-countdown`). -/
 def countdown (n : Nat) : Nat :=
-  let rec whileLoop_1 (n_l : Nat) : Except (Nat) (Nat) :=
-    if (n_l > 0) then
-      let n_2 := n_l - 1
-      whileLoop_1 n_2
+  let rec loop (n : Nat) : Bikeshed2Lean.LoopOutcome (Nat) (Nat) :=
+    if (n > 0) then
+      let n := n - 1
+      loop n
     else
-      Except.ok n_l
-  termination_by n_l
+      Bikeshed2Lean.LoopOutcome.completed n
+  termination_by n
   decreasing_by all_goals (try simp_all; try omega)
-  let whileRes_3 := whileLoop_1 n
-  match whileRes_3 with
-  | .error r => r
-  | .ok n_4 =>
-    n_4
+  let loopResult := loop n
+  match loopResult with
+  | .earlyReturn value => value
+  | .completed n =>
+    n
 
 /-- Compiled from `html-reflection001.bs`:L58. -/
 inductive TblKind where

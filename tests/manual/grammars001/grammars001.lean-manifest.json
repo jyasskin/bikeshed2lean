@@ -27,7 +27,7 @@
       "type": "Char \u2192 Bool",
       "params": [
         {
-          "name": "c",
+          "name": "char",
           "type": "Char"
         }
       ],
@@ -72,7 +72,7 @@
       "type": "Char \u2192 Bool",
       "params": [
         {
-          "name": "c",
+          "name": "char",
           "type": "Char"
         }
       ],
@@ -151,7 +151,7 @@
       "type": "String \u2192 Bool",
       "params": [
         {
-          "name": "s",
+          "name": "str",
           "type": "String"
         }
       ],
@@ -199,7 +199,7 @@
           "type": "Char \u2192 Bool"
         },
         {
-          "name": "cs",
+          "name": "chars",
           "type": "List Char"
         }
       ],
@@ -243,7 +243,7 @@
       "type": "String \u2192 Prop",
       "params": [
         {
-          "name": "s",
+          "name": "input",
           "type": "String"
         }
       ],
@@ -281,7 +281,7 @@
       "type": "String \u2192 Prop",
       "params": [
         {
-          "name": "s",
+          "name": "input",
           "type": "String"
         }
       ],
@@ -319,7 +319,7 @@
       "type": "String \u2192 Prop",
       "params": [
         {
-          "name": "s",
+          "name": "input",
           "type": "String"
         }
       ],
@@ -357,7 +357,7 @@
       "type": "String \u2192 Prop",
       "params": [
         {
-          "name": "s",
+          "name": "input",
           "type": "String"
         }
       ],
@@ -395,7 +395,7 @@
       "type": "String \u2192 Prop",
       "params": [
         {
-          "name": "s",
+          "name": "input",
           "type": "String"
         }
       ],
@@ -433,7 +433,7 @@
       "type": "String \u2192 Prop",
       "params": [
         {
-          "name": "s",
+          "name": "input",
           "type": "String"
         }
       ],
@@ -475,7 +475,7 @@
           "type": "String"
         },
         {
-          "name": "s",
+          "name": "input",
           "type": "String"
         }
       ],

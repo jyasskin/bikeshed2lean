@@ -27,7 +27,7 @@
       "type": "UInt8 \u2192 Bool",
       "params": [
         {
-          "name": "b",
+          "name": "byte",
           "type": "UInt8"
         }
       ],
@@ -243,7 +243,7 @@
           "raw_binder": "(input : List UInt8)"
         },
         {
-          "name": "h_assert_1",
+          "name": "precondition",
           "type": "input.all isSmallByte = true"
         }
       ],
@@ -492,7 +492,7 @@
       "type": "ItemRec \u2192 Bool",
       "params": [
         {
-          "name": "x",
+          "name": "value",
           "type": "ItemRec"
         }
       ],
@@ -532,7 +532,7 @@
       "type": "ItemRec \u2192 Bool",
       "params": [
         {
-          "name": "x",
+          "name": "value",
           "type": "ItemRec"
         }
       ],
@@ -567,16 +567,15 @@
       "local_name": "ItemRec.trimPayload",
       "module": "SynthInv.Generated",
       "kind": "algorithm",
-      "type": "(rec : ItemRec) \u2192 (ItemRec.hasRaw rec = false) \u2192 ItemRec",
+      "type": "(rec_ : ItemRec) \u2192 (ItemRec.hasRaw rec_ = false) \u2192 ItemRec",
       "params": [
         {
-          "name": "rec",
-          "type": "ItemRec",
-          "raw_binder": "(rec : ItemRec)"
+          "name": "rec_",
+          "type": "ItemRec"
         },
         {
-          "name": "h_assert_1",
-          "type": "ItemRec.hasRaw rec = false"
+          "name": "precondition",
+          "type": "ItemRec.hasRaw rec_ = false"
         }
       ],
       "return_type": "ItemRec",
@@ -619,17 +618,15 @@
       "local_name": "trimIfTagged",
       "module": "SynthInv.Generated",
       "kind": "algorithm",
-      "type": "(rec : ItemRec) \u2192 ItemRec.Invariant rec \u2192 ItemRec",
+      "type": "(rec_ : ItemRec) \u2192 ItemRec.Invariant rec_ \u2192 ItemRec",
       "params": [
         {
-          "name": "rec",
-          "type": "ItemRec",
-          "raw_binder": "(rec : ItemRec)"
+          "name": "rec_",
+          "type": "ItemRec"
         },
         {
           "name": "hinv",
-          "type": "ItemRec.Invariant rec",
-          "raw_binder": "(hinv : ItemRec.Invariant rec)"
+          "type": "ItemRec.Invariant rec_"
         }
       ],
       "return_type": "ItemRec",

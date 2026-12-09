@@ -15,7 +15,8 @@ public import Bikeshed2Lean.Parse
 
 Provides a spec-agnostic state-machine monad `StepM St Err Env`, well-founded driver
 `runStateMachine`, compositional Hoare-logic progress lemmas (`PreservesStatePtr`,
-`PreservesInputState`, `StrictlyBelow`, `AdvancesFrom`), and automated termination tactics
+`PreservesInputState`, `StrictlyBelow`, `AdvancesFrom`, `AdvancesAtMost`), invariant-carrying
+driver (`InvWitness`, `runStateMachineInv`), and automated termination tactics
 (`spec_preserves_ptr`, `spec_preserves_state`, `spec_strictly_below`, `spec_advances`)
 parameterized over arbitrary state label type `St`, error type `Err`, and local environment
 record `Env`.
@@ -25,600 +26,748 @@ namespace Bikeshed2Lean
 
 @[expose] public section
 
-/-- Early-exit tag for state-machine execution. -/
+/-- Early-exit tag used by `StepM` to stop state-machine execution immediately. -/
 inductive StepExit where
+  /-- Normal early completion (specification prose `return` without failure). -/
   | done
+  /-- Abnormal termination (specification prose `return failure`). -/
   | fail
   deriving DecidableEq, Repr
 
 /-- Generic state carried by a pointer-driven state machine. -/
 structure StateMachineState (St Err Env : Type) where
+  /-- Current state-machine label. -/
   state : St
+  /-- Algorithm-specific mutable local variables bundled into a record. -/
   env : Env
+  /-- Input sequence of characters being scanned. -/
   input : List Char := []
+  /-- Signed zero-based cursor index into `input` (`-1` means before the first character). -/
   pointer : Int := 0
+  /-- Non-fatal errors recorded so far, in order. -/
   errors : List Err := []
   deriving Repr
 
-/-- State-machine step monad parameterized by `(St Err Env : Type)`. -/
+/-- State-machine step monad parameterized by state label `St`, error type `Err`,
+    and local environment record `Env`.
+    Uses Lean's `ExceptT StepExit` for non-local jumps out of nested steps on both
+    normal completion (`.done`) and failure (`.fail`). -/
 abbrev StepM (St Err Env : Type) := ExceptT StepExit (StateM (StateMachineState St Err Env))
 
+/-- `MonadParse` instance for `StepM`, delegating pointer/error fields to `StateMachineState`. -/
 instance {St Err Env : Type} : MonadParse Err (StepM St Err Env) where
-  recordError e := modify fun s => { s with errors := s.errors ++ [e] }
+  recordError err := modify fun machineState =>
+    { machineState with errors := machineState.errors ++ [err] }
   fail := throw .fail
   getParseState := do
-    let s ← get
-    pure { input := s.input, pointer := s.pointer, errors := s.errors }
-  modifyParseState f := modify fun s =>
-    let ps := f { input := s.input, pointer := s.pointer, errors := s.errors }
-    { s with input := ps.input, pointer := ps.pointer, errors := ps.errors }
+    let machineState ← get
+    pure {
+      input := machineState.input,
+      pointer := machineState.pointer,
+      errors := machineState.errors,
+    }
+  modifyParseState update := modify fun machineState =>
+    let updated := update {
+      input := machineState.input,
+      pointer := machineState.pointer,
+      errors := machineState.errors,
+    }
+    {
+      machineState with
+      input := updated.input,
+      pointer := updated.pointer,
+      errors := updated.errors,
+    }
 
 /-- Outcome of running a state machine, retaining the final `env` even on failure. -/
 structure StateMachineResult (Err Env : Type) where
+  /-- `true` if the state machine completed normally, `false` if it returned failure. -/
   succeeded : Bool
+  /-- Final local environment record at termination. -/
   env : Env
+  /-- All non-fatal errors recorded during execution, in order. -/
   errors : List Err
   deriving Repr
 
-def finish {St Err Env α : Type} : StepM St Err Env α := throw .done
+/-- Exit the state machine immediately with normal completion (`succeeded := true`).
+    Uses `throw .done` on Lean's `ExceptT` as a non-local early-exit jump for normal
+    completion—not an error. -/
+def finish {St Err Env Result : Type} : StepM St Err Env Result := throw .done
+
+/-- Read the full `StateMachineState` (`state`, `env`, `input`, `pointer`, `errors`). -/
 def getMachineState {St Err Env : Type} : StepM St Err Env (StateMachineState St Err Env) := get
+
+/-- Read the current state-machine label (`St`). -/
 def getState {St Err Env : Type} : StepM St Err Env St := do pure (← get).state
-def setState {St Err Env : Type} (st : St) : StepM St Err Env Unit :=
-  modify fun s => { s with state := st }
+
+/-- Transition the state machine to `nextState`. -/
+def setState {St Err Env : Type} (nextState : St) : StepM St Err Env Unit :=
+  modify fun machineState => { machineState with state := nextState }
+
+/-- Read the current local environment record (`Env`). -/
 def getEnv {St Err Env : Type} : StepM St Err Env Env := do pure (← get).env
-def setEnv {St Err Env : Type} (e : Env) : StepM St Err Env Unit :=
-  modify fun s => { s with env := e }
-def modifyEnv {St Err Env : Type} (f : Env → Env) : StepM St Err Env Unit :=
-  modify fun s => { s with env := f s.env }
+
+/-- Replace the local environment record (`Env`) with `nextEnv`. -/
+def setEnv {St Err Env : Type} (nextEnv : Env) : StepM St Err Env Unit :=
+  modify fun machineState => { machineState with env := nextEnv }
+
+/-- Update the local environment record (`Env`) using `update`. -/
+def modifyEnv {St Err Env : Type} (update : Env → Env) : StepM St Err Env Unit :=
+  modify fun machineState => { machineState with env := update machineState.env }
 
 /-! ## Intrinsic Termination Infrastructure -/
 
 /-- A `StepM` action satisfies `StepProgress rank` if every non-exiting execution preserves
     `input` and either strictly decreases `rank state` or preserves `rank state` without
     decreasing `pointer`. -/
-def StepProgress {St Err Env : Type} (rank : St → Nat) (m : StepM St Err Env Unit) : Prop :=
-  ∀ s s', m.run.run s = (.ok (), s') →
-    s'.input = s.input ∧
-    (rank s'.state < rank s.state ∨
-      (rank s'.state = rank s.state ∧ s.pointer ≤ s'.pointer))
+def StepProgress {St Err Env : Type} (rank : St → Nat) (action : StepM St Err Env Unit) : Prop :=
+  ∀ machineState nextState, action.run.run machineState = (.ok (), nextState) →
+    nextState.input = machineState.input ∧
+    (rank nextState.state < rank machineState.state ∨
+      (rank nextState.state = rank machineState.state ∧ machineState.pointer ≤ nextState.pointer))
 
 /-- State-indexed specialization of `StepProgress` for an individual state handler. -/
-def StateStepProgress {St Err Env : Type} (rank : St → Nat) (st : St)
-    (m : StepM St Err Env Unit) : Prop :=
-  ∀ s s', s.state = st → m.run.run s = (.ok (), s') →
-    s'.input = s.input ∧
-    (rank s'.state < rank st ∨
-      (rank s'.state = rank st ∧ s.pointer ≤ s'.pointer))
+def StateStepProgress {St Err Env : Type} (rank : St → Nat) (state : St)
+    (action : StepM St Err Env Unit) : Prop :=
+  ∀ machineState nextState, machineState.state = state →
+    action.run.run machineState = (.ok (), nextState) →
+      nextState.input = machineState.input ∧
+      (rank nextState.state < rank state ∨
+        (rank nextState.state = rank state ∧ machineState.pointer ≤ nextState.pointer))
 
-/-- Well-founded state-machine driver with inline lexicographic termination proof
-    and zero fuel or fallback branch. -/
+/-- Well-founded state-machine driver with an inline lexicographic step-progress termination
+    proof (decreasing `(rank state, remaining input length)`) and no fallback branch. -/
 def runStateMachine {St Err Env : Type} (rank : St → Nat) (step : StepM St Err Env Unit)
-    (hprog : StepProgress rank step) (s : StateMachineState St Err Env) :
+    (progressProof : StepProgress rank step) (machineState : StateMachineState St Err Env) :
     StateMachineResult Err Env :=
-  match h : step.run.run s with
-  | (.error .done, s') => { succeeded := true, env := s'.env, errors := s'.errors }
-  | (.error .fail, s') => { succeeded := false, env := s'.env, errors := s'.errors }
-  | (.ok (), s') =>
-      if heof : s'.pointer ≥ (s'.input.length : Int) then
-        { succeeded := true, env := s'.env, errors := s'.errors }
+  match stepRun : step.run.run machineState with
+  | (.error .done, nextState) =>
+      { succeeded := true, env := nextState.env, errors := nextState.errors }
+  | (.error .fail, nextState) =>
+      { succeeded := false, env := nextState.env, errors := nextState.errors }
+  | (.ok (), nextState) =>
+      if atEnd : nextState.pointer ≥ (nextState.input.length : Int) then
+        { succeeded := true, env := nextState.env, errors := nextState.errors }
       else
-        have hdec : Prod.Lex (· < ·) (· < ·)
-            (rank s'.state, (s'.input.length - (s'.pointer + 1)).toNat)
-            (rank s.state, (s.input.length - s.pointer).toNat) := by
-          have ⟨hin, hord⟩ := hprog s s' h
-          rw [hin] at heof ⊢
-          rcases hord with hlt | ⟨heq, hptr⟩
-          · exact Prod.Lex.left _ _ hlt
-          · rw [heq]
+        have measureDecreases : Prod.Lex (· < ·) (· < ·)
+            (rank nextState.state, (nextState.input.length - (nextState.pointer + 1)).toNat)
+            (rank machineState.state, (machineState.input.length - machineState.pointer).toNat) := by
+          have ⟨inputPreserved, stepOrder⟩ := progressProof machineState nextState stepRun
+          rw [inputPreserved] at atEnd ⊢
+          rcases stepOrder with rankDrops | ⟨rankSame, pointerLe⟩
+          · exact Prod.Lex.left _ _ rankDrops
+          · rw [rankSame]
             exact Prod.Lex.right _ (by omega)
-        runStateMachine rank step hprog { s' with pointer := s'.pointer + 1 }
-termination_by (rank s.state, (s.input.length - s.pointer).toNat)
-decreasing_by exact hdec
+        runStateMachine rank step progressProof { nextState with pointer := nextState.pointer + 1 }
+termination_by (rank machineState.state, (machineState.input.length - machineState.pointer).toNat)
+decreasing_by exact measureDecreases
 
 /-! ## Compositional Hoare-Logic Progress Lemmas -/
 
-/-- `m` preserves `input` and `state` and never decreases `pointer`. -/
-def PreservesStatePtr {St Err Env α : Type} (m : StepM St Err Env α) : Prop :=
-  ∀ s a s', m.run.run s = (.ok a, s') →
-    s'.input = s.input ∧ s'.state = s.state ∧ s.pointer ≤ s'.pointer
+/-- `action` preserves `input` and `state` and never decreases `pointer`. -/
+def PreservesStatePtr {St Err Env Result : Type} (action : StepM St Err Env Result) : Prop :=
+  ∀ machineState value nextState, action.run.run machineState = (.ok value, nextState) →
+    nextState.input = machineState.input ∧
+    nextState.state = machineState.state ∧
+    machineState.pointer ≤ nextState.pointer
 
-/-- `m` preserves `input` and `state` (`pointer` may change arbitrarily). -/
-def PreservesInputState {St Err Env α : Type} (m : StepM St Err Env α) : Prop :=
-  ∀ s a s', m.run.run s = (.ok a, s') →
-    s'.input = s.input ∧ s'.state = s.state
+/-- `action` preserves `input` and `state` (`pointer` may change arbitrarily). -/
+def PreservesInputState {St Err Env Result : Type} (action : StepM St Err Env Result) : Prop :=
+  ∀ machineState value nextState, action.run.run machineState = (.ok value, nextState) →
+    nextState.input = machineState.input ∧ nextState.state = machineState.state
 
-/-- `m` preserves `input` and ensures `rank s'.state < r0` whenever it returns `.ok`. -/
-def StrictlyBelow {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    (m : StepM St Err Env α) : Prop :=
-  ∀ s a s', m.run.run s = (.ok a, s') →
-    s'.input = s.input ∧ rank s'.state < r0
+/-- `action` preserves `input` and ensures `rank nextState.state < maxRank` whenever it returns `.ok`. -/
+def StrictlyBelow {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat)
+    (action : StepM St Err Env Result) : Prop :=
+  ∀ machineState value nextState, action.run.run machineState = (.ok value, nextState) →
+    nextState.input = machineState.input ∧ rank nextState.state < maxRank
 
-/-- `m` preserves `input` and from any state with `rank s.state = r0`, either strictly
-    decreases `rank` below `r0` or preserves `rank = r0` without decreasing `pointer`. -/
-def AdvancesFrom {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    (m : StepM St Err Env α) : Prop :=
-  ∀ s a s', rank s.state = r0 → m.run.run s = (.ok a, s') →
-    s'.input = s.input ∧
-    (rank s'.state < r0 ∨ (rank s'.state = r0 ∧ s.pointer ≤ s'.pointer))
+/-- `action` preserves `input` and from any state with `rank machineState.state = maxRank`, either
+    strictly decreases `rank` below `maxRank` or preserves `rank = maxRank` without decreasing `pointer`. -/
+def AdvancesFrom {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat)
+    (action : StepM St Err Env Result) : Prop :=
+  ∀ machineState value nextState, rank machineState.state = maxRank →
+    action.run.run machineState = (.ok value, nextState) →
+      nextState.input = machineState.input ∧
+      (rank nextState.state < maxRank ∨
+        (rank nextState.state = maxRank ∧ machineState.pointer ≤ nextState.pointer))
 
-theorem stateStepProgress_of_advancesFrom {St Err Env : Type} (rank : St → Nat) (st : St)
-    (m : StepM St Err Env Unit) (h : AdvancesFrom rank (rank st) m) :
-    StateStepProgress rank st m := by
-  intro s s' hst hrun
-  exact h s () s' (by rw [hst]) hrun
+/-- Derive `StateStepProgress` for `state` from `AdvancesFrom` at `rank state`. -/
+theorem stateStepProgress_of_advancesFrom {St Err Env : Type} (rank : St → Nat) (state : St)
+    (action : StepM St Err Env Unit) (advancesProof : AdvancesFrom rank (rank state) action) :
+    StateStepProgress rank state action := by
+  intro machineState nextState stateEq stepRun
+  exact advancesProof machineState () nextState (by rw [stateEq]) stepRun
 
+/-- Combine per-state `StateStepProgress` proofs into a whole-machine `StepProgress` proof. -/
 theorem stepProgress_dispatch {St Err Env : Type} (rank : St → Nat)
-    (f : St → StepM St Err Env Unit) (hf : ∀ st, StateStepProgress rank st (f st)) :
-    StepProgress rank (getState >>= f) := by
-  intro s s' h
-  change (f s.state).run.run s = (.ok (), s') at h
-  exact hf s.state s s' rfl h
+    (dispatch : St → StepM St Err Env Unit)
+    (handlerProof : ∀ state, StateStepProgress rank state (dispatch state)) :
+    StepProgress rank (getState >>= dispatch) := by
+  intro machineState nextState stepRun
+  change (dispatch machineState.state).run.run machineState = (.ok (), nextState) at stepRun
+  exact handlerProof machineState.state machineState nextState rfl stepRun
 
 -- Atomic `PreservesStatePtr` lemmas
 
-theorem preservesStatePtr_pure {St Err Env α : Type} (a : α) :
-    PreservesStatePtr (pure a : StepM St Err Env α) := by
-  intro s b s' h
-  change (Except.ok a, s) = (Except.ok b, s') at h
-  cases h; exact ⟨rfl, rfl, Int.le_refl _⟩
+theorem preservesStatePtr_pure {St Err Env Result : Type} (value : Result) :
+    PreservesStatePtr (pure value : StepM St Err Env Result) := by
+  intro machineState outVal nextState stepRun
+  change (Except.ok value, machineState) = (Except.ok outVal, nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, Int.le_refl _⟩
 
-theorem preservesStatePtr_recordError {St Err Env : Type} (e : Err) :
-    PreservesStatePtr (MonadParse.recordError e : StepM St Err Env Unit) := by
-  intro s _ s' h
-  change (Except.ok (), { s with errors := s.errors ++ [e] }) = (Except.ok (), s') at h
-  cases h; exact ⟨rfl, rfl, Int.le_refl _⟩
+theorem preservesStatePtr_recordError {St Err Env : Type} (err : Err) :
+    PreservesStatePtr (MonadParse.recordError err : StepM St Err Env Unit) := by
+  intro machineState _ nextState stepRun
+  change (Except.ok (), { machineState with errors := machineState.errors ++ [err] }) =
+    (Except.ok (), nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, Int.le_refl _⟩
 
-theorem preservesStatePtr_recordErrors {St Err Env : Type} (es : List Err) :
-    PreservesStatePtr (recordErrors es : StepM St Err Env Unit) := by
-  intro s _ s' h
-  change (Except.ok (), { s with errors := s.errors ++ es }) = (Except.ok (), s') at h
-  cases h; exact ⟨rfl, rfl, Int.le_refl _⟩
+theorem preservesStatePtr_recordErrors {St Err Env : Type} (errors : List Err) :
+    PreservesStatePtr (recordErrors errors : StepM St Err Env Unit) := by
+  intro machineState _ nextState stepRun
+  change (Except.ok (), { machineState with errors := machineState.errors ++ errors }) =
+    (Except.ok (), nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, Int.le_refl _⟩
 
-theorem preservesStatePtr_warnIf {St Err Env : Type} (c : Bool) (e : Err) :
-    PreservesStatePtr (warnIf c e : StepM St Err Env Unit) := by
+theorem preservesStatePtr_warnIf {St Err Env : Type} (condition : Bool) (err : Err) :
+    PreservesStatePtr (warnIf condition err : StepM St Err Env Unit) := by
   unfold warnIf
   split
-  · exact preservesStatePtr_recordError e
+  · exact preservesStatePtr_recordError err
   · exact preservesStatePtr_pure ()
 
 theorem preservesStatePtr_getParseState {St Err Env : Type} :
     PreservesStatePtr (MonadParse.getParseState : StepM St Err Env (ParseState Err)) := by
-  intro s a s' h
-  change (Except.ok { input := s.input, pointer := s.pointer, errors := s.errors }, s) =
-    (Except.ok a, s') at h
-  cases h; exact ⟨rfl, rfl, Int.le_refl _⟩
+  intro machineState outVal nextState stepRun
+  change (Except.ok {
+      input := machineState.input,
+      pointer := machineState.pointer,
+      errors := machineState.errors,
+    }, machineState) = (Except.ok outVal, nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, Int.le_refl _⟩
 
 theorem preservesStatePtr_currentChar {St Err Env : Type} :
     PreservesStatePtr (currentChar : StepM St Err Env (Option Char)) := by
-  intro s a s' h
-  unfold currentChar at h
-  have ⟨p, s1, h1, h2⟩ : ∃ p s1,
-      (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run s = (.ok p, s1) ∧
-      ((if p.pointer < 0 then pure none else pure p.input[p.pointer.toNat]?) :
-        StepM St Err Env (Option Char)).run.run s1 = (.ok a, s') := by
-    change (match (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run s with
-            | (.ok p, s1) =>
-                ((if p.pointer < 0 then pure none else pure p.input[p.pointer.toNat]?) :
-                  StepM St Err Env (Option Char)).run.run s1
-            | (.error e, s1) => (.error e, s1)) = (.ok a, s') at h
-    cases hm : (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run s with
-    | mk res s1 =>
-        rw [hm] at h; cases res with
-        | error _ => cases h
-        | ok p => exact ⟨p, s1, rfl, h⟩
-  have ⟨hin, hst, hptr⟩ := preservesStatePtr_getParseState s p s1 h1
-  split at h2
-  · have ⟨hin2, hst2, hptr2⟩ := preservesStatePtr_pure none s1 a s' h2
-    exact ⟨hin2.trans hin, hst2.trans hst, Int.le_trans hptr hptr2⟩
-  · have ⟨hin2, hst2, hptr2⟩ := preservesStatePtr_pure p.input[p.pointer.toNat]? s1 a s' h2
-    exact ⟨hin2.trans hin, hst2.trans hst, Int.le_trans hptr hptr2⟩
+  intro machineState outVal nextState stepRun
+  unfold currentChar at stepRun
+  have ⟨parseState, midState, firstRun, secondRun⟩ : ∃ parseState midState,
+      (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run machineState =
+        (.ok parseState, midState) ∧
+      ((if parseState.pointer < 0 then pure none else pure parseState.input[parseState.pointer.toNat]?) :
+        StepM St Err Env (Option Char)).run.run midState = (.ok outVal, nextState) := by
+    change (match (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run machineState with
+            | (.ok parseState, midState) =>
+                ((if parseState.pointer < 0 then pure none
+                  else pure parseState.input[parseState.pointer.toNat]?) :
+                  StepM St Err Env (Option Char)).run.run midState
+            | (.error exitTag, midState) => (.error exitTag, midState)) = (.ok outVal, nextState) at stepRun
+    cases getRun : (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run machineState with
+    | mk outcome midState =>
+        rw [getRun] at stepRun; cases outcome with
+        | error _ => cases stepRun
+        | ok parseState => exact ⟨parseState, midState, rfl, stepRun⟩
+  have ⟨inputEq1, stateEq1, ptrLe1⟩ :=
+    preservesStatePtr_getParseState machineState parseState midState firstRun
+  split at secondRun
+  · have ⟨inputEq2, stateEq2, ptrLe2⟩ :=
+      preservesStatePtr_pure none midState outVal nextState secondRun
+    exact ⟨inputEq2.trans inputEq1, stateEq2.trans stateEq1, Int.le_trans ptrLe1 ptrLe2⟩
+  · have ⟨inputEq2, stateEq2, ptrLe2⟩ :=
+      preservesStatePtr_pure parseState.input[parseState.pointer.toNat]? midState outVal nextState secondRun
+    exact ⟨inputEq2.trans inputEq1, stateEq2.trans stateEq1, Int.le_trans ptrLe1 ptrLe2⟩
 
 theorem preservesStatePtr_remaining {St Err Env : Type} :
     PreservesStatePtr (remaining : StepM St Err Env (List Char)) := by
-  intro s a s' h
-  unfold remaining at h
-  have ⟨p, s1, h1, h2⟩ : ∃ p s1,
-      (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run s = (.ok p, s1) ∧
-      ((if p.pointer < 0 then pure p.input else pure (p.input.drop (p.pointer.toNat + 1))) :
-        StepM St Err Env (List Char)).run.run s1 = (.ok a, s') := by
-    change (match (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run s with
-            | (.ok p, s1) =>
-                ((if p.pointer < 0 then pure p.input
-                  else pure (p.input.drop (p.pointer.toNat + 1))) :
-                  StepM St Err Env (List Char)).run.run s1
-            | (.error e, s1) => (.error e, s1)) = (.ok a, s') at h
-    cases hm : (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run s with
-    | mk res s1 =>
-        rw [hm] at h; cases res with
-        | error _ => cases h
-        | ok p => exact ⟨p, s1, rfl, h⟩
-  have ⟨hin, hst, hptr⟩ := preservesStatePtr_getParseState s p s1 h1
-  split at h2
-  · have ⟨hin2, hst2, hptr2⟩ := preservesStatePtr_pure p.input s1 a s' h2
-    exact ⟨hin2.trans hin, hst2.trans hst, Int.le_trans hptr hptr2⟩
-  · have ⟨hin2, hst2, hptr2⟩ := preservesStatePtr_pure (p.input.drop (p.pointer.toNat + 1)) s1 a s' h2
-    exact ⟨hin2.trans hin, hst2.trans hst, Int.le_trans hptr hptr2⟩
+  intro machineState outVal nextState stepRun
+  unfold remaining at stepRun
+  have ⟨parseState, midState, firstRun, secondRun⟩ : ∃ parseState midState,
+      (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run machineState =
+        (.ok parseState, midState) ∧
+      ((if parseState.pointer < 0 then pure parseState.input
+        else pure (parseState.input.drop (parseState.pointer.toNat + 1))) :
+        StepM St Err Env (List Char)).run.run midState = (.ok outVal, nextState) := by
+    change (match (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run machineState with
+            | (.ok parseState, midState) =>
+                ((if parseState.pointer < 0 then pure parseState.input
+                  else pure (parseState.input.drop (parseState.pointer.toNat + 1))) :
+                  StepM St Err Env (List Char)).run.run midState
+            | (.error exitTag, midState) => (.error exitTag, midState)) = (.ok outVal, nextState) at stepRun
+    cases getRun : (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run machineState with
+    | mk outcome midState =>
+        rw [getRun] at stepRun; cases outcome with
+        | error _ => cases stepRun
+        | ok parseState => exact ⟨parseState, midState, rfl, stepRun⟩
+  have ⟨inputEq1, stateEq1, ptrLe1⟩ :=
+    preservesStatePtr_getParseState machineState parseState midState firstRun
+  split at secondRun
+  · have ⟨inputEq2, stateEq2, ptrLe2⟩ :=
+      preservesStatePtr_pure parseState.input midState outVal nextState secondRun
+    exact ⟨inputEq2.trans inputEq1, stateEq2.trans stateEq1, Int.le_trans ptrLe1 ptrLe2⟩
+  · have ⟨inputEq2, stateEq2, ptrLe2⟩ :=
+      preservesStatePtr_pure (parseState.input.drop (parseState.pointer.toNat + 1))
+        midState outVal nextState secondRun
+    exact ⟨inputEq2.trans inputEq1, stateEq2.trans stateEq1, Int.le_trans ptrLe1 ptrLe2⟩
 
 theorem preservesStatePtr_fromPointer {St Err Env : Type} :
     PreservesStatePtr (fromPointer : StepM St Err Env (List Char)) := by
-  intro s a s' h
-  unfold fromPointer at h
-  have ⟨p, s1, h1, h2⟩ : ∃ p s1,
-      (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run s = (.ok p, s1) ∧
-      ((if p.pointer < 0 then pure p.input else pure (p.input.drop p.pointer.toNat)) :
-        StepM St Err Env (List Char)).run.run s1 = (.ok a, s') := by
-    change (match (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run s with
-            | (.ok p, s1) =>
-                ((if p.pointer < 0 then pure p.input else pure (p.input.drop p.pointer.toNat)) :
-                  StepM St Err Env (List Char)).run.run s1
-            | (.error e, s1) => (.error e, s1)) = (.ok a, s') at h
-    cases hm : (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run s with
-    | mk res s1 =>
-        rw [hm] at h; cases res with
-        | error _ => cases h
-        | ok p => exact ⟨p, s1, rfl, h⟩
-  have ⟨hin, hst, hptr⟩ := preservesStatePtr_getParseState s p s1 h1
-  split at h2
-  · have ⟨hin2, hst2, hptr2⟩ := preservesStatePtr_pure p.input s1 a s' h2
-    exact ⟨hin2.trans hin, hst2.trans hst, Int.le_trans hptr hptr2⟩
-  · have ⟨hin2, hst2, hptr2⟩ := preservesStatePtr_pure (p.input.drop p.pointer.toNat) s1 a s' h2
-    exact ⟨hin2.trans hin, hst2.trans hst, Int.le_trans hptr hptr2⟩
+  intro machineState outVal nextState stepRun
+  unfold fromPointer at stepRun
+  have ⟨parseState, midState, firstRun, secondRun⟩ : ∃ parseState midState,
+      (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run machineState =
+        (.ok parseState, midState) ∧
+      ((if parseState.pointer < 0 then pure parseState.input
+        else pure (parseState.input.drop parseState.pointer.toNat)) :
+        StepM St Err Env (List Char)).run.run midState = (.ok outVal, nextState) := by
+    change (match (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run machineState with
+            | (.ok parseState, midState) =>
+                ((if parseState.pointer < 0 then pure parseState.input
+                  else pure (parseState.input.drop parseState.pointer.toNat)) :
+                  StepM St Err Env (List Char)).run.run midState
+            | (.error exitTag, midState) => (.error exitTag, midState)) = (.ok outVal, nextState) at stepRun
+    cases getRun : (MonadParse.getParseState : StepM St Err Env (ParseState Err)).run.run machineState with
+    | mk outcome midState =>
+        rw [getRun] at stepRun; cases outcome with
+        | error _ => cases stepRun
+        | ok parseState => exact ⟨parseState, midState, rfl, stepRun⟩
+  have ⟨inputEq1, stateEq1, ptrLe1⟩ :=
+    preservesStatePtr_getParseState machineState parseState midState firstRun
+  split at secondRun
+  · have ⟨inputEq2, stateEq2, ptrLe2⟩ :=
+      preservesStatePtr_pure parseState.input midState outVal nextState secondRun
+    exact ⟨inputEq2.trans inputEq1, stateEq2.trans stateEq1, Int.le_trans ptrLe1 ptrLe2⟩
+  · have ⟨inputEq2, stateEq2, ptrLe2⟩ :=
+      preservesStatePtr_pure (parseState.input.drop parseState.pointer.toNat)
+        midState outVal nextState secondRun
+    exact ⟨inputEq2.trans inputEq1, stateEq2.trans stateEq1, Int.le_trans ptrLe1 ptrLe2⟩
 
-theorem preservesStatePtr_increasePointer {St Err Env : Type} (n : Nat) :
-    PreservesStatePtr (increasePointer n : StepM St Err Env Unit) := by
-  intro s _ s' h
-  change (Except.ok (), { s with pointer := s.pointer + (n : Int) }) = (Except.ok (), s') at h
-  cases h; exact ⟨rfl, rfl, by dsimp only; omega⟩
+theorem preservesStatePtr_increasePointer {St Err Env : Type} (count : Nat) :
+    PreservesStatePtr (increasePointer count : StepM St Err Env Unit) := by
+  intro machineState _ nextState stepRun
+  change (Except.ok (), { machineState with pointer := machineState.pointer + (count : Int) }) =
+    (Except.ok (), nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, by dsimp only; omega⟩
 
 theorem preservesStatePtr_getMachineState {St Err Env : Type} :
     PreservesStatePtr (getMachineState : StepM St Err Env (StateMachineState St Err Env)) := by
-  intro s a s' h
-  change (Except.ok s, s) = (Except.ok a, s') at h
-  cases h; exact ⟨rfl, rfl, Int.le_refl _⟩
+  intro machineState outVal nextState stepRun
+  change (Except.ok machineState, machineState) = (Except.ok outVal, nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, Int.le_refl _⟩
 
 theorem preservesStatePtr_get {St Err Env : Type} :
     PreservesStatePtr (get : StepM St Err Env (StateMachineState St Err Env)) := by
-  intro s a s' h
-  change (Except.ok s, s) = (Except.ok a, s') at h
-  cases h; exact ⟨rfl, rfl, Int.le_refl _⟩
+  intro machineState outVal nextState stepRun
+  change (Except.ok machineState, machineState) = (Except.ok outVal, nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, Int.le_refl _⟩
 
 theorem preservesStatePtr_getState {St Err Env : Type} :
     PreservesStatePtr (getState : StepM St Err Env St) := by
-  intro s _ s' h
-  change (Except.ok s.state, s) = (Except.ok _, s') at h
-  cases h; exact ⟨rfl, rfl, Int.le_refl _⟩
+  intro machineState _ nextState stepRun
+  change (Except.ok machineState.state, machineState) = (Except.ok _, nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, Int.le_refl _⟩
 
 theorem preservesStatePtr_getEnv {St Err Env : Type} :
     PreservesStatePtr (getEnv : StepM St Err Env Env) := by
-  intro s _ s' h
-  change (Except.ok s.env, s) = (Except.ok _, s') at h
-  cases h; exact ⟨rfl, rfl, Int.le_refl _⟩
+  intro machineState _ nextState stepRun
+  change (Except.ok machineState.env, machineState) = (Except.ok _, nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, Int.le_refl _⟩
 
-theorem preservesStatePtr_setEnv {St Err Env : Type} (e : Env) :
-    PreservesStatePtr (setEnv e : StepM St Err Env Unit) := by
-  intro s _ s' h
-  change (Except.ok (), { s with env := e }) = (Except.ok (), s') at h
-  cases h; exact ⟨rfl, rfl, Int.le_refl _⟩
+theorem preservesStatePtr_setEnv {St Err Env : Type} (nextEnv : Env) :
+    PreservesStatePtr (setEnv nextEnv : StepM St Err Env Unit) := by
+  intro machineState _ nextState stepRun
+  change (Except.ok (), { machineState with env := nextEnv }) = (Except.ok (), nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, Int.le_refl _⟩
 
-theorem preservesStatePtr_modifyEnv {St Err Env : Type} (f : Env → Env) :
-    PreservesStatePtr (modifyEnv f : StepM St Err Env Unit) := by
-  intro s _ s' h
-  change (Except.ok (), { s with env := f s.env }) = (Except.ok (), s') at h
-  cases h; exact ⟨rfl, rfl, Int.le_refl _⟩
+theorem preservesStatePtr_modifyEnv {St Err Env : Type} (update : Env → Env) :
+    PreservesStatePtr (modifyEnv update : StepM St Err Env Unit) := by
+  intro machineState _ nextState stepRun
+  change (Except.ok (), { machineState with env := update machineState.env }) =
+    (Except.ok (), nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl, Int.le_refl _⟩
 
-theorem preservesStatePtr_fail {St Err Env α : Type} :
-    PreservesStatePtr (MonadParse.fail : StepM St Err Env α) := by
-  intro s a s' h
-  change (Except.error StepExit.fail, s) = (Except.ok a, s') at h
-  cases h
+theorem preservesStatePtr_fail {St Err Env Result : Type} :
+    PreservesStatePtr (MonadParse.fail : StepM St Err Env Result) := by
+  intro machineState outVal nextState stepRun
+  change (Except.error StepExit.fail, machineState) = (Except.ok outVal, nextState) at stepRun
+  cases stepRun
 
-theorem preservesStatePtr_finish {St Err Env α : Type} :
-    PreservesStatePtr (finish : StepM St Err Env α) := by
-  intro s a s' h
-  change (Except.error StepExit.done, s) = (Except.ok a, s') at h
-  cases h
+theorem preservesStatePtr_finish {St Err Env Result : Type} :
+    PreservesStatePtr (finish : StepM St Err Env Result) := by
+  intro machineState outVal nextState stepRun
+  change (Except.error StepExit.done, machineState) = (Except.ok outVal, nextState) at stepRun
+  cases stepRun
 
 -- Atomic `PreservesInputState` lemmas
 
-theorem preservesInputState_of_preservesStatePtr {St Err Env α : Type} {m : StepM St Err Env α}
-    (h : PreservesStatePtr m) : PreservesInputState m := by
-  intro s a s' hrun
-  have ⟨hin, hst, _⟩ := h s a s' hrun
-  exact ⟨hin, hst⟩
+theorem preservesInputState_of_preservesStatePtr {St Err Env Result : Type}
+    {action : StepM St Err Env Result} (statePtrProof : PreservesStatePtr action) :
+    PreservesInputState action := by
+  intro machineState value nextState stepRun
+  have ⟨inputEq, stateEq, _⟩ := statePtrProof machineState value nextState stepRun
+  exact ⟨inputEq, stateEq⟩
 
-theorem preservesInputState_decreasePointer {St Err Env : Type} (n : Nat) :
-    PreservesInputState (decreasePointer n : StepM St Err Env Unit) := by
-  intro s _ s' h
-  change (Except.ok (), { s with pointer := s.pointer - (n : Int) }) = (Except.ok (), s') at h
-  cases h; exact ⟨rfl, rfl⟩
+theorem preservesInputState_decreasePointer {St Err Env : Type} (count : Nat) :
+    PreservesInputState (decreasePointer count : StepM St Err Env Unit) := by
+  intro machineState _ nextState stepRun
+  change (Except.ok (), { machineState with pointer := machineState.pointer - (count : Int) }) =
+    (Except.ok (), nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl⟩
 
 theorem preservesInputState_startOver {St Err Env : Type} :
     PreservesInputState (startOver : StepM St Err Env Unit) := by
-  intro s _ s' h
-  change (Except.ok (), { s with pointer := -1 }) = (Except.ok (), s') at h
-  cases h; exact ⟨rfl, rfl⟩
+  intro machineState _ nextState stepRun
+  change (Except.ok (), { machineState with pointer := -1 }) = (Except.ok (), nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rfl⟩
 
 -- Atomic `StrictlyBelow` lemmas
 
-theorem strictlyBelow_fail {St Err Env α : Type} (rank : St → Nat) (r0 : Nat) :
-    StrictlyBelow rank r0 (MonadParse.fail : StepM St Err Env α) := by
-  intro s a s' h
-  change (Except.error StepExit.fail, s) = (Except.ok a, s') at h
-  cases h
+theorem strictlyBelow_fail {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat) :
+    StrictlyBelow rank maxRank (MonadParse.fail : StepM St Err Env Result) := by
+  intro machineState outVal nextState stepRun
+  change (Except.error StepExit.fail, machineState) = (Except.ok outVal, nextState) at stepRun
+  cases stepRun
 
-theorem strictlyBelow_finish {St Err Env α : Type} (rank : St → Nat) (r0 : Nat) :
-    StrictlyBelow rank r0 (finish : StepM St Err Env α) := by
-  intro s a s' h
-  change (Except.error StepExit.done, s) = (Except.ok a, s') at h
-  cases h
+theorem strictlyBelow_finish {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat) :
+    StrictlyBelow rank maxRank (finish : StepM St Err Env Result) := by
+  intro machineState outVal nextState stepRun
+  change (Except.error StepExit.done, machineState) = (Except.ok outVal, nextState) at stepRun
+  cases stepRun
 
-theorem strictlyBelow_setState {St Err Env : Type} (rank : St → Nat) (r0 : Nat) (st : St)
-    (hlt : rank st < r0) : StrictlyBelow rank r0 (setState st : StepM St Err Env Unit) := by
-  intro s _ s' h
-  change (Except.ok (), { s with state := st }) = (Except.ok (), s') at h
-  cases h; exact ⟨rfl, hlt⟩
+theorem strictlyBelow_setState {St Err Env : Type} (rank : St → Nat) (maxRank : Nat) (nextLabel : St)
+    (rankDrops : rank nextLabel < maxRank) :
+    StrictlyBelow rank maxRank (setState nextLabel : StepM St Err Env Unit) := by
+  intro machineState _ nextState stepRun
+  change (Except.ok (), { machineState with state := nextLabel }) =
+    (Except.ok (), nextState) at stepRun
+  cases stepRun; exact ⟨rfl, rankDrops⟩
 
--- Compositional rules for `Bind` and `ite`
+-- Compositional rules for `Bind`, `ite`, and `dite`
 
-private theorem stepM_bind_ok {St Err Env α β : Type} {m : StepM St Err Env α}
-    {f : α → StepM St Err Env β} {s s'' : StateMachineState St Err Env} {b : β}
-    (h : (m >>= f).run.run s = (.ok b, s'')) :
-    ∃ a s', m.run.run s = (.ok a, s') ∧ (f a).run.run s' = (.ok b, s'') := by
+private theorem stepM_bind_ok {St Err Env Result Next : Type}
+    {action : StepM St Err Env Result} {cont : Result → StepM St Err Env Next}
+    {machineState finalState : StateMachineState St Err Env} {outVal : Next}
+    (bindRun : (action >>= cont).run.run machineState = (.ok outVal, finalState)) :
+    ∃ value midState, action.run.run machineState = (.ok value, midState) ∧
+      (cont value).run.run midState = (.ok outVal, finalState) := by
   dsimp only [bind, ExceptT.bind, ExceptT.bindCont, ExceptT.run, ExceptT.mk,
-    StateT.bind, StateT.run, pure, StateT.pure] at h
-  cases hm : m.run.run s with
-  | mk res s' =>
-      dsimp only [ExceptT.run, StateT.run] at hm
-      rw [hm] at h
-      cases res with
-      | error _ => cases h
-      | ok a => exact ⟨a, s', rfl, h⟩
+    StateT.bind, StateT.run, pure, StateT.pure] at bindRun
+  cases firstRun : action.run.run machineState with
+  | mk outcome midState =>
+      dsimp only [ExceptT.run, StateT.run] at firstRun
+      rw [firstRun] at bindRun
+      cases outcome with
+      | error _ => cases bindRun
+      | ok value => exact ⟨value, midState, rfl, bindRun⟩
 
-theorem advancesFrom_of_preservesStatePtr {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} (h : PreservesStatePtr m) : AdvancesFrom rank r0 m := by
-  intro s a s' hr hrun
-  have ⟨hin, hst, hptr⟩ := h s a s' hrun
-  exact ⟨hin, Or.inr ⟨by rw [hst, hr], hptr⟩⟩
+theorem advancesFrom_of_preservesStatePtr {St Err Env Result : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} (statePtrProof : PreservesStatePtr action) :
+    AdvancesFrom rank maxRank action := by
+  intro machineState value nextState rankEq stepRun
+  have ⟨inputEq, stateEq, ptrLe⟩ := statePtrProof machineState value nextState stepRun
+  exact ⟨inputEq, Or.inr ⟨by rw [stateEq, rankEq], ptrLe⟩⟩
 
-theorem advancesFrom_of_strictlyBelow {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} (h : StrictlyBelow rank r0 m) : AdvancesFrom rank r0 m := by
-  intro s a s' _ hrun
-  have ⟨hin, hlt⟩ := h s a s' hrun
-  exact ⟨hin, Or.inl hlt⟩
+theorem advancesFrom_of_strictlyBelow {St Err Env Result : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} (belowProof : StrictlyBelow rank maxRank action) :
+    AdvancesFrom rank maxRank action := by
+  intro machineState value nextState _ stepRun
+  have ⟨inputEq, rankDrops⟩ := belowProof machineState value nextState stepRun
+  exact ⟨inputEq, Or.inl rankDrops⟩
 
-theorem advancesFrom_bind_preserves {St Err Env α β : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} {f : α → StepM St Err Env β}
-    (hm : PreservesStatePtr m) (hf : ∀ a, AdvancesFrom rank r0 (f a)) :
-    AdvancesFrom rank r0 (m >>= f) := by
-  intro s b s'' hr hrun
-  obtain ⟨a, s', h1, h2⟩ := stepM_bind_ok hrun
-  have ⟨hin1, hst1, hptr1⟩ := hm s a s' h1
-  have ⟨hin2, hord2⟩ := hf a s' b s'' (by rw [hst1, hr]) h2
-  refine ⟨hin2.trans hin1, ?_⟩
-  rcases hord2 with hlt | ⟨heq, hptr2⟩
-  · exact Or.inl hlt
-  · exact Or.inr ⟨heq, Int.le_trans hptr1 hptr2⟩
+theorem advancesFrom_bind_preserves {St Err Env Result Next : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} {cont : Result → StepM St Err Env Next}
+    (actionProof : PreservesStatePtr action)
+    (contProof : ∀ value, AdvancesFrom rank maxRank (cont value)) :
+    AdvancesFrom rank maxRank (action >>= cont) := by
+  intro machineState outVal finalState rankEq bindRun
+  obtain ⟨value, midState, firstRun, secondRun⟩ := stepM_bind_ok bindRun
+  have ⟨inputEq1, stateEq1, ptrLe1⟩ := actionProof machineState value midState firstRun
+  have ⟨inputEq2, stepOrder2⟩ :=
+    contProof value midState outVal finalState (by rw [stateEq1, rankEq]) secondRun
+  refine ⟨inputEq2.trans inputEq1, ?_⟩
+  rcases stepOrder2 with rankDrops | ⟨rankSame, ptrLe2⟩
+  · exact Or.inl rankDrops
+  · exact Or.inr ⟨rankSame, Int.le_trans ptrLe1 ptrLe2⟩
 
-theorem advancesFrom_bind_advances_preserves {St Err Env α β : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} {f : α → StepM St Err Env β}
-    (hm : AdvancesFrom rank r0 m) (hf : ∀ a, PreservesStatePtr (f a)) :
-    AdvancesFrom rank r0 (m >>= f) := by
-  intro s b s'' hr hrun
-  obtain ⟨a, s', h1, h2⟩ := stepM_bind_ok hrun
-  have ⟨hin1, hord1⟩ := hm s a s' hr h1
-  have ⟨hin2, hst2, hptr2⟩ := hf a s' b s'' h2
-  refine ⟨hin2.trans hin1, ?_⟩
-  rcases hord1 with hlt | ⟨heq, hptr1⟩
-  · exact Or.inl (by rw [hst2]; exact hlt)
-  · exact Or.inr ⟨by rw [hst2]; exact heq, Int.le_trans hptr1 hptr2⟩
+theorem advancesFrom_bind_advances_preserves {St Err Env Result Next : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} {cont : Result → StepM St Err Env Next}
+    (actionProof : AdvancesFrom rank maxRank action)
+    (contProof : ∀ value, PreservesStatePtr (cont value)) :
+    AdvancesFrom rank maxRank (action >>= cont) := by
+  intro machineState outVal finalState rankEq bindRun
+  obtain ⟨value, midState, firstRun, secondRun⟩ := stepM_bind_ok bindRun
+  have ⟨inputEq1, stepOrder1⟩ := actionProof machineState value midState rankEq firstRun
+  have ⟨inputEq2, stateEq2, ptrLe2⟩ := contProof value midState outVal finalState secondRun
+  refine ⟨inputEq2.trans inputEq1, ?_⟩
+  rcases stepOrder1 with rankDrops | ⟨rankSame, ptrLe1⟩
+  · exact Or.inl (by rw [stateEq2]; exact rankDrops)
+  · exact Or.inr ⟨by rw [stateEq2]; exact rankSame, Int.le_trans ptrLe1 ptrLe2⟩
 
-theorem strictlyBelow_bind_left {St Err Env α β : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} {f : α → StepM St Err Env β}
-    (hm : PreservesInputState m) (hf : ∀ a, StrictlyBelow rank r0 (f a)) :
-    StrictlyBelow rank r0 (m >>= f) := by
-  intro s b s'' hrun
-  obtain ⟨a, s', h1, h2⟩ := stepM_bind_ok hrun
-  have ⟨hin1, _⟩ := hm s a s' h1
-  have ⟨hin2, hlt2⟩ := hf a s' b s'' h2
-  exact ⟨hin2.trans hin1, hlt2⟩
+theorem strictlyBelow_bind_left {St Err Env Result Next : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} {cont : Result → StepM St Err Env Next}
+    (actionProof : PreservesInputState action)
+    (contProof : ∀ value, StrictlyBelow rank maxRank (cont value)) :
+    StrictlyBelow rank maxRank (action >>= cont) := by
+  intro machineState outVal finalState bindRun
+  obtain ⟨value, midState, firstRun, secondRun⟩ := stepM_bind_ok bindRun
+  have ⟨inputEq1, _⟩ := actionProof machineState value midState firstRun
+  have ⟨inputEq2, rankDrops2⟩ := contProof value midState outVal finalState secondRun
+  exact ⟨inputEq2.trans inputEq1, rankDrops2⟩
 
-theorem strictlyBelow_bind_right {St Err Env α β : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} {f : α → StepM St Err Env β}
-    (hm : StrictlyBelow rank r0 m) (hf : ∀ a, PreservesInputState (f a)) :
-    StrictlyBelow rank r0 (m >>= f) := by
-  intro s b s'' hrun
-  obtain ⟨a, s', h1, h2⟩ := stepM_bind_ok hrun
-  have ⟨hin1, hlt1⟩ := hm s a s' h1
-  have ⟨hin2, hst2⟩ := hf a s' b s'' h2
-  exact ⟨hin2.trans hin1, by rw [hst2]; exact hlt1⟩
+theorem strictlyBelow_bind_right {St Err Env Result Next : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} {cont : Result → StepM St Err Env Next}
+    (actionProof : StrictlyBelow rank maxRank action)
+    (contProof : ∀ value, PreservesInputState (cont value)) :
+    StrictlyBelow rank maxRank (action >>= cont) := by
+  intro machineState outVal finalState bindRun
+  obtain ⟨value, midState, firstRun, secondRun⟩ := stepM_bind_ok bindRun
+  have ⟨inputEq1, rankDrops1⟩ := actionProof machineState value midState firstRun
+  have ⟨inputEq2, stateEq2⟩ := contProof value midState outVal finalState secondRun
+  exact ⟨inputEq2.trans inputEq1, by rw [stateEq2]; exact rankDrops1⟩
 
-theorem strictlyBelow_bind_both {St Err Env α β : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} {f : α → StepM St Err Env β}
-    (hm : StrictlyBelow rank r0 m) (hf : ∀ a, StrictlyBelow rank r0 (f a)) :
-    StrictlyBelow rank r0 (m >>= f) := by
-  intro s b s'' hrun
-  obtain ⟨a, s', h1, h2⟩ := stepM_bind_ok hrun
-  have ⟨hin1, _⟩ := hm s a s' h1
-  have ⟨hin2, hlt2⟩ := hf a s' b s'' h2
-  exact ⟨hin2.trans hin1, hlt2⟩
+theorem strictlyBelow_bind_both {St Err Env Result Next : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} {cont : Result → StepM St Err Env Next}
+    (actionProof : StrictlyBelow rank maxRank action)
+    (contProof : ∀ value, StrictlyBelow rank maxRank (cont value)) :
+    StrictlyBelow rank maxRank (action >>= cont) := by
+  intro machineState outVal finalState bindRun
+  obtain ⟨value, midState, firstRun, secondRun⟩ := stepM_bind_ok bindRun
+  have ⟨inputEq1, _⟩ := actionProof machineState value midState firstRun
+  have ⟨inputEq2, rankDrops2⟩ := contProof value midState outVal finalState secondRun
+  exact ⟨inputEq2.trans inputEq1, rankDrops2⟩
 
-theorem preservesStatePtr_bind {St Err Env α β : Type} {m : StepM St Err Env α}
-    {f : α → StepM St Err Env β}
-    (hm : PreservesStatePtr m) (hf : ∀ a, PreservesStatePtr (f a)) :
-    PreservesStatePtr (m >>= f) := by
-  intro s b s'' hrun
-  obtain ⟨a, s', h1, h2⟩ := stepM_bind_ok hrun
-  have ⟨hin1, hst1, hptr1⟩ := hm s a s' h1
-  have ⟨hin2, hst2, hptr2⟩ := hf a s' b s'' h2
-  exact ⟨hin2.trans hin1, hst2.trans hst1, Int.le_trans hptr1 hptr2⟩
+theorem preservesStatePtr_bind {St Err Env Result Next : Type}
+    {action : StepM St Err Env Result} {cont : Result → StepM St Err Env Next}
+    (actionProof : PreservesStatePtr action)
+    (contProof : ∀ value, PreservesStatePtr (cont value)) :
+    PreservesStatePtr (action >>= cont) := by
+  intro machineState outVal finalState bindRun
+  obtain ⟨value, midState, firstRun, secondRun⟩ := stepM_bind_ok bindRun
+  have ⟨inputEq1, stateEq1, ptrLe1⟩ := actionProof machineState value midState firstRun
+  have ⟨inputEq2, stateEq2, ptrLe2⟩ := contProof value midState outVal finalState secondRun
+  exact ⟨inputEq2.trans inputEq1, stateEq2.trans stateEq1, Int.le_trans ptrLe1 ptrLe2⟩
 
-theorem preservesInputState_bind {St Err Env α β : Type} {m : StepM St Err Env α}
-    {f : α → StepM St Err Env β}
-    (hm : PreservesInputState m) (hf : ∀ a, PreservesInputState (f a)) :
-    PreservesInputState (m >>= f) := by
-  intro s b s'' hrun
-  obtain ⟨a, s', h1, h2⟩ := stepM_bind_ok hrun
-  have ⟨hin1, hst1⟩ := hm s a s' h1
-  have ⟨hin2, hst2⟩ := hf a s' b s'' h2
-  exact ⟨hin2.trans hin1, hst2.trans hst1⟩
+theorem preservesInputState_bind {St Err Env Result Next : Type}
+    {action : StepM St Err Env Result} {cont : Result → StepM St Err Env Next}
+    (actionProof : PreservesInputState action)
+    (contProof : ∀ value, PreservesInputState (cont value)) :
+    PreservesInputState (action >>= cont) := by
+  intro machineState outVal finalState bindRun
+  obtain ⟨value, midState, firstRun, secondRun⟩ := stepM_bind_ok bindRun
+  have ⟨inputEq1, stateEq1⟩ := actionProof machineState value midState firstRun
+  have ⟨inputEq2, stateEq2⟩ := contProof value midState outVal finalState secondRun
+  exact ⟨inputEq2.trans inputEq1, stateEq2.trans stateEq1⟩
 
-theorem preservesStatePtr_ite {St Err Env α : Type} {c : Prop} [Decidable c]
-    {t e : StepM St Err Env α} (ht : PreservesStatePtr t) (he : PreservesStatePtr e) :
-    PreservesStatePtr (if c then t else e) := by
+theorem preservesStatePtr_ite {St Err Env Result : Type} {cond : Prop} [Decidable cond]
+    {thenBranch elseBranch : StepM St Err Env Result}
+    (thenProof : PreservesStatePtr thenBranch) (elseProof : PreservesStatePtr elseBranch) :
+    PreservesStatePtr (if cond then thenBranch else elseBranch) := by
   split <;> assumption
 
-theorem preservesStatePtr_dite {St Err Env α : Type} {c : Prop} [Decidable c]
-    {t : c → StepM St Err Env α} {e : ¬ c → StepM St Err Env α}
-    (ht : ∀ h, PreservesStatePtr (t h)) (he : ∀ h, PreservesStatePtr (e h)) :
-    PreservesStatePtr (if h : c then t h else e h) := by
+theorem preservesStatePtr_dite {St Err Env Result : Type} {cond : Prop} [Decidable cond]
+    {thenBranch : cond → StepM St Err Env Result}
+    {elseBranch : ¬ cond → StepM St Err Env Result}
+    (thenProof : ∀ condTrue, PreservesStatePtr (thenBranch condTrue))
+    (elseProof : ∀ condFalse, PreservesStatePtr (elseBranch condFalse)) :
+    PreservesStatePtr (if condProof : cond then thenBranch condProof else elseBranch condProof) := by
   split
-  · exact ht _
-  · exact he _
+  · exact thenProof _
+  · exact elseProof _
 
-theorem preservesInputState_ite {St Err Env α : Type} {c : Prop} [Decidable c]
-    {t e : StepM St Err Env α} (ht : PreservesInputState t) (he : PreservesInputState e) :
-    PreservesInputState (if c then t else e) := by
+theorem preservesInputState_ite {St Err Env Result : Type} {cond : Prop} [Decidable cond]
+    {thenBranch elseBranch : StepM St Err Env Result}
+    (thenProof : PreservesInputState thenBranch) (elseProof : PreservesInputState elseBranch) :
+    PreservesInputState (if cond then thenBranch else elseBranch) := by
   split <;> assumption
 
-theorem preservesInputState_dite {St Err Env α : Type} {c : Prop} [Decidable c]
-    {t : c → StepM St Err Env α} {e : ¬ c → StepM St Err Env α}
-    (ht : ∀ h, PreservesInputState (t h)) (he : ∀ h, PreservesInputState (e h)) :
-    PreservesInputState (if h : c then t h else e h) := by
+theorem preservesInputState_dite {St Err Env Result : Type} {cond : Prop} [Decidable cond]
+    {thenBranch : cond → StepM St Err Env Result}
+    {elseBranch : ¬ cond → StepM St Err Env Result}
+    (thenProof : ∀ condTrue, PreservesInputState (thenBranch condTrue))
+    (elseProof : ∀ condFalse, PreservesInputState (elseBranch condFalse)) :
+    PreservesInputState (if condProof : cond then thenBranch condProof else elseBranch condProof) := by
   split
-  · exact ht _
-  · exact he _
+  · exact thenProof _
+  · exact elseProof _
 
-theorem strictlyBelow_ite {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    {c : Prop} [Decidable c] {t e : StepM St Err Env α}
-    (ht : StrictlyBelow rank r0 t) (he : StrictlyBelow rank r0 e) :
-    StrictlyBelow rank r0 (if c then t else e) := by
+theorem strictlyBelow_ite {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat)
+    {cond : Prop} [Decidable cond] {thenBranch elseBranch : StepM St Err Env Result}
+    (thenProof : StrictlyBelow rank maxRank thenBranch)
+    (elseProof : StrictlyBelow rank maxRank elseBranch) :
+    StrictlyBelow rank maxRank (if cond then thenBranch else elseBranch) := by
   split <;> assumption
 
-theorem strictlyBelow_dite {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    {c : Prop} [Decidable c] {t : c → StepM St Err Env α} {e : ¬ c → StepM St Err Env α}
-    (ht : ∀ h, StrictlyBelow rank r0 (t h)) (he : ∀ h, StrictlyBelow rank r0 (e h)) :
-    StrictlyBelow rank r0 (if h : c then t h else e h) := by
+theorem strictlyBelow_dite {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat)
+    {cond : Prop} [Decidable cond]
+    {thenBranch : cond → StepM St Err Env Result}
+    {elseBranch : ¬ cond → StepM St Err Env Result}
+    (thenProof : ∀ condTrue, StrictlyBelow rank maxRank (thenBranch condTrue))
+    (elseProof : ∀ condFalse, StrictlyBelow rank maxRank (elseBranch condFalse)) :
+    StrictlyBelow rank maxRank
+      (if condProof : cond then thenBranch condProof else elseBranch condProof) := by
   split
-  · exact ht _
-  · exact he _
+  · exact thenProof _
+  · exact elseProof _
 
-theorem advancesFrom_ite {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    {c : Prop} [Decidable c] {t e : StepM St Err Env α}
-    (ht : AdvancesFrom rank r0 t) (he : AdvancesFrom rank r0 e) :
-    AdvancesFrom rank r0 (if c then t else e) := by
+theorem advancesFrom_ite {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat)
+    {cond : Prop} [Decidable cond] {thenBranch elseBranch : StepM St Err Env Result}
+    (thenProof : AdvancesFrom rank maxRank thenBranch)
+    (elseProof : AdvancesFrom rank maxRank elseBranch) :
+    AdvancesFrom rank maxRank (if cond then thenBranch else elseBranch) := by
   split <;> assumption
 
-theorem advancesFrom_dite {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    {c : Prop} [Decidable c] {t : c → StepM St Err Env α} {e : ¬ c → StepM St Err Env α}
-    (ht : ∀ h, AdvancesFrom rank r0 (t h)) (he : ∀ h, AdvancesFrom rank r0 (e h)) :
-    AdvancesFrom rank r0 (if h : c then t h else e h) := by
+theorem advancesFrom_dite {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat)
+    {cond : Prop} [Decidable cond]
+    {thenBranch : cond → StepM St Err Env Result}
+    {elseBranch : ¬ cond → StepM St Err Env Result}
+    (thenProof : ∀ condTrue, AdvancesFrom rank maxRank (thenBranch condTrue))
+    (elseProof : ∀ condFalse, AdvancesFrom rank maxRank (elseBranch condFalse)) :
+    AdvancesFrom rank maxRank
+      (if condProof : cond then thenBranch condProof else elseBranch condProof) := by
   split
-  · exact ht _
-  · exact he _
+  · exact thenProof _
+  · exact elseProof _
 
-/-- `m` preserves `input`, and from any state with `rank s.state ≤ r0`, either ends with
-    `rank s'.state < r0` or keeps `rank s'.state = rank s.state = r0` without decreasing `pointer`.
+/-- `action` preserves `input`, and from any state with `rank machineState.state ≤ maxRank`,
+    either ends with `rank nextState.state < maxRank` or keeps
+    `rank nextState.state = rank machineState.state = maxRank` without decreasing `pointer`.
     Unlike `AdvancesFrom`, `AdvancesAtMost` is directly closed under sequential `bind`. -/
-def AdvancesAtMost {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    (m : StepM St Err Env α) : Prop :=
-  ∀ s a s', rank s.state ≤ r0 → m.run.run s = (.ok a, s') →
-    s'.input = s.input ∧
-    (rank s'.state < r0 ∨ (rank s'.state = r0 ∧ rank s.state = r0 ∧ s.pointer ≤ s'.pointer))
+def AdvancesAtMost {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat)
+    (action : StepM St Err Env Result) : Prop :=
+  ∀ machineState value nextState, rank machineState.state ≤ maxRank →
+    action.run.run machineState = (.ok value, nextState) →
+      nextState.input = machineState.input ∧
+      (rank nextState.state < maxRank ∨
+        (rank nextState.state = maxRank ∧
+          rank machineState.state = maxRank ∧
+          machineState.pointer ≤ nextState.pointer))
 
-theorem stateStepProgress_of_advancesAtMost {St Err Env : Type} (rank : St → Nat) (st : St)
-    (m : StepM St Err Env Unit) (h : AdvancesAtMost rank (rank st) m) :
-    StateStepProgress rank st m := by
-  intro s s' hst hrun
-  have ⟨hin, hord⟩ := h s () s' (by rw [hst]; exact Nat.le_refl _) hrun
-  refine ⟨hin, ?_⟩
-  rcases hord with hlt | ⟨heq, _, hptr⟩
-  · exact Or.inl hlt
-  · exact Or.inr ⟨heq, hptr⟩
+/-- Derive `StateStepProgress` for `state` from `AdvancesAtMost` at `rank state`. -/
+theorem stateStepProgress_of_advancesAtMost {St Err Env : Type} (rank : St → Nat) (state : St)
+    (action : StepM St Err Env Unit) (advancesProof : AdvancesAtMost rank (rank state) action) :
+    StateStepProgress rank state action := by
+  intro machineState nextState stateEq stepRun
+  have ⟨inputEq, stepOrder⟩ :=
+    advancesProof machineState () nextState (by rw [stateEq]; exact Nat.le_refl _) stepRun
+  refine ⟨inputEq, ?_⟩
+  rcases stepOrder with rankDrops | ⟨rankSame, _, ptrLe⟩
+  · exact Or.inl rankDrops
+  · exact Or.inr ⟨rankSame, ptrLe⟩
 
-theorem advancesAtMost_of_preservesStatePtr {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} (h : PreservesStatePtr m) : AdvancesAtMost rank r0 m := by
-  intro s a s' hle hrun
-  have ⟨hin, hst, hptr⟩ := h s a s' hrun
-  refine ⟨hin, ?_⟩
-  by_cases hlt : rank s.state < r0
-  · exact Or.inl (by rw [hst]; exact hlt)
-  · have heq : rank s.state = r0 := Nat.le_antisymm hle (Nat.not_lt.mp hlt)
-    exact Or.inr ⟨by rw [hst, heq], heq, hptr⟩
+theorem advancesAtMost_of_preservesStatePtr {St Err Env Result : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} (statePtrProof : PreservesStatePtr action) :
+    AdvancesAtMost rank maxRank action := by
+  intro machineState value nextState rankLe stepRun
+  have ⟨inputEq, stateEq, ptrLe⟩ := statePtrProof machineState value nextState stepRun
+  refine ⟨inputEq, ?_⟩
+  by_cases rankLt : rank machineState.state < maxRank
+  · exact Or.inl (by rw [stateEq]; exact rankLt)
+  · have rankEq : rank machineState.state = maxRank := Nat.le_antisymm rankLe (Nat.not_lt.mp rankLt)
+    exact Or.inr ⟨by rw [stateEq, rankEq], rankEq, ptrLe⟩
 
-theorem advancesAtMost_of_strictlyBelow {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} (h : StrictlyBelow rank r0 m) : AdvancesAtMost rank r0 m := by
-  intro s a s' _ hrun
-  have ⟨hin, hlt⟩ := h s a s' hrun
-  exact ⟨hin, Or.inl hlt⟩
+theorem advancesAtMost_of_strictlyBelow {St Err Env Result : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} (belowProof : StrictlyBelow rank maxRank action) :
+    AdvancesAtMost rank maxRank action := by
+  intro machineState value nextState _ stepRun
+  have ⟨inputEq, rankDrops⟩ := belowProof machineState value nextState stepRun
+  exact ⟨inputEq, Or.inl rankDrops⟩
 
-theorem advancesAtMost_ite {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    {c : Prop} [Decidable c] {t e : StepM St Err Env α}
-    (ht : AdvancesAtMost rank r0 t) (he : AdvancesAtMost rank r0 e) :
-    AdvancesAtMost rank r0 (if c then t else e) := by
+theorem advancesAtMost_ite {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat)
+    {cond : Prop} [Decidable cond] {thenBranch elseBranch : StepM St Err Env Result}
+    (thenProof : AdvancesAtMost rank maxRank thenBranch)
+    (elseProof : AdvancesAtMost rank maxRank elseBranch) :
+    AdvancesAtMost rank maxRank (if cond then thenBranch else elseBranch) := by
   split <;> assumption
 
-theorem advancesAtMost_dite {St Err Env α : Type} (rank : St → Nat) (r0 : Nat)
-    {c : Prop} [Decidable c] {t : c → StepM St Err Env α} {e : ¬ c → StepM St Err Env α}
-    (ht : ∀ h, AdvancesAtMost rank r0 (t h)) (he : ∀ h, AdvancesAtMost rank r0 (e h)) :
-    AdvancesAtMost rank r0 (if h : c then t h else e h) := by
+theorem advancesAtMost_dite {St Err Env Result : Type} (rank : St → Nat) (maxRank : Nat)
+    {cond : Prop} [Decidable cond]
+    {thenBranch : cond → StepM St Err Env Result}
+    {elseBranch : ¬ cond → StepM St Err Env Result}
+    (thenProof : ∀ condTrue, AdvancesAtMost rank maxRank (thenBranch condTrue))
+    (elseProof : ∀ condFalse, AdvancesAtMost rank maxRank (elseBranch condFalse)) :
+    AdvancesAtMost rank maxRank
+      (if condProof : cond then thenBranch condProof else elseBranch condProof) := by
   split
-  · exact ht _
-  · exact he _
+  · exact thenProof _
+  · exact elseProof _
 
-theorem advancesAtMost_bind {St Err Env α β : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} {f : α → StepM St Err Env β}
-    (hm : AdvancesAtMost rank r0 m) (hf : ∀ a, AdvancesAtMost rank r0 (f a)) :
-    AdvancesAtMost rank r0 (m >>= f) := by
-  intro s b s'' hle hrun
-  obtain ⟨a, s', h1, h2⟩ := stepM_bind_ok hrun
-  have ⟨hin1, hord1⟩ := hm s a s' hle h1
-  rcases hord1 with hlt1 | ⟨heq1, heq0, hptr1⟩
-  · have ⟨hin2, hord2⟩ := hf a s' b s'' (Nat.le_of_lt hlt1) h2
-    refine ⟨hin2.trans hin1, ?_⟩
-    rcases hord2 with hlt2 | ⟨_, heq1', _⟩
-    · exact Or.inl hlt2
-    · exact absurd heq1' (Nat.ne_of_lt hlt1)
-  · have ⟨hin2, hord2⟩ := hf a s' b s'' (by omega) h2
-    refine ⟨hin2.trans hin1, ?_⟩
-    rcases hord2 with hlt2 | ⟨heq2, _, hptr2⟩
-    · exact Or.inl hlt2
-    · exact Or.inr ⟨heq2, heq0, Int.le_trans hptr1 hptr2⟩
+theorem advancesAtMost_bind {St Err Env Result Next : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} {cont : Result → StepM St Err Env Next}
+    (actionProof : AdvancesAtMost rank maxRank action)
+    (contProof : ∀ value, AdvancesAtMost rank maxRank (cont value)) :
+    AdvancesAtMost rank maxRank (action >>= cont) := by
+  intro machineState outVal finalState rankLe bindRun
+  obtain ⟨value, midState, firstRun, secondRun⟩ := stepM_bind_ok bindRun
+  have ⟨inputEq1, stepOrder1⟩ := actionProof machineState value midState rankLe firstRun
+  rcases stepOrder1 with rankDrops1 | ⟨rankEq1, rankEq0, ptrLe1⟩
+  · have ⟨inputEq2, stepOrder2⟩ :=
+      contProof value midState outVal finalState (Nat.le_of_lt rankDrops1) secondRun
+    refine ⟨inputEq2.trans inputEq1, ?_⟩
+    rcases stepOrder2 with rankDrops2 | ⟨_, midRankEq, _⟩
+    · exact Or.inl rankDrops2
+    · exact absurd midRankEq (Nat.ne_of_lt rankDrops1)
+  · have ⟨inputEq2, stepOrder2⟩ :=
+      contProof value midState outVal finalState (by omega) secondRun
+    refine ⟨inputEq2.trans inputEq1, ?_⟩
+    rcases stepOrder2 with rankDrops2 | ⟨rankEq2, _, ptrLe2⟩
+    · exact Or.inl rankDrops2
+    · exact Or.inr ⟨rankEq2, rankEq0, Int.le_trans ptrLe1 ptrLe2⟩
 
-/-- Total structural `for each` loop inside `StepM` supporting `continue` (`next`) and `break` (`stop`). -/
-def forEachStepM {St Err Env α : Type} (xs : List α)
-    (body : α → StepM St Err Env (LoopStep Unit Unit)) : StepM St Err Env Unit :=
-  match xs with
+/-- Total structural `for each` loop inside `StepM` supporting `continue` (`next`) and `break` (`stop`).
+`LoopStep.ret ()` and `LoopStep.stop ()` behave identically here: both exit *only this inner
+`forEachStepM` loop*, not the enclosing state machine (which exits early via `finish` or aborts via `fail`). -/
+def forEachStepM {St Err Env Elem : Type} (items : List Elem)
+    (body : Elem → StepM St Err Env (LoopStep Unit Unit)) : StepM St Err Env Unit :=
+  match items with
   | [] => pure ()
-  | x :: rest => do
-      match ← body x with
+  | item :: rest => do
+      match ← body item with
       | .next () => forEachStepM rest body
       | .stop () => pure ()
       | .ret () => pure ()
 
-theorem preservesStatePtr_forEachStepM {St Err Env α : Type} (xs : List α)
-    (body : α → StepM St Err Env (LoopStep Unit Unit))
-    (hb : ∀ x, PreservesStatePtr (body x)) :
-    PreservesStatePtr (forEachStepM xs body) := by
-  induction xs with
+/-- A `forEachStepM` loop preserves `input`, `state`, and pointer monotonicity when each iteration does. -/
+theorem preservesStatePtr_forEachStepM {St Err Env Elem : Type} (items : List Elem)
+    (body : Elem → StepM St Err Env (LoopStep Unit Unit))
+    (bodyProof : ∀ item, PreservesStatePtr (body item)) :
+    PreservesStatePtr (forEachStepM items body) := by
+  induction items with
   | nil => exact preservesStatePtr_pure ()
-  | cons x rest ih =>
+  | cons item rest restProof =>
       dsimp only [forEachStepM]
-      apply preservesStatePtr_bind (hb x)
+      apply preservesStatePtr_bind (bodyProof item)
       intro step
       cases step with
-      | next _ => exact ih
+      | next _ => exact restProof
       | stop _ => exact preservesStatePtr_pure ()
       | ret _ => exact preservesStatePtr_pure ()
 
-theorem advancesAtMost_bind_preserves {St Err Env α β : Type} (rank : St → Nat) (r0 : Nat)
-    {m : StepM St Err Env α} {f : α → StepM St Err Env β}
-    (hm : PreservesStatePtr m) (hf : ∀ a, AdvancesAtMost rank r0 (f a)) :
-    AdvancesAtMost rank r0 (m >>= f) :=
-  advancesAtMost_bind rank r0 (advancesAtMost_of_preservesStatePtr rank r0 hm) hf
+theorem advancesAtMost_bind_preserves {St Err Env Result Next : Type}
+    (rank : St → Nat) (maxRank : Nat)
+    {action : StepM St Err Env Result} {cont : Result → StepM St Err Env Next}
+    (actionProof : PreservesStatePtr action)
+    (contProof : ∀ value, AdvancesAtMost rank maxRank (cont value)) :
+    AdvancesAtMost rank maxRank (action >>= cont) :=
+  advancesAtMost_bind rank maxRank (advancesAtMost_of_preservesStatePtr rank maxRank actionProof) contProof
 
 end
 
-/-! ## Automated Progress Tactics -/
+/-!
+## Internal Proof-Automation Tactics (Proof Engineers Only)
+
+Everything below this line (`meta section`) is internal Lean tactic automation used to discharge
+state-machine termination (`*_progress` / `*_advances`) proofs automatically.
+Web spec editors auditing runtime behavior can safely skip the rest of this file.
+-/
 
 public meta section
 
@@ -635,43 +784,43 @@ section ProgressTactics
 
 open Lean Meta Elab Tactic
 
-/-- Unfold a head local `let`-bound join point once (used inside `step_peel_let` when caching `_hjp_*`). -/
+/-- Unfold a head local `let`-bound join point once (used inside `step_peel_let` when caching `_joinPointHyp_*`). -/
 elab "step_unfold_jp_once" : tactic => withMainContext do
   let tgt ← getMainTarget
-  let some m := tgt.getAppArgs.back? | failure
-  let fn := m.getAppFn
+  let some action := tgt.getAppArgs.back? | failure
+  let fn := action.getAppFn
   let .fvar fid := fn | failure
   let some ldecl := (← getLCtx).find? fid | failure
   let some val := ldecl.value? | failure
-  let m' := val.beta m.getAppArgs
+  let action' := val.beta action.getAppArgs
   let args := tgt.getAppArgs
-  let tgt' := mkAppN tgt.getAppFn (args.set! (args.size - 1) m')
+  let tgt' := mkAppN tgt.getAppFn (args.set! (args.size - 1) action')
   replaceMainGoal [← (← getMainGoal).change tgt']
 
 /-- Unfold a head local `let`-bound join point ONLY if it was not already cached. -/
 elab "step_unfold_jp" : tactic => withMainContext do
   let tgt ← getMainTarget
-  let some m := tgt.getAppArgs.back? | failure
-  let fn := m.getAppFn
+  let some action := tgt.getAppArgs.back? | failure
+  let fn := action.getAppFn
   let .fvar fid := fn | failure
   let lctx ← getLCtx
-  if lctx.findFromUserName? (Name.mkSimple s!"_hjp_{fid.name}") |>.isSome then failure
+  if lctx.findFromUserName? (Name.mkSimple s!"_joinPointHyp_{fid.name}") |>.isSome then failure
   let some ldecl := lctx.find? fid | failure
   let some val := ldecl.value? | failure
-  let m' := val.beta m.getAppArgs
+  let action' := val.beta action.getAppArgs
   let args := tgt.getAppArgs
-  let tgt' := mkAppN tgt.getAppFn (args.set! (args.size - 1) m')
+  let tgt' := mkAppN tgt.getAppFn (args.set! (args.size - 1) action')
   replaceMainGoal [← (← getMainGoal).change tgt']
 
 /-- Apply a cached `∀ x, Pred (jp x)` join-point hypothesis in O(1) via name lookup. -/
 elab "step_use_jp_cache" : tactic => withMainContext do
   let tgt ← getMainTarget
-  let some m := tgt.getAppArgs.back? | failure
-  let fn := m.getAppFn
+  let some action := tgt.getAppArgs.back? | failure
+  let fn := action.getAppFn
   let .fvar fid := fn | failure
-  let args := m.getAppArgs
+  let args := action.getAppArgs
   if args.isEmpty then failure
-  let hypName := Name.mkSimple s!"_hjp_{fid.name}"
+  let hypName := Name.mkSimple s!"_joinPointHyp_{fid.name}"
   let some ldecl := (← getLCtx).findFromUserName? hypName | failure
   let pf := mkAppN ldecl.toExpr args
   let pfTy ← inferType pf
@@ -695,24 +844,24 @@ elab "dup_prop_hyps" : tactic => do
         arr := arr.push (Name.mkSimple s!"_dup_{idx}", ldecl.type, ldecl.toExpr)
     return arr
   for (nm, ty, val) in hyps do
-    let g ← getMainGoal
-    let g1 ← g.assert nm ty val
-    let (_, g2) ← g1.intro1P
-    replaceMainGoal [g2]
+    let goal ← getMainGoal
+    let goal1 ← goal.assert nm ty val
+    let (_, goal2) ← goal1.intro1P
+    replaceMainGoal [goal2]
 
 /-- Split ONLY a head `match` / `casesOn` on the `StepM` argument via `cases` and reduce the head matcher in O(1). -/
 elab "step_cases_head" : tactic => withMainContext do
   let tgt ← getMainTarget
-  let some m := tgt.getAppArgs.back? | failure
-  let fn := m.getAppFn
+  let some action := tgt.getAppArgs.back? | failure
+  let fn := action.getAppFn
   let some cName := fn.constName? | failure
   let env ← Lean.getEnv
   let discrOpt : Option Expr ←
     if let some info ← getMatcherInfo? cName then
       let idx := info.getFirstDiscrPos
-      pure m.getAppArgs[idx]?
+      pure action.getAppArgs[idx]?
     else if isCasesOnRecursor env cName then
-      let args := m.getAppArgs
+      let args := action.getAppArgs
       pure args[args.size - 2]?
     else
       pure none
@@ -728,25 +877,25 @@ elab "step_cases_head" : tactic => withMainContext do
       let gs ← g1.cases fid
       pure (gs.map (·.mvarId)).toList
   let mut reducedGoals : List MVarId := []
-  for g in rawGoals do
-    let g' ← g.withContext do
-      let t ← g.getType
-      let tArgs := t.getAppArgs
-      if let some bm := tArgs.back? then
-        match ← withReducible (reduceMatcher? bm) with
-        | .reduced bm' =>
-          let t' := mkAppN t.getAppFn (tArgs.set! (tArgs.size - 1) bm')
-          g.change t'
+  for goal in rawGoals do
+    let goal' ← goal.withContext do
+      let goalType ← goal.getType
+      let tArgs := goalType.getAppArgs
+      if let some branchAction := tArgs.back? then
+        match ← withReducible (reduceMatcher? branchAction) with
+        | .reduced branchAction' =>
+          let goalType' := mkAppN goalType.getAppFn (tArgs.set! (tArgs.size - 1) branchAction')
+          goal.change goalType'
         | _ =>
-          let bm' ← withReducible (whnfCore bm)
-          if bm' != bm then
-            let t' := mkAppN t.getAppFn (tArgs.set! (tArgs.size - 1) bm')
-            g.change t'
+          let branchAction' ← withReducible (whnfCore branchAction)
+          if branchAction' != branchAction then
+            let goalType' := mkAppN goalType.getAppFn (tArgs.set! (tArgs.size - 1) branchAction')
+            goal.change goalType'
           else
-            pure g
+            pure goal
       else
-        pure g
-    reducedGoals := reducedGoals ++ [g']
+        pure goal
+    reducedGoals := reducedGoals ++ [goal']
   replaceMainGoal reducedGoals
 
 /-- Peel a single head `let`/`have` from the `StepM` argument into the local context without zeta-expanding;
@@ -755,17 +904,17 @@ elab "step_peel_let" : tactic => do
   let (peeledFid, fnName, tgtArgs) ← withMainContext do
     let tgt ← getMainTarget
     let args := tgt.getAppArgs
-    let some m := args.back? | failure
-    let .letE n ty val body _ := m | failure
+    let some action := args.back? | failure
+    let .letE letName ty val body _ := action | failure
     let goal ← getMainGoal
     let origGoals ← getGoals
-    let (newGoal, fid) ← withLetDecl n ty val fun x => do
-      let m' := body.instantiate1 x
-      let tgt' := mkAppN tgt.getAppFn (args.set! (args.size - 1) m')
+    let (newGoal, fid) ← withLetDecl letName ty val fun fvar => do
+      let action' := body.instantiate1 fvar
+      let tgt' := mkAppN tgt.getAppFn (args.set! (args.size - 1) action')
       let mvar ← mkFreshExprSyntheticOpaqueMVar tgt'
-      let pf ← mkLetFVars #[x] mvar
+      let pf ← mkLetFVars #[fvar] mvar
       goal.assign pf
-      return (mvar.mvarId!, x.fvarId!)
+      return (mvar.mvarId!, fvar.fvarId!)
     setGoals (newGoal :: origGoals.tail!)
     return (fid, tgt.getAppFn.constName?, args)
   withMainContext do
@@ -775,41 +924,41 @@ elab "step_peel_let" : tactic => do
     let .forallE xName xDom body _ := jpTy | return
     if !body.isAppOf ``StepM then return
     let goal ← getMainGoal
-    let hypName := Name.mkSimple s!"_hjp_{peeledFid.name}"
+    let hypName := Name.mkSimple s!"_joinPointHyp_{peeledFid.name}"
     let (propBuilder, tac) : (Expr → MetaM Expr) × TSyntax `tactic ←
       if fnName == some ``PreservesStatePtr then
         pure ((fun app => mkAppM ``PreservesStatePtr #[app]), ← `(tactic| spec_preserves_ptr))
       else if fnName == some ``PreservesInputState then
         pure ((fun app => mkAppM ``PreservesInputState #[app]), ← `(tactic| spec_preserves_state))
       else if fnName == some ``StrictlyBelow then
-        let rank := tgtArgs[4]!; let r0 := tgtArgs[5]!
-        pure ((fun app => mkAppM ``StrictlyBelow #[rank, r0, app]), ← `(tactic| spec_strictly_below))
+        let rank := tgtArgs[4]!; let maxRank := tgtArgs[5]!
+        pure ((fun app => mkAppM ``StrictlyBelow #[rank, maxRank, app]), ← `(tactic| spec_strictly_below))
       else if fnName == some ``AdvancesAtMost then
-        let rank := tgtArgs[4]!; let r0 := tgtArgs[5]!
-        pure ((fun app => mkAppM ``AdvancesAtMost #[rank, r0, app]), ← `(tactic| spec_advances))
+        let rank := tgtArgs[4]!; let maxRank := tgtArgs[5]!
+        pure ((fun app => mkAppM ``AdvancesAtMost #[rank, maxRank, app]), ← `(tactic| spec_advances))
       else if fnName == some ``AdvancesFrom then
-        let rank := tgtArgs[4]!; let r0 := tgtArgs[5]!
-        pure ((fun app => mkAppM ``AdvancesFrom #[rank, r0, app]), ← `(tactic| spec_advances))
+        let rank := tgtArgs[4]!; let maxRank := tgtArgs[5]!
+        pure ((fun app => mkAppM ``AdvancesFrom #[rank, maxRank, app]), ← `(tactic| spec_advances))
       else
         return
-    let s ← saveState
+    let saved ← saveState
     try
-      let hType ← withLocalDeclD xName xDom fun x => do
-        let app := mkApp jp.toExpr x
-        let p ← propBuilder app
-        mkForallFVars #[x] p
-      let hMvar ← mkFreshExprSyntheticOpaqueMVar hType
+      let hypType ← withLocalDeclD xName xDom fun arg => do
+        let app := mkApp jp.toExpr arg
+        let prop ← propBuilder app
+        mkForallFVars #[arg] prop
+      let hypMVar ← mkFreshExprSyntheticOpaqueMVar hypType
       let origGoals ← getGoals
-      setGoals [hMvar.mvarId!]
-      evalTactic (← `(tactic| (intro _x; step_unfold_jp_once; $tac; done)))
+      setGoals [hypMVar.mvarId!]
+      evalTactic (← `(tactic| (intro _binderVar; step_unfold_jp_once; $tac; done)))
       if (← getGoals).isEmpty then
-        let pf ← instantiateMVars hMvar
-        let (_, newGoal) ← goal.note hypName pf hType
+        let pf ← instantiateMVars hypMVar
+        let (_, newGoal) ← goal.note hypName pf hypType
         setGoals (newGoal :: origGoals.tail!)
       else
-        restoreState s
+        restoreState saved
     catch _ =>
-      restoreState s
+      restoreState saved
 
 end ProgressTactics
 
@@ -838,7 +987,7 @@ macro_rules
         | (focus (with_reducible apply preservesStatePtr_forEachStepM; intro _))
         | (focus (with_reducible apply preservesStatePtr_ite))
         | (focus (with_reducible apply preservesStatePtr_dite <;> intro _))
-        | (focus (with_reducible apply preservesStatePtr_bind; (case hm => (spec_preserves_ptr; done)); intro _))
+        | (focus (with_reducible apply preservesStatePtr_bind; (case actionProof => (spec_preserves_ptr; done)); intro _))
         | (focus step_unfold_jp)
         | (focus step_cases_head)
         | (with_reducible contradiction)))
@@ -853,7 +1002,7 @@ macro_rules
         | with_reducible exact preservesInputState_startOver
         | (focus (with_reducible apply preservesInputState_ite))
         | (focus (with_reducible apply preservesInputState_dite <;> intro _))
-        | (focus (with_reducible apply preservesInputState_bind; (case hm => (spec_preserves_state; done)); intro _))
+        | (focus (with_reducible apply preservesInputState_bind; (case actionProof => (spec_preserves_state; done)); intro _))
         | (focus (with_reducible apply preservesInputState_of_preservesStatePtr; spec_preserves_ptr; done))
         | (focus step_unfold_jp)
         | (focus step_cases_head)
@@ -870,9 +1019,9 @@ macro_rules
         | (focus (with_reducible apply strictlyBelow_setState; decide))
         | (focus (with_reducible apply strictlyBelow_ite))
         | (focus (with_reducible apply strictlyBelow_dite <;> intro _))
-        | (focus (with_reducible apply strictlyBelow_bind_left; (case hm => (spec_preserves_state; done)); intro _))
-        | (focus (with_reducible apply strictlyBelow_bind_right; (case hm => (spec_strictly_below; done)); intro _; spec_preserves_state; done))
-        | (focus (with_reducible apply strictlyBelow_bind_both; (case hm => (spec_strictly_below; done)); intro _))
+        | (focus (with_reducible apply strictlyBelow_bind_left; (case actionProof => (spec_preserves_state; done)); intro _))
+        | (focus (with_reducible apply strictlyBelow_bind_right; (case actionProof => (spec_strictly_below; done)); intro _; spec_preserves_state; done))
+        | (focus (with_reducible apply strictlyBelow_bind_both; (case actionProof => (spec_strictly_below; done)); intro _))
         | (focus step_unfold_jp)
         | (focus step_cases_head)
         | (with_reducible contradiction)))
@@ -886,13 +1035,13 @@ macro_rules
         | step_use_jp_cache
         | (focus (with_reducible apply advancesAtMost_ite))
         | (focus (with_reducible apply advancesAtMost_dite <;> intro _))
-        | (focus (with_reducible apply advancesAtMost_bind_preserves; (case hm => (spec_preserves_ptr; done)); intro _))
+        | (focus (with_reducible apply advancesAtMost_bind_preserves; (case actionProof => (spec_preserves_ptr; done)); intro _))
         | (focus (with_reducible apply advancesAtMost_of_preservesStatePtr; spec_preserves_ptr; done))
         | (focus (with_reducible apply advancesAtMost_of_strictlyBelow; spec_strictly_below; done))
-        | (focus (with_reducible apply advancesAtMost_bind; (case hm => (spec_advances; done)); intro _))
+        | (focus (with_reducible apply advancesAtMost_bind; (case actionProof => (spec_advances; done)); intro _))
         | (focus (with_reducible apply advancesFrom_ite))
         | (focus (with_reducible apply advancesFrom_dite <;> intro _))
-        | (focus (with_reducible apply advancesFrom_bind_preserves; (case hm => (spec_preserves_ptr; done)); intro _))
+        | (focus (with_reducible apply advancesFrom_bind_preserves; (case actionProof => (spec_preserves_ptr; done)); intro _))
         | (focus (with_reducible apply advancesFrom_of_preservesStatePtr; spec_preserves_ptr; done))
         | (focus (with_reducible apply advancesFrom_of_strictlyBelow; spec_strictly_below; done))
         | (focus step_unfold_jp)
@@ -905,45 +1054,51 @@ end
 
 @[expose] public section
 
-/-- State-indexed specialization of progress for a handler assuming `StepInv st env`. -/
+/-- State-indexed specialization of progress for a handler that assumes `StepInv state env`. -/
 def StateStepProgressInv {St Err Env : Type} (rank : St → Nat)
-    (StepInv : St → Env → Prop) (st : St)
-    (f : (env : Env) → StepInv st env → StepM St Err Env Unit) : Prop :=
-  ∀ s (hinv : StepInv st s.env) s',
-    s.state = st → (f s.env hinv).run.run s = (.ok (), s') →
-      s'.input = s.input ∧
-      (rank s'.state < rank st ∨
-        (rank s'.state = rank st ∧ s.pointer ≤ s'.pointer))
+    (StepInv : St → Env → Prop) (state : St)
+    (stepHandler : (env : Env) → StepInv state env → StepM St Err Env Unit) : Prop :=
+  ∀ machineState (stateValid : StepInv state machineState.env) nextState,
+    machineState.state = state →
+    (stepHandler machineState.env stateValid).run.run machineState = (.ok (), nextState) →
+      nextState.input = machineState.input ∧
+      (rank nextState.state < rank state ∨
+        (rank nextState.state = rank state ∧ machineState.pointer ≤ nextState.pointer))
 
-/-- Whole-machine progress for a state-indexed dispatcher assuming `StepInv st env`. -/
+/-- Whole-machine progress for a state-indexed dispatcher that assumes `StepInv state env`. -/
 def StepProgressInv {St Err Env : Type} (rank : St → Nat)
     (StepInv : St → Env → Prop)
-    (dispatch : (st : St) → (env : Env) → StepInv st env → StepM St Err Env Unit) : Prop :=
-  ∀ s (hinv : StepInv s.state s.env) s',
-    (dispatch s.state s.env hinv).run.run s = (.ok (), s') →
-      s'.input = s.input ∧
-      (rank s'.state < rank s.state ∨
-        (rank s'.state = rank s.state ∧ s.pointer ≤ s'.pointer))
+    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit) : Prop :=
+  ∀ machineState (stateValid : StepInv machineState.state machineState.env) nextState,
+    (dispatch machineState.state machineState.env stateValid).run.run machineState = (.ok (), nextState) →
+      nextState.input = machineState.input ∧
+      (rank nextState.state < rank machineState.state ∨
+        (rank nextState.state = rank machineState.state ∧ machineState.pointer ≤ nextState.pointer))
 
+/-- Derive `StateStepProgressInv` for `state` from `AdvancesAtMost` on every valid environment. -/
 theorem stateStepProgressInv_of_advancesAtMost {St Err Env : Type} (rank : St → Nat)
-    (StepInv : St → Env → Prop) (st : St)
-    (f : (env : Env) → StepInv st env → StepM St Err Env Unit)
-    (h : ∀ env (hinv : StepInv st env), AdvancesAtMost rank (rank st) (f env hinv)) :
-    StateStepProgressInv rank StepInv st f := by
-  intro s hinv s' hst hrun
-  have ⟨hin, hord⟩ := h s.env hinv s () s' (by rw [hst]; exact Nat.le_refl _) hrun
-  refine ⟨hin, ?_⟩
-  rcases hord with hlt | ⟨heq, _, hptr⟩
-  · exact Or.inl hlt
-  · exact Or.inr ⟨heq, hptr⟩
+    (StepInv : St → Env → Prop) (state : St)
+    (stepHandler : (env : Env) → StepInv state env → StepM St Err Env Unit)
+    (advancesProof : ∀ env (stateValid : StepInv state env),
+      AdvancesAtMost rank (rank state) (stepHandler env stateValid)) :
+    StateStepProgressInv rank StepInv state stepHandler := by
+  intro machineState stateValid nextState stateEq stepRun
+  have ⟨inputEq, stepOrder⟩ :=
+    advancesProof machineState.env stateValid machineState () nextState
+      (by rw [stateEq]; exact Nat.le_refl _) stepRun
+  refine ⟨inputEq, ?_⟩
+  rcases stepOrder with rankDrops | ⟨rankSame, _, ptrLe⟩
+  · exact Or.inl rankDrops
+  · exact Or.inr ⟨rankSame, ptrLe⟩
 
+/-- Combine per-state `StateStepProgressInv` proofs into a whole-machine `StepProgressInv` proof. -/
 theorem stepProgressInv_dispatch {St Err Env : Type} (rank : St → Nat)
     (StepInv : St → Env → Prop)
-    (dispatch : (st : St) → (env : Env) → StepInv st env → StepM St Err Env Unit)
-    (hf : ∀ st, StateStepProgressInv rank StepInv st (dispatch st)) :
+    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
+    (handlerProof : ∀ state, StateStepProgressInv rank StepInv state (dispatch state)) :
     StepProgressInv rank StepInv dispatch := by
-  intro s hinv s' hrun
-  exact hf s.state s hinv s' rfl hrun
+  intro machineState stateValid nextState stepRun
+  exact handlerProof machineState.state machineState stateValid nextState rfl stepRun
 
 /-- Spec-agnostic preservation witness connecting an initial precondition `InitPre`,
     an internal inductive invariant `StrongInv` (chosen by the manual proof), the spec-derived
@@ -952,214 +1107,292 @@ structure InvWitness {St Err Env : Type}
     (InitPre : St → Env → Prop)
     (StepInv : St → Env → Prop)
     (PostInv : Env → Prop)
-    (dispatch : (st : St) → (env : Env) → StepInv st env → StepM St Err Env Unit) where
+    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit) where
+  /-- Inductive invariant preserved across every step of the state machine. -/
   StrongInv : St → Env → Prop
-  init : ∀ st env, InitPre st env → StrongInv st env
-  weaken : ∀ st env, StrongInv st env → StepInv st env
-  post : ∀ st env, StrongInv st env → PostInv env
-  preserve_ok : ∀ s (hs : StrongInv s.state s.env) s',
-    (dispatch s.state s.env (weaken s.state s.env hs)).run.run s = (.ok (), s') →
-      StrongInv s'.state s'.env
-  preserve_done : ∀ s (hs : StrongInv s.state s.env) s',
-    (dispatch s.state s.env (weaken s.state s.env hs)).run.run s = (.error .done, s') →
-      PostInv s'.env
-  preserve_fail : ∀ s (hs : StrongInv s.state s.env) s',
-    (dispatch s.state s.env (weaken s.state s.env hs)).run.run s = (.error .fail, s') →
-      PostInv s'.env
+  /-- Initial states satisfying `InitPre` also satisfy `StrongInv`. -/
+  init : ∀ state env, InitPre state env → StrongInv state env
+  /-- `StrongInv` implies the per-state `StepInv` required by each step handler. -/
+  weaken : ∀ state env, StrongInv state env → StepInv state env
+  /-- `StrongInv` implies the final postcondition `PostInv`. -/
+  post : ∀ state env, StrongInv state env → PostInv env
+  /-- Every non-exiting step preserves `StrongInv`. -/
+  preserve_ok : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+    (dispatch machineState.state machineState.env
+      (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.ok (), nextState) →
+      StrongInv nextState.state nextState.env
+  /-- Every normal early exit (`.done`) satisfies `PostInv` on the final environment. -/
+  preserve_done : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+    (dispatch machineState.state machineState.env
+      (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .done, nextState) →
+      PostInv nextState.env
+  /-- Every failure exit (`.fail`) satisfies `PostInv` on the final environment. -/
+  preserve_fail : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+    (dispatch machineState.state machineState.env
+      (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .fail, nextState) →
+      PostInv nextState.env
 
-/-- Auxiliary well-founded driver carrying a proof of `StrongInv s.state s.env` across steps. -/
+/-- Auxiliary well-founded driver carrying a proof of `StrongInv` across state-machine steps,
+    terminating by lexicographic decrease of `(rank state, remaining input length)`. -/
 def runStateMachineInvAux {St Err Env : Type} (rank : St → Nat)
     {StepInv : St → Env → Prop}
-    (dispatch : (st : St) → (env : Env) → StepInv st env → StepM St Err Env Unit)
-    (hprog : StepProgressInv rank StepInv dispatch)
+    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
+    (progressProof : StepProgressInv rank StepInv dispatch)
     (StrongInv : St → Env → Prop)
-    (weaken : ∀ st env, StrongInv st env → StepInv st env)
-    (preserve_ok : ∀ s (hs : StrongInv s.state s.env) s',
-      (dispatch s.state s.env (weaken s.state s.env hs)).run.run s = (.ok (), s') →
-        StrongInv s'.state s'.env)
-    (s : StateMachineState St Err Env) (hs : StrongInv s.state s.env) :
+    (weaken : ∀ state env, StrongInv state env → StepInv state env)
+    (preserve_ok : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+      (dispatch machineState.state machineState.env
+        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.ok (), nextState) →
+        StrongInv nextState.state nextState.env)
+    (machineState : StateMachineState St Err Env)
+    (invariantHolds : StrongInv machineState.state machineState.env) :
     StateMachineResult Err Env :=
-  match h : (dispatch s.state s.env (weaken s.state s.env hs)).run.run s with
-  | (.error .done, s') => { succeeded := true, env := s'.env, errors := s'.errors }
-  | (.error .fail, s') => { succeeded := false, env := s'.env, errors := s'.errors }
-  | (.ok (), s') =>
-      if heof : s'.pointer ≥ (s'.input.length : Int) then
-        { succeeded := true, env := s'.env, errors := s'.errors }
+  match stepRun : (dispatch machineState.state machineState.env
+      (weaken machineState.state machineState.env invariantHolds)).run.run machineState with
+  | (.error .done, nextState) =>
+      { succeeded := true, env := nextState.env, errors := nextState.errors }
+  | (.error .fail, nextState) =>
+      { succeeded := false, env := nextState.env, errors := nextState.errors }
+  | (.ok (), nextState) =>
+      if atEnd : nextState.pointer ≥ (nextState.input.length : Int) then
+        { succeeded := true, env := nextState.env, errors := nextState.errors }
       else
-        have hdec : Prod.Lex (· < ·) (· < ·)
-            (rank s'.state, (s'.input.length - (s'.pointer + 1)).toNat)
-            (rank s.state, (s.input.length - s.pointer).toNat) := by
-          have ⟨hin, hord⟩ := hprog s (weaken s.state s.env hs) s' h
-          rw [hin] at heof ⊢
-          rcases hord with hlt | ⟨heq, hptr⟩
-          · exact Prod.Lex.left _ _ hlt
-          · rw [heq]
+        have measureDecreases : Prod.Lex (· < ·) (· < ·)
+            (rank nextState.state, (nextState.input.length - (nextState.pointer + 1)).toNat)
+            (rank machineState.state, (machineState.input.length - machineState.pointer).toNat) := by
+          have ⟨inputPreserved, stepOrder⟩ :=
+            progressProof machineState
+              (weaken machineState.state machineState.env invariantHolds) nextState stepRun
+          rw [inputPreserved] at atEnd ⊢
+          rcases stepOrder with rankDrops | ⟨rankSame, pointerLe⟩
+          · exact Prod.Lex.left _ _ rankDrops
+          · rw [rankSame]
             exact Prod.Lex.right _ (by omega)
-        have hs' : StrongInv s'.state s'.env := preserve_ok s hs s' h
-        runStateMachineInvAux rank dispatch hprog StrongInv weaken preserve_ok
-          { s' with pointer := s'.pointer + 1 } hs'
-termination_by (rank s.state, (s.input.length - s.pointer).toNat)
-decreasing_by exact hdec
+        have nextInvariantHolds : StrongInv nextState.state nextState.env :=
+          preserve_ok machineState invariantHolds nextState stepRun
+        runStateMachineInvAux rank dispatch progressProof StrongInv weaken preserve_ok
+          { nextState with pointer := nextState.pointer + 1 } nextInvariantHolds
+termination_by (rank machineState.state, (machineState.input.length - machineState.pointer).toNat)
+decreasing_by exact measureDecreases
 
-/-- Well-founded state-machine driver taking a manual `InvWitness` and initial precondition. -/
+/-- Well-founded state-machine driver taking a manual `InvWitness` and initial precondition proof. -/
 def runStateMachineInv {St Err Env : Type} (rank : St → Nat)
     {InitPre StepInv : St → Env → Prop} {PostInv : Env → Prop}
-    {dispatch : (st : St) → (env : Env) → StepInv st env → StepM St Err Env Unit}
-    (hprog : StepProgressInv rank StepInv dispatch)
-    (w : InvWitness InitPre StepInv PostInv dispatch)
-    (s : StateMachineState St Err Env) (hinit : InitPre s.state s.env) :
+    {dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit}
+    (progressProof : StepProgressInv rank StepInv dispatch)
+    (witness : InvWitness InitPre StepInv PostInv dispatch)
+    (machineState : StateMachineState St Err Env)
+    (initProof : InitPre machineState.state machineState.env) :
     StateMachineResult Err Env :=
-  runStateMachineInvAux rank dispatch hprog w.StrongInv w.weaken w.preserve_ok s
-    (w.init s.state s.env hinit)
+  runStateMachineInvAux rank dispatch progressProof witness.StrongInv witness.weaken
+    witness.preserve_ok machineState (witness.init machineState.state machineState.env initProof)
 
 private theorem runStateMachineInvAux_post {St Err Env : Type} (rank : St → Nat)
     {StepInv : St → Env → Prop} {PostInv : Env → Prop}
-    (dispatch : (st : St) → (env : Env) → StepInv st env → StepM St Err Env Unit)
-    (hprog : StepProgressInv rank StepInv dispatch)
+    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
+    (progressProof : StepProgressInv rank StepInv dispatch)
     (StrongInv : St → Env → Prop)
-    (weaken : ∀ st env, StrongInv st env → StepInv st env)
-    (post : ∀ st env, StrongInv st env → PostInv env)
-    (preserve_ok : ∀ s (hs : StrongInv s.state s.env) s',
-      (dispatch s.state s.env (weaken s.state s.env hs)).run.run s = (.ok (), s') →
-        StrongInv s'.state s'.env)
-    (preserve_done : ∀ s (hs : StrongInv s.state s.env) s',
-      (dispatch s.state s.env (weaken s.state s.env hs)).run.run s = (.error .done, s') →
-        PostInv s'.env)
-    (preserve_fail : ∀ s (hs : StrongInv s.state s.env) s',
-      (dispatch s.state s.env (weaken s.state s.env hs)).run.run s = (.error .fail, s') →
-        PostInv s'.env)
-    (s : StateMachineState St Err Env) (hs : StrongInv s.state s.env) :
-    PostInv (runStateMachineInvAux rank dispatch hprog StrongInv weaken preserve_ok s hs).env := by
+    (weaken : ∀ state env, StrongInv state env → StepInv state env)
+    (post : ∀ state env, StrongInv state env → PostInv env)
+    (preserve_ok : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+      (dispatch machineState.state machineState.env
+        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.ok (), nextState) →
+        StrongInv nextState.state nextState.env)
+    (preserve_done : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+      (dispatch machineState.state machineState.env
+        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .done, nextState) →
+        PostInv nextState.env)
+    (preserve_fail : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+      (dispatch machineState.state machineState.env
+        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .fail, nextState) →
+        PostInv nextState.env)
+    (machineState : StateMachineState St Err Env)
+    (invariantHolds : StrongInv machineState.state machineState.env) :
+    PostInv (runStateMachineInvAux rank dispatch progressProof StrongInv weaken preserve_ok
+      machineState invariantHolds).env := by
   unfold runStateMachineInvAux
   split
-  · rename_i s' hdone
-    exact preserve_done s hs s' hdone
-  · rename_i s' hfail
-    exact preserve_fail s hs s' hfail
-  · rename_i s' hok
+  · rename_i nextState doneRun
+    exact preserve_done machineState invariantHolds nextState doneRun
+  · rename_i nextState failRun
+    exact preserve_fail machineState invariantHolds nextState failRun
+  · rename_i nextState okRun
     split
-    · exact post s'.state s'.env (preserve_ok s hs s' hok)
-    · rename_i heof
-      have hdec : Prod.Lex (· < ·) (· < ·)
-          (rank s'.state, (s'.input.length - (s'.pointer + 1)).toNat)
-          (rank s.state, (s.input.length - s.pointer).toNat) := by
-        have ⟨hin, hord⟩ := hprog s (weaken s.state s.env hs) s' hok
-        rw [hin] at heof ⊢
-        rcases hord with hlt | ⟨heq, hptr⟩
-        · exact Prod.Lex.left _ _ hlt
-        · rw [heq]
+    · exact post nextState.state nextState.env
+        (preserve_ok machineState invariantHolds nextState okRun)
+    · rename_i notAtEnd
+      have measureDecreases : Prod.Lex (· < ·) (· < ·)
+          (rank nextState.state, (nextState.input.length - (nextState.pointer + 1)).toNat)
+          (rank machineState.state, (machineState.input.length - machineState.pointer).toNat) := by
+        have ⟨inputPreserved, stepOrder⟩ :=
+          progressProof machineState
+            (weaken machineState.state machineState.env invariantHolds) nextState okRun
+        rw [inputPreserved] at notAtEnd ⊢
+        rcases stepOrder with rankDrops | ⟨rankSame, pointerLe⟩
+        · exact Prod.Lex.left _ _ rankDrops
+        · rw [rankSame]
           exact Prod.Lex.right _ (by omega)
-      exact runStateMachineInvAux_post rank dispatch hprog StrongInv weaken post
+      exact runStateMachineInvAux_post rank dispatch progressProof StrongInv weaken post
         preserve_ok preserve_done preserve_fail
-        { s' with pointer := s'.pointer + 1 } (preserve_ok s hs s' hok)
-termination_by (rank s.state, (s.input.length - s.pointer).toNat)
-decreasing_by exact hdec
+        { nextState with pointer := nextState.pointer + 1 }
+        (preserve_ok machineState invariantHolds nextState okRun)
+termination_by (rank machineState.state, (machineState.input.length - machineState.pointer).toNat)
+decreasing_by exact measureDecreases
 
 /-- Every execution of `runStateMachineInv` satisfies `PostInv` on its resulting `env`. -/
 theorem runStateMachineInv_post {St Err Env : Type} (rank : St → Nat)
     {InitPre StepInv : St → Env → Prop} {PostInv : Env → Prop}
-    {dispatch : (st : St) → (env : Env) → StepInv st env → StepM St Err Env Unit}
-    (hprog : StepProgressInv rank StepInv dispatch)
-    (w : InvWitness InitPre StepInv PostInv dispatch)
-    (s : StateMachineState St Err Env) (hinit : InitPre s.state s.env) :
-    PostInv (runStateMachineInv rank hprog w s hinit).env :=
-  runStateMachineInvAux_post rank dispatch hprog w.StrongInv w.weaken w.post
-    w.preserve_ok w.preserve_done w.preserve_fail s (w.init s.state s.env hinit)
+    {dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit}
+    (progressProof : StepProgressInv rank StepInv dispatch)
+    (witness : InvWitness InitPre StepInv PostInv dispatch)
+    (machineState : StateMachineState St Err Env)
+    (initProof : InitPre machineState.state machineState.env) :
+    PostInv (runStateMachineInv rank progressProof witness machineState initProof).env :=
+  runStateMachineInvAux_post rank dispatch progressProof witness.StrongInv witness.weaken witness.post
+    witness.preserve_ok witness.preserve_done witness.preserve_fail machineState
+    (witness.init machineState.state machineState.env initProof)
 
 /-! ## `StepM` Operational Reduction Lemmas -/
 
 namespace StepM
 
-theorem run_pure {St Err Env α : Type} (a : α) (s : StateMachineState St Err Env) :
-    (pure a : StepM St Err Env α).run.run s = (.ok a, s) := rfl
+/-- Running `pure value` returns `.ok value` without modifying the machine state. -/
+theorem run_pure {St Err Env Result : Type} (value : Result)
+    (machineState : StateMachineState St Err Env) :
+    (pure value : StepM St Err Env Result).run.run machineState = (.ok value, machineState) := rfl
 
-theorem run_dite {St Err Env α : Type} (p : Prop) [Decidable p]
-    (t : p → StepM St Err Env α) (e : ¬p → StepM St Err Env α)
-    (s : StateMachineState St Err Env) :
-    (if h : p then t h else e h).run.run s =
-      if h : p then (t h).run.run s else (e h).run.run s := by
+/-- Running a dependent `if` pushes `.run.run` into both branches. -/
+theorem run_dite {St Err Env Result : Type} (cond : Prop) [Decidable cond]
+    (thenBranch : cond → StepM St Err Env Result)
+    (elseBranch : ¬cond → StepM St Err Env Result)
+    (machineState : StateMachineState St Err Env) :
+    (if condProof : cond then thenBranch condProof else elseBranch condProof).run.run machineState =
+      if condProof : cond then (thenBranch condProof).run.run machineState
+      else (elseBranch condProof).run.run machineState := by
   split <;> rfl
 
-theorem run_ite {St Err Env α : Type} (p : Prop) [Decidable p]
-    (t e : StepM St Err Env α) (s : StateMachineState St Err Env) :
-    (if p then t else e).run.run s =
-      if p then t.run.run s else e.run.run s := by
+/-- Running an `if` pushes `.run.run` into both branches. -/
+theorem run_ite {St Err Env Result : Type} (cond : Prop) [Decidable cond]
+    (thenBranch elseBranch : StepM St Err Env Result)
+    (machineState : StateMachineState St Err Env) :
+    (if cond then thenBranch else elseBranch).run.run machineState =
+      if cond then thenBranch.run.run machineState else elseBranch.run.run machineState := by
   split <;> rfl
 
-theorem run_bind {St Err Env α β : Type} (m : StepM St Err Env α) (f : α → StepM St Err Env β)
-    (s : StateMachineState St Err Env) :
-    (m >>= f).run.run s =
-      match m.run.run s with
-      | (.ok a, s') => (f a).run.run s'
-      | (.error e, s') => (.error e, s') := by
-  change (ExceptT.bind m f).run.run s = _
+/-- Running a sequential bind runs `action`, then feeds `.ok value` into `cont` or propagates early exit. -/
+theorem run_bind {St Err Env Result Next : Type}
+    (action : StepM St Err Env Result) (cont : Result → StepM St Err Env Next)
+    (machineState : StateMachineState St Err Env) :
+    (action >>= cont).run.run machineState =
+      match action.run.run machineState with
+      | (.ok value, midState) => (cont value).run.run midState
+      | (.error exitTag, midState) => (.error exitTag, midState) := by
+  change (ExceptT.bind action cont).run.run machineState = _
   simp only [ExceptT.bind, ExceptT.run, ExceptT.mk, StateT.run, bind, StateT.bind]
-  cases m s with
-  | mk r s' => cases r <;> rfl
+  cases action machineState with
+  | mk outcome midState => cases outcome <;> rfl
 
-theorem run_setState {St Err Env : Type} (st : St) (s : StateMachineState St Err Env) :
-    (setState (Err := Err) (Env := Env) st).run.run s = (.ok (), { s with state := st }) := rfl
+/-- Running `setState nextLabel` updates only `machineState.state`. -/
+theorem run_setState {St Err Env : Type} (nextLabel : St)
+    (machineState : StateMachineState St Err Env) :
+    (setState (Err := Err) (Env := Env) nextLabel).run.run machineState =
+      (.ok (), { machineState with state := nextLabel }) := rfl
 
-theorem run_setEnv {St Err Env : Type} (e : Env) (s : StateMachineState St Err Env) :
-    (setEnv (St := St) (Err := Err) e).run.run s = (.ok (), { s with env := e }) := rfl
+/-- Running `setEnv nextEnv` updates only `machineState.env`. -/
+theorem run_setEnv {St Err Env : Type} (nextEnv : Env)
+    (machineState : StateMachineState St Err Env) :
+    (setEnv (St := St) (Err := Err) nextEnv).run.run machineState =
+      (.ok (), { machineState with env := nextEnv }) := rfl
 
-theorem run_modifyEnv {St Err Env : Type} (f : Env → Env) (s : StateMachineState St Err Env) :
-    (modifyEnv (St := St) (Err := Err) f).run.run s = (.ok (), { s with env := f s.env }) := rfl
+/-- Running `modifyEnv update` applies `update` to `machineState.env`. -/
+theorem run_modifyEnv {St Err Env : Type} (update : Env → Env)
+    (machineState : StateMachineState St Err Env) :
+    (modifyEnv (St := St) (Err := Err) update).run.run machineState =
+      (.ok (), { machineState with env := update machineState.env }) := rfl
 
-theorem run_getEnv {St Err Env : Type} (s : StateMachineState St Err Env) :
-    (getEnv (St := St) (Err := Err) (Env := Env)).run.run s = (.ok s.env, s) := rfl
+/-- Running `getEnv` returns `machineState.env` unchanged. -/
+theorem run_getEnv {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (getEnv (St := St) (Err := Err) (Env := Env)).run.run machineState =
+      (.ok machineState.env, machineState) := rfl
 
-theorem run_getState {St Err Env : Type} (s : StateMachineState St Err Env) :
-    (getState (St := St) (Err := Err) (Env := Env)).run.run s = (.ok s.state, s) := rfl
+/-- Running `getState` returns `machineState.state` unchanged. -/
+theorem run_getState {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (getState (St := St) (Err := Err) (Env := Env)).run.run machineState =
+      (.ok machineState.state, machineState) := rfl
 
-theorem run_getMachineState {St Err Env : Type} (s : StateMachineState St Err Env) :
-    (getMachineState (St := St) (Err := Err) (Env := Env)).run.run s = (.ok s, s) := rfl
+/-- Running `getMachineState` returns `machineState` unchanged. -/
+theorem run_getMachineState {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (getMachineState (St := St) (Err := Err) (Env := Env)).run.run machineState =
+      (.ok machineState, machineState) := rfl
 
-theorem run_finish {St Err Env α : Type} (s : StateMachineState St Err Env) :
-    (finish (St := St) (Err := Err) (Env := Env) (α := α)).run.run s = (.error .done, s) := rfl
+/-- Running `finish` exits with `.error .done` (normal completion) without altering state. -/
+theorem run_finish {St Err Env Result : Type} (machineState : StateMachineState St Err Env) :
+    (finish (St := St) (Err := Err) (Env := Env) (Result := Result)).run.run machineState =
+      (.error .done, machineState) := rfl
 
-theorem run_fail {St Err Env α : Type} (s : StateMachineState St Err Env) :
-    (MonadParse.fail (Err := Err) (m := StepM St Err Env) (α := α)).run.run s = (.error .fail, s) := rfl
+/-- Running `MonadParse.fail` exits with `.error .fail` without altering state. -/
+theorem run_fail {St Err Env Result : Type} (machineState : StateMachineState St Err Env) :
+    (MonadParse.fail (Err := Err) (m := StepM St Err Env) (Result := Result)).run.run machineState =
+      (.error .fail, machineState) := rfl
 
-theorem run_recordError {St Err Env : Type} (e : Err) (s : StateMachineState St Err Env) :
-    (MonadParse.recordError (m := StepM St Err Env) e).run.run s =
-      (.ok (), { s with errors := s.errors ++ [e] }) := rfl
+/-- Running `MonadParse.recordError err` appends `err` to `machineState.errors`. -/
+theorem run_recordError {St Err Env : Type} (err : Err)
+    (machineState : StateMachineState St Err Env) :
+    (MonadParse.recordError (m := StepM St Err Env) err).run.run machineState =
+      (.ok (), { machineState with errors := machineState.errors ++ [err] }) := rfl
 
-theorem run_recordErrors {St Err Env : Type} (es : List Err) (s : StateMachineState St Err Env) :
-    (recordErrors (m := StepM St Err Env) es).run.run s =
-      (.ok (), { s with errors := s.errors ++ es }) := rfl
+/-- Running `recordErrors errors` appends `errors` to `machineState.errors`. -/
+theorem run_recordErrors {St Err Env : Type} (errors : List Err)
+    (machineState : StateMachineState St Err Env) :
+    (recordErrors (m := StepM St Err Env) errors).run.run machineState =
+      (.ok (), { machineState with errors := machineState.errors ++ errors }) := rfl
 
-theorem run_getParseState {St Err Env : Type} (s : StateMachineState St Err Env) :
-    (MonadParse.getParseState (Err := Err) (m := StepM St Err Env)).run.run s =
-      (.ok { input := s.input, pointer := s.pointer, errors := s.errors }, s) := rfl
+/-- Running `MonadParse.getParseState` returns the pointer/input/errors projection of `machineState`. -/
+theorem run_getParseState {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (MonadParse.getParseState (Err := Err) (m := StepM St Err Env)).run.run machineState =
+      (.ok {
+        input := machineState.input,
+        pointer := machineState.pointer,
+        errors := machineState.errors,
+      }, machineState) := rfl
 
-theorem run_currentChar {St Err Env : Type} (s : StateMachineState St Err Env) :
-    (currentChar (Err := Err) (m := StepM St Err Env)).run.run s =
-      (.ok (if s.pointer < 0 then none else s.input[s.pointer.toNat]?), s) := by
+/-- Running `currentChar` returns the character at `pointer`, or `none` if before start or at EOF. -/
+theorem run_currentChar {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (currentChar (Err := Err) (m := StepM St Err Env)).run.run machineState =
+      (.ok (if machineState.pointer < 0 then none else machineState.input[machineState.pointer.toNat]?),
+        machineState) := by
   unfold currentChar
   rw [run_bind, run_getParseState]
   dsimp only
   split <;> rfl
 
-theorem run_remaining {St Err Env : Type} (s : StateMachineState St Err Env) :
-    (remaining (Err := Err) (m := StepM St Err Env)).run.run s =
-      (.ok (if s.pointer < 0 then s.input else s.input.drop (s.pointer.toNat + 1)), s) := by
+/-- Running `remaining` returns all characters strictly after `pointer`. -/
+theorem run_remaining {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (remaining (Err := Err) (m := StepM St Err Env)).run.run machineState =
+      (.ok (if machineState.pointer < 0 then machineState.input
+        else machineState.input.drop (machineState.pointer.toNat + 1)),
+        machineState) := by
   unfold remaining
   rw [run_bind, run_getParseState]
   dsimp only
   split <;> rfl
 
-theorem run_decreasePointer {St Err Env : Type} (n : Nat) (s : StateMachineState St Err Env) :
-    (decreasePointer (Err := Err) (m := StepM St Err Env) n).run.run s =
-      (.ok (), { s with pointer := s.pointer - (n : Int) }) := rfl
+/-- Running `decreasePointer count` subtracts `count` from `machineState.pointer`. -/
+theorem run_decreasePointer {St Err Env : Type} (count : Nat)
+    (machineState : StateMachineState St Err Env) :
+    (decreasePointer (Err := Err) (m := StepM St Err Env) count).run.run machineState =
+      (.ok (), { machineState with pointer := machineState.pointer - (count : Int) }) := rfl
 
-theorem run_increasePointer {St Err Env : Type} (n : Nat) (s : StateMachineState St Err Env) :
-    (increasePointer (Err := Err) (m := StepM St Err Env) n).run.run s =
-      (.ok (), { s with pointer := s.pointer + (n : Int) }) := rfl
+/-- Running `increasePointer count` adds `count` to `machineState.pointer`. -/
+theorem run_increasePointer {St Err Env : Type} (count : Nat)
+    (machineState : StateMachineState St Err Env) :
+    (increasePointer (Err := Err) (m := StepM St Err Env) count).run.run machineState =
+      (.ok (), { machineState with pointer := machineState.pointer + (count : Int) }) := rfl
 
-theorem run_startOver {St Err Env : Type} (s : StateMachineState St Err Env) :
-    (startOver (Err := Err) (m := StepM St Err Env)).run.run s =
-      (.ok (), { s with pointer := -1 }) := rfl
+/-- Running `startOver` sets `machineState.pointer` to `-1`. -/
+theorem run_startOver {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (startOver (Err := Err) (m := StepM St Err Env)).run.run machineState =
+      (.ok (), { machineState with pointer := -1 }) := rfl
 
 end StepM
 

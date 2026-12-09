@@ -21,8 +21,8 @@ inductive EffErr where
 instance : Bikeshed2Lean.ValueIdentity EffErr where
 
 /-- Compiled from `algorithms-effects001.bs`:L23 (`#alpha-cp`). -/
-def isAlphaCp (c : Char) : Bool :=
-  (0x0061 ≤ c.toNat && c.toNat ≤ 0x007A)
+def isAlphaCp (char : Char) : Bool :=
+  (0x0061 ≤ char.toNat && char.toNat ≤ 0x007A)
 
 /-- Compiled from `algorithms-effects001.bs`:L24. -/
 structure CounterBox where
@@ -46,7 +46,7 @@ def checkNonZero (n : Nat) : Except String Nat :=
 /-- Compiled from `algorithms-effects001.bs`:L45 (`#parse-nonempty`). -/
 def parseNonEmpty (input : String) : Bikeshed2Lean.ParseOutcome EffErr String :=
   Bikeshed2Lean.runParseM (do
-    if _h_if_1 : ((Bikeshed2Lean.isIdentical (input) (""))) then do
+    if (Bikeshed2Lean.isIdentical (input) ("")) then do
       Bikeshed2Lean.MonadParse.recordError .badInput
       Bikeshed2Lean.MonadParse.fail
     else do
@@ -55,40 +55,41 @@ def parseNonEmpty (input : String) : Bikeshed2Lean.ParseOutcome EffErr String :=
 
 /-- Compiled from `algorithms-effects001.bs`:L53 (`#collect-alpha`). -/
 def collectAlpha (input : String) (position : Nat) : String × Nat :=
-  let _cw := Bikeshed2Lean.collectWhile (isAlphaCp) input.toList position
-  (String.ofList _cw.1, _cw.2)
+  let collected := Bikeshed2Lean.collectWhile (isAlphaCp) input.toList position
+  (String.ofList collected.1, collected.2)
 
 @[simp] theorem collectAlpha_snd (input : String) (position : Nat) :
     (collectAlpha input position).2 = (Bikeshed2Lean.collectWhile (isAlphaCp) input.toList position).2 := rfl
 
 /-- Compiled from `algorithms-effects001.bs`:L68 (`#bump-box`). -/
 def bumpBox (box : CounterBox) (val : Nat) : CounterBox :=
-  let box_1 := { box with count := val }
-  box_1
+  let box := { box with count := val }
+  box
 
 /-- Compiled from `algorithms-effects001.bs`:L75 (`#drain-queue`). -/
 def drainQueue (queue : List Char) (consumer : Bikeshed2Lean.QueueConsumer Char Char Unit) : List Char :=
   let output := []
-  let rec whileLoop_1 output_l (queue_l : List Char) : Except (List Char) _ :=
-    if (!(queue_l.isEmpty)) then
-      let qRes_2 := (consumer).run queue_l
-      let output_3 := output_l ++ qRes_2.1
-      let stepErr_4 := qRes_2.2.1
-      let queue_5 := qRes_2.2.2
-      have _h_consumer_prog := (consumer).progress queue_l
-      if (stepErr_4.isNone) then
-        (Except.ok (output_3, queue_5) : Except (List Char) _)
+  let rec loop output (queue : List Char) : Bikeshed2Lean.LoopOutcome (List Char) _ :=
+    if (!(queue.isEmpty)) then
+      let queueResult := (consumer).run queue
+      have := ((consumer).progress queue).1
+      have := ((consumer).progress queue).2
+      let output := output ++ queueResult.1
+      let stepErr := queueResult.2.1
+      let queue := queueResult.2.2
+      if (stepErr.isNone) then
+        (Bikeshed2Lean.LoopOutcome.completed (output, queue) : Bikeshed2Lean.LoopOutcome (List Char) _)
       else
-        whileLoop_1 output_3 queue_5
+        loop output queue
     else
-      Except.ok (output_l, queue_l)
-  termination_by queue_l.length
-  decreasing_by all_goals (rcases _h_consumer_prog with ⟨_hle, _hlt⟩; try simp_all +zetaDelta [Option.isSome_iff_ne_none]; try omega)
-  let whileRes_6 := whileLoop_1 output queue
-  match whileRes_6 with
-  | .error r => r
-  | .ok (output_7, _) =>
-    output_7
+      Bikeshed2Lean.LoopOutcome.completed (output, queue)
+  termination_by queue.length
+  decreasing_by all_goals (try simp_all +zetaDelta [Option.isSome_iff_ne_none]; try omega)
+  let loopResult := loop output queue
+  match loopResult with
+  | .earlyReturn value => value
+  | .completed (output, _) =>
+    output
 
 end SynthEff
 

@@ -484,20 +484,20 @@ Write a sentence defining membership with `U+XXXX` / `0xHH` literals, inclusive 
 
 ```lean
 /-- Compiled from `widget.bs` (`#s-digit`). -/
-def isDigitRune (c : Char) : Bool :=
-  (0x0030 ≤ c.toNat && c.toNat ≤ 0x0039)
+def isDigitRune (char : Char) : Bool :=
+  (0x0030 ≤ char.toNat && char.toNat ≤ 0x0039)
 
 /-- Compiled from `widget.bs` (`#s-upper`). -/
-def isUpperRune (c : Char) : Bool :=
-  (0x0041 ≤ c.toNat && c.toNat ≤ 0x005A)
+def isUpperRune (char : Char) : Bool :=
+  (0x0041 ≤ char.toNat && char.toNat ≤ 0x005A)
 
 /-- Compiled from `widget.bs` (`#s-lower`). -/
-def isLowerRune (c : Char) : Bool :=
-  (0x0061 ≤ c.toNat && c.toNat ≤ 0x007A)
+def isLowerRune (char : Char) : Bool :=
+  (0x0061 ≤ char.toNat && char.toNat ≤ 0x007A)
 
 /-- Compiled from `widget.bs` (`#s-alnum`). -/
-def isAlnumRune (c : Char) : Bool :=
-  isDigitRune c || isLowerRune c
+def isAlnumRune (char : Char) : Bool :=
+  isDigitRune char || isLowerRune char
 ```
 
 **Relevant attributes:**
@@ -535,12 +535,12 @@ and keeps member `lean-kind="set"` even when you supply `lean-ctor`.
 
 ```lean
 /-- Compiled from `widget.bs` (`#s-mask-base`). -/
-def inBaseMask (c : Char) : Bool :=
-  c == ' ' || c == '%'
+def inBaseMask (char : Char) : Bool :=
+  char == ' ' || char == '%'
 
 /-- Compiled from `widget.bs` (`#s-mask-ext`). -/
-def inExtendedMask (c : Char) : Bool :=
-  inBaseMask c || c == ':'
+def inExtendedMask (char : Char) : Bool :=
+  inBaseMask char || char == ':'
 
 /-- Set family enum generated from `widget.bs` `EscapeMask` set-family definitions. -/
 inductive EscapeMask where
@@ -587,8 +587,8 @@ Compiles a `Bool`-returning predicate over strings, lists, structs, or other val
 
 ```lean
 /-- Compiled from `widget.bs` (`#p-token`). -/
-def isTokenText (s : String) : Bool :=
-  s.toList.all (fun c => isDigitRune c)
+def isTokenText (input : String) : Bool :=
+  input.toList.all (fun char => isDigitRune char)
 
 /-- Refinement type compiled from `widget.bs` (`#p-token`). -/
 structure TokenText where
@@ -600,8 +600,8 @@ structure TokenText where
 def isValidCode (s : String) : Bool :=
   (((s.toList.length) == 2)) && ((s.startsWith "w"))
 
-def isValidCodeList (cs : List Char) : Bool :=
-  isValidCode (String.ofList cs)
+def isValidCodeList (chars : List Char) : Bool :=
+  isValidCode (String.ofList chars)
 ```
 
 **Relevant attributes:**
@@ -611,7 +611,7 @@ def isValidCodeList (cs : List Char) : Bool :=
 | `lean-params` *(Proof engineer)* | Explicit parameter binders (only needed for optional polymorphic `{S C : Type} [StringLike S C] [CharLike C]` binders or type overrides). | Inferred for concrete subjects and `<type-ref> <var>`. |
 | `lean-refined-type` *(Proof engineer)* | Emits proof-carrying `structure <Ident>` + standard coercion/extensionality helpers. | **Explicit** when generating a refinement type. |
 | `lean-value-type` | Lean type used when the predicate `<dfn>` is referenced as a type noun. | Defaults to `<Namespace>.<RefinedType>` when `lean-refined-type` is set; optional override (e.g. `String`). |
-| `lean-list-helper` *(Proof engineer)* | Also emits `def <name> (cs : List Char) : Bool` on `<ul>`-based `String` predicates. | **Explicit** when a `List Char` wrapper is desired. |
+| `lean-list-helper` *(Proof engineer)* | Also emits `def <name> (chars : List Char) : Bool` on `<ul>`-based `String` predicates. | **Explicit** when a `List Char` wrapper is desired. |
 | `lean-context-params` | Ambient context parameters threaded to callers. | Propagated transitively from callees; optional override. |
 
 ---
@@ -841,22 +841,22 @@ Compiles an escaped or composite token unit used inside writing grammars (`lean-
 
 ```lean
 /-- Compiled from `widget.bs` (`#u-esc`). -/
-def escapedRuneList (cs : List Char) : Bool :=
-  Bikeshed2Lean.hasPairMatching '%' isDigitRune cs
+def escapedRuneList (chars : List Char) : Bool :=
+  Bikeshed2Lean.hasPairMatching '%' isDigitRune chars
 
-def escapedRune (s : String) : Bool :=
-  escapedRuneList s.toList
+def escapedRune (str : String) : Bool :=
+  escapedRuneList str.toList
 
 /-- Compiled from `widget.bs` (`#u-tok`). -/
-def tokenUnit (excluded : Char → Bool) (cs : List Char) : Bool :=
-  Bikeshed2Lean.matchesEscapedUnits isLowerRune '%' isDigitRune excluded cs
+def tokenUnit (excluded : Char → Bool) (chars : List Char) : Bool :=
+  Bikeshed2Lean.matchesEscapedUnits isLowerRune '%' isDigitRune excluded chars
 ```
 
 ---
 
 ### 2.11 `grammar`
 
-Compiles declarative writing-grammar rules into Lean 4 `Prop` definitions (`... (s : String) : Prop`),
+Compiles declarative writing-grammar rules into Lean 4 `Prop` definitions (`... (input : String) : Prop`),
 automatically ordered so rules can appear in any reading order in prose,
 with automatic `lean-context-params` propagation, optional `Option <Struct>` context discovery, and auto-detected piece-count measures.
 
@@ -902,20 +902,20 @@ and `(base : Option Gadget)` is discovered automatically from `requires a non-nu
 
 ```lean
 /-- Compiled from `widget.bs` (`#g-word`). -/
-def ValidWord (s : String) : Prop :=
-  tokenUnit (fun _ => false) s.toList = true ∧ s ≠ ""
+def ValidWord (input : String) : Prop :=
+  tokenUnit (fun _ => false) input.toList = true ∧ input ≠ ""
 
 /-- Compiled from `widget.bs` (`#g-tag`). -/
-def ValidTag (oracle : TagOracle) (s : String) : Prop :=
-  oracleAcceptedTag oracle s = true
+def ValidTag (oracle : TagOracle) (input : String) : Prop :=
+  oracleAcceptedTag oracle input = true
 
 /-- Compiled from `widget.bs` (`#g-rel`). -/
-def RelativeWidgetString (oracle : TagOracle) (base : Option Gadget) (s : String) : Prop :=
-  base.isSome = true ∧ (∃ (s1 : String) (s2 : String), (ValidTag oracle s1) ∧ (ValidWord s2) ∧ s = s1 ++ "/" ++ s2)
+def RelativeWidgetString (oracle : TagOracle) (base : Option Gadget) (input : String) : Prop :=
+  base.isSome = true ∧ (∃ (part1 : String) (part2 : String), (ValidTag oracle part1) ∧ (ValidWord part2) ∧ input = part1 ++ "/" ++ part2)
 
 /-- Compiled from `widget.bs` (`#g-widget`). -/
-def ValidWidgetString (oracle : TagOracle) (base : Option Gadget) (s : String) : Prop :=
-  (ValidTag oracle s) ∨ (RelativeWidgetString oracle base s)
+def ValidWidgetString (oracle : TagOracle) (base : Option Gadget) (input : String) : Prop :=
+  (ValidTag oracle input) ∨ (RelativeWidgetString oracle base input)
 ```
 
 **Relevant attributes:**
@@ -1027,13 +1027,13 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
 **Generated Lean 4 (signatures and key bodies):**
 
 ```lean
-def lowerRune (c : Char) : Char := ...
-def lowercaseString (s : String) : String :=
-  String.ofList (s.toList.map lowerRune)
+def lowerRune (char : Char) : Char := ...
+def lowercaseString (input : String) : String :=
+  String.ofList (input.toList.map lowerRune)
 
 def collectDigits (input : String) (position : Nat) : String × Nat := ...
 
-def Gadget.shorten (g : Gadget) (_h_assert_1 : Gadget.hasRaw g = false) : Gadget := ...
+def Gadget.shorten (g : Gadget) (_precondition : Gadget.hasRaw g = false) : Gadget := ...
 
 def parseTag (oracle : TagOracle) (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String := ...
 
@@ -1137,10 +1137,12 @@ inductive WidgetState where
   | body
   deriving DecidableEq, Repr, Inhabited
 
+/-- Termination rank for `WidgetState`: each step must advance the pointer or move to a strictly smaller rank. -/
 def WidgetState.rank : WidgetState → Nat
   | .tag => 2
   | .body => 1
 
+/-- Mutable state threaded through `parseWidget` steps. -/
 structure WidgetEnv where
   gadget : Gadget := ({} : Gadget)
   buffer : String := ""
@@ -1191,7 +1193,7 @@ if, for each <var>item</var> of <var>small</var>, <var>big</var> [=list/contains
 ```lean
 /-- Compiled from `widget.bs` (`#p-is-empty-tok`). -/
 def isBlank (input : String) : Bool :=
-  (input == "")
+  (Bikeshed2Lean.isIdentical (input) (""))
 
 /-- Compiled from `widget.bs` (`#p-is-not-empty-tok`). -/
 def isNotBlank (input : String) : Bool :=
@@ -1279,9 +1281,9 @@ Invariant: A [=gadget/is reserved|reserved=] [=gadget=]'s [=gadget/payload=] is 
 `bikeshed2lean` resolves the subject local `struct` or `sum` (including manual sum types defined by disjoint-union prose such as `A <dfn>T</dfn> is a <V1>, ..., or a <Vk>.`, with optional `lean-ctor` overrides, or intermediate union types forwarding to sub-variants) and compiles every active `.invariant` block for that type into `<Type>.Invariant`, ordered automatically after any helper predicates and grammar rules it references and before state-machine/setter callers:
 
 ```lean
-/-- Invariant compiled from `widget.bs`. -/
-def Gadget.Invariant (u : Gadget) : Prop :=
-  (Gadget.isReserved u = true → Payload.isList u.payload = true)
+/-- Well-formedness invariant for `Gadget`, compiled from `widget.bs`. -/
+def Gadget.Invariant (record : Gadget) : Prop :=
+  (Gadget.isReserved record = true → Payload.isList record.payload = true)
 ```
 
 Supported invariant prose shapes include:
@@ -1290,7 +1292,7 @@ Supported invariant prose shapes include:
   negative/positive element membership (`does not contain any <pred>`, `contains only <pred>`),
   exact list/string lengths (`has <N> <items>` / `'s size is <N>`),
   non-empty checks, and predicate/grammar/normalizer checks.
-- **Struct clauses** (compiled into `def <Struct>.Invariant (u : <Struct>) : Prop`):
+- **Struct clauses** (compiled into `def <Struct>.Invariant (record : <Struct>) : Prop`):
   normalizer + grammar/predicate checks (`<field> is a <normalizer> <grammar>`),
   `Option` propagation (`If a <S>'s <field> is non-null, it satisfies the <T> invariants`),
   conditionals with conjoined clauses (`If <cond>, <c1>, <c2>, and <c3>`),
@@ -1313,7 +1315,7 @@ not on the mutating output record mid-parse while its fields are still being pop
 `bikeshed2lean` compiles normative `Assert:` list items in three contexts (exiting `1` with `CompileError: <file>:<line>: ...` if an assertion cannot be compiled):
 
 1. **Leading algorithm `Assert:` steps** (before the first non-assert step in an `<ol>`):
-   compiled into proof parameters (`(_h_assert_1 : ...)`) on the generated Lean function (with automatic proof discharge at call sites when possible).
+   compiled into proof parameters (`(precondition : ...)` or `(precondition1 : ...)`, `(precondition2 : ...)`, prefixed with `_` when unused in the body) on the generated Lean function (with automatic proof discharge at call sites when possible).
    For `mut-self` algorithms asserting a struct sum-predicate (like `Gadget.shorten` in [Section 2.12](#212-algorithm)),
    `bikeshed2lean` automatically narrows the sum field and emits a preservation theorem in `Generated.lean`.
 2. **Mid-algorithm `Assert:` steps** (inside a loop or branch):
@@ -1348,9 +1350,9 @@ Building on `digit rune` and `alnum rune` from [Section 2.3](#23-set):
 
    namespace Widget
 
-   public theorem isAlnumRune_of_isDigitRune (c : Char) (h : isDigitRune c = true) :
-       isAlnumRune c = true := by
-     simp [isAlnumRune, h]
+   public theorem isAlnumRune_of_isDigitRune (char : Char) (inputValid : isDigitRune char = true) :
+       isAlnumRune char = true := by
+     simp [isAlnumRune, inputValid]
 
    end Widget
    ```
@@ -1550,6 +1552,154 @@ Every compiled specification must declare `Lean-Aliasing` metadata (see [ADR 001
   and every `mut-self` algorithm to declare or inherit `lean-aliasing="both"` (only valid in this mode).
 - `alias-via-store` is reserved and currently fails closed both at document level and on individual callables (`lean-aliasing="alias-via-store"`).
 - *(Proof engineer)* `mut-self` algorithms with a value return type other than the receiver type compile to return `<RetType> × <SelfType>`, threading the updated receiver in `.2`.
+
+---
+
+### 3.7 Reading Generated and Hand-Written Lean Code
+
+You do not need to be a Lean programmer to audit `Generated.lean`, `Challenge.lean`, or the small `Bikeshed2Lean/*.lean` runtime library.
+This section translates the Lean idioms that appear most frequently into web-specification terms.
+
+> [!TIP]
+> **What spec editors can safely skip:**
+> When auditing whether Lean code matches your specification's runtime behavior, you can skip machine-checked proof artifacts that Lean verifies automatically:
+> `:= by ...` proof scripts, `False.elim (...)` unreachable-branch discharges, `decreasing_by ...` termination proofs, `@[simp] theorem ...` helper equations, `*_progress` / `*_advances` termination lemmas, `have ...` local proof facts,
+> and internal helper or termination `theorem`s inside `Bikeshed2Lean/`, `Generated.lean`, or `Spec.lean` (such as `*_ge`, `*_le`, or `*_length_lt` helper lemmas).
+> The specification's own public theorem obligations live in `Challenge.lean`.
+> Focus on `def`, `structure`, `inductive`, `Challenge.lean` `theorem` *statements* (before `:= by`), and runtime expressions.
+
+#### Module & Visibility Boilerplate
+
+| Lean syntax | Meaning for spec readers |
+| --- | --- |
+| `module` | Opts the file into Lean's module system so imports and public APIs are explicit. |
+| `public import Foo` / `public meta import Foo` | Re-exports definitions from `Foo` to downstream specs (whereas plain `import` is private to proofs, and `public meta import` imports compile-time tactic code). |
+| `open Foo` | Brings names from namespace `Foo` into scope without repeating `Foo.`. |
+| `@[expose] public section ... end` | Makes the enclosed definitions transparent so callers and proofs can unfold and evaluate them; files with both a section and `namespace Foo` close with paired `end Foo` and `end`. |
+| `public meta section ... end` | Marks compile-time tactic automation (for proof engineers only; safe for spec editors to skip). |
+| `set_option warn.sorry false` / `:= by sorry` | Appears in `Challenge.lean` to declare an open theorem statement whose proof lives in `Solution.lean` (`set_option warn.sorry false` silences Lean's warning for those intentional `sorry` placeholders while keeping `warningAsError = true` for everything else). |
+| `abbrev Name := ...` | A transparent type or function alias that Lean treats identically to its right-hand side. |
+| `protected def Foo.bar` | Requires callers to write the qualified name `Foo.bar` even after `open Foo`, avoiding name clashes. |
+
+#### Core Lean Constructs, Binders, and Capabilities
+
+| Lean syntax | Web-spec equivalent | Example |
+| --- | --- | --- |
+| `def name (arg : Type) : RetType := ...` | An algorithm, predicate, constant, or grammar rule. | `def isDigitRune (char : Char) : Bool := ...` |
+| `structure Name where ...` | A spec struct with named fields and optional initial defaults (`:= ...`). | `structure Gadget where tag : String := ""` |
+| `inductive Name where \| ctor ...` | A closed enumeration (error names, states, set families) or a tagged union (`sum` type) where constructors carry payload fields. | `inductive Payload where \| raw (val : String) \| list (val : List String)` |
+| `(arg : T)` and `(name : P := by ...)` | `(arg : T)` is an explicit parameter; a leading `_` (such as `_precondition`, `_stateValid`, `_env`, or `_unused`) marks a parameter whose value the body does not use. An auto-parameter binder `(name : P := by ...)` lets Lean fill in a routine proof automatically at call sites. | `(_precondition : Gadget.hasRaw g = false)` |
+| `{T : Type}` | An implicit type parameter that Lean infers automatically from arguments (including higher-kinded monads like `{m : Type → Type} [Monad m]`). | `def isSubset {Elem : Type} ...` |
+| `[Class T]` and `outParam` | Requires a capability (typeclass) on one or more types, such as `ValueIdentity`, `BEq` (`==`), `Inhabited` (`default`), `SeqLike`, `CharLike`, or multi-parameter `[StringLike S C]`. An `outParam` inside a typeclass marks a dependent type (like a sequence's element type) inferred automatically from the main type. | `[BEq Elem]`, `[StringLike S C]` |
+| Implicit coercions (`Coe`) | When an expression's type has a `Coe` instance to the expected return or argument type, Lean wraps or unwraps it automatically—so a bare `Char`, `UInt8`, `List UInt8`, or refined wrapper like `TokenText` can appear directly where a tagged union (like `StepOut`) or plain `String` is expected. | `instance : Coe TokenText String := ⟨TokenText.val⟩` |
+| `Bool` vs. `Prop` | `Bool` is a computable `true`/`false` value produced by algorithms and predicates; `Prop` is a mathematical statement to be proved (writing grammars, `Invariant`s, `Assert:` preconditions, and `theorem`s). | `isDigitRune char : Bool` vs. `ValidWord input : Prop` |
+| `Nonempty T` | States in `Prop` (typically in `Challenge.lean`) that at least one value or witness of type `T` exists. | `Nonempty (parseWidgetWith_Invariants ...)` |
+| `Option T`, `?` / `.getD` / `!`, and `Option.elim` | `Option T` is a nullable value (`none` = null/absent/failure, `some value` = present). Identifiers ending in `?` (`weight?`, `head?`, `items[index]?`) return an `Option` via bounds-checked lookup; `.getD fallback` unwraps with a default; `items[index]!` and `.getLast!` do direct lookup only where bounds are already established; `Option.elim opt True P` means "if `opt` is non-null, `P` holds for its payload". | `Option.elim base True Gadget.Invariant` |
+| `Except Err Val` / `Except.error` | Algorithm-level error or throw return (corresponding to spec "throw an exception", distinct from `LoopOutcome` which models normal loop exits): `Except.ok value` succeeds and `Except.error err` throws `err`. | `Except String Gadget` |
+| `List T` and `::` | An ordered sequence: `[]` is empty, `head :: tail` prepends one item (or pattern-matches the first item and rest), `a ++ b` concatenates, and `items.length` is its size. | `item :: rest` |
+| `A × B × C`, `.1`/`.2`/`.2.1`, and `Prod.snd` | Multi-value tuple return types, right-nested in Lean so `.1` is the first component, `.2` (or `Prod.snd` as a function) is the rest, `.2.1` is the second component, and `.2.2` is the third. | `let (output, nextPos) := collectDigits input position` |
+| `do`, `←`, and `pure` | Sequential imperative steps inside a parser (`ParseM`) or state-machine step (`StepM`): `let value ← action` runs `action` and binds its result, `pure value` returns `value` from a `do` branch, and `pure ()` is a no-op (commonly seen in `else do pure ()`). | `let c ← Bikeshed2Lean.currentChar` |
+| `let x := ...` shadowing | Re-binding a spec variable name in place (such as `let position := position + 1`) to model mutation purely without introducing numbered copies. | `let gadget := { gadget with tag := buffer }` |
+| `if cond` vs. dependent `if name : cond` | Plain `if cond then ... else ...` branches on a boolean; dependent `if isValid : cond then ... else ...` also names the proof `isValid` that `cond` holds (or fails) so the branch can construct a refined value like `⟨input, isValid⟩`. | `if isValid : isTokenText input = true then ... ⟨input, isValid⟩` |
+| `let ⟨env, joinProof⟩ : { nextEnv : ... // ... } ← if ...` | A control-flow join subtype inside a state-machine step: `{ nextEnv : WidgetEnv // P }` pairs the updated `env` returned by both branches of an `if` with a proof `joinProof` that property `P` still holds after the `if`, so later steps can rely on `P`. | `let ⟨env, joinProof⟩ : { nextEnv : WidgetEnv // ... } ← if ...` |
+| `match expr with \| pat => ...` | Branching on an enum, tagged union, `Option`, or `LoopOutcome` (analogous to "Switch on ..."). Function definitions can also pattern-match directly with equation-style `\| pat => ...` arms. | `match result with \| none => ... \| some value => ...` |
+| `⟨a, b⟩` and inline proofs | Anonymous constructor for a tuple, struct, or refinement value paired with an inline validity proof (`⟨expr, by ...⟩` or `⟨"", rfl⟩`, where `rfl` means "true by evaluation"). | `⟨"", rfl⟩` |
+| `(expr : Type)` and `.val.val` | `(0x26 : UInt8)` is a type ascription pinning an expression's type; stacked `.val.val` unwraps nested wrapper structs (such as a non-empty wrapper around a refined string). | `(0x26 : UInt8)`, `token.val.val` |
+| `Unit`, `()`, `default`, `({} : Struct)` | `Unit` is the "no return value" type whose sole value is `()`, `default` is a type's fallback value, and `({} : Struct)` creates a struct with all fields at their declared defaults. | `({} : Gadget)` |
+
+#### Logic, Functional, and Bitwise Notation
+
+- **Logical operators (in `Prop`, grammars, invariants, and theorems):**
+  `∀` ("for all", including proof-carrying implications written `∀ h : P, Q` meaning "for every proof `h` of `P`, `Q` holds"),
+  `∃` ("there exists"), `∈` ("is an element of"), `→` ("implies", or function arrow in types), `↔` ("if and only if"), `∧` ("and"), `∨` ("or"), `¬` ("not"), `≠` ("not equal").
+- **Functional shorthand:**
+  `fun x => expr` is an anonymous function (lambda); `(·.field)` is shorthand for `fun item => item.field`; `x |> f` applies `f x` left-to-right.
+- **Bitwise operators (in byte/codec algorithms):**
+  `&&&` (bitwise AND), `|||` (bitwise OR), `<<<` (left shift), `>>>` (right shift).
+- **Naming conventions you may see in specs:**
+  `Aux` marks an internal recursive helper for a public function,
+  and single-letter variable names inside compiled algorithm bodies (such as `c`, `A`, `B`, `R`, `n`) intentionally mirror the upstream specification's `<var>` names.
+
+#### Loops: `LoopOutcome` and `LoopStep` Instead of `break` / `return`
+
+Lean functions are pure expressions and cannot jump out of a loop body with an imperative `break` or `return`.
+Instead, `Bikeshed2Lean` models loop control flow with two small types (defined in `Bikeshed2Lean/Loop.lean`):
+
+- **`Bikeshed2Lean.LoopStep` (what one loop iteration returns):**
+  - `.next state` — continue to the next element with the updated loop variables `state`.
+  - `.stop state` — corresponds to spec **break**: exit the loop normally with `state` and continue with the steps after the loop.
+  - `.ret value` — corresponds to an early **return `value`** from the enclosing algorithm.
+- **`Bikeshed2Lean.LoopOutcome` (what the whole loop returns):**
+  - `.earlyReturn value` — an iteration returned early from the enclosing algorithm, so the caller immediately propagates `value` (inside a nested loop, `.earlyReturn value => LoopOutcome.earlyReturn value` forwards the early return out to the enclosing loop).
+  - `.completed state` — the loop finished normally (reached the end of the sequence or hit `.stop`), so the steps after the loop resume with `state`.
+- **`Bikeshed2Lean.forEachSkipLoop`:**
+  Used when a loop can skip ahead (for spec steps like "skip the next two bytes"):
+  each iteration returns `.next (nextState, skipCount)`, advancing past `skipCount` subsequent items.
+
+Even when a `forEachLoop` or `While` (`let rec loop`) body never returns early, Lean requires `match loopResult with` to handle every constructor of `LoopOutcome`,
+so the generated `match` still includes `| .earlyReturn value => value` alongside `| .completed state => ...`.
+
+#### Termination: `termination_by`, `decreasing_by`, and `<StateType>.rank`
+
+Lean rejects any recursive function unless it can verify that recursion always finishes:
+
+- **`While` loops (`let rec loop`):**
+  `termination_by <expr>` states the natural-number measure compiled from your [`Termination:` note](#31-termination-notes),
+  and `decreasing_by ...` is the automated proof that `<expr>` is strictly smaller on every recursive call.
+  Sequential or nested `While` loops use distinct names (`loop`, `loop2`, `innerLoop`, `innerLoop2`, `nestedLoop`) so each recursive loop has its own scope.
+- **State machines (`<StateType>.rank`):**
+  Every state machine compiles your `Termination:` note's state rankings into `<StateType>.rank : <StateType> → Nat`.
+  Each state's `*_progress` theorem checks that every step either advances the input pointer (shrinking the remaining input)
+  or reprocesses the current character only while moving to a state with a strictly smaller rank,
+  guaranteeing that the lexicographic pair `(state rank, remaining input)` strictly decreases.
+  Two states may share the same rank whenever every transition between them advances the input pointer.
+
+#### Preconditions, Invariant Bundles, and `<name>With` / `<name>FullWith` Wrappers
+
+- **`precondition` / `precondition1`, `precondition2`, ...:**
+  Leading `Assert:` steps in an algorithm become proof parameters (prefixed with `_` whenever a parameter is unused by the body).
+  Callers pass a proof that the assertion holds; `bikeshed2lean` discharges routine calls automatically.
+- **State-machine helpers (`_stateAssert`, `_inv`, `_initPre`, `_dispatch`, `InvWitness`, `_Invariants`):**
+  When a state machine has per-state `Assert:` steps or struct invariants, `bikeshed2lean` emits:
+  - `<fn>_stateAssert`: the entry conditions required for each state (compiled from `<dd>` `Assert:` steps),
+  - `<fn>_inv`: the step invariant maintained across transitions (combining read-only struct invariants with `<fn>_stateAssert`),
+  - `<fn>_initPre`: the initial entry precondition established before the state-machine loop starts,
+  - `<fn>_dispatch`: the single-step dispatcher mapping each `<StateType>` constructor to its `*_step_<state>` handler,
+  - `<fn>_Invariants`: a type alias of the form `∀ ..., Bikeshed2Lean.InvWitness (<fn>_initPre ...) (<fn>_inv ...) ... (<fn>_dispatch ...)`, whose value (`invariants`) supplies an `InvWitness` (defined in `Bikeshed2Lean/StateMachine.lean`) proving that every transition preserves a strong invariant implying `<fn>_inv`, passed into `Bikeshed2Lean.runStateMachineInv`.
+- **`stateValid` and `*Valid` parameters (`baseValid`, `entryStateValid`, etc.):**
+  Inside each generated `*_step_<state>` handler, `stateValid` carries the proof that `<fn>_inv` holds on entry to that state,
+  allowing per-state `Assert:` checks and narrowed sum-type projections to typecheck without runtime fallbacks.
+  On the driver, `<param>Valid` (such as `baseValid` or `gadgetValid`) carries the struct invariant for an optional or required struct input, and `entryStateValid` carries the entry `<fn>_stateAssert` proof when a state override is given.
+- **`<name>With` and `<name>FullWith` wrappers:**
+  When an algorithm or state machine takes a `<fn>_Invariants` bundle (or a `lean-injectable` helper callback),
+  `bikeshed2lean` emits `<name>With` (or `<name>FullWith` when the underlying state-machine driver name ends in `Full`) accepting that parameter explicitly.
+  Once proof engineers construct the invariant witness in `<NS>/Proofs/`, `<NS>/Spec.lean` or `<NS>/Solution.lean` typically re-exports a plain `<name>` entry point with `invariants` already filled in.
+
+#### State-Machine Steps (`StepM`) and `Bikeshed2Lean.finish`
+
+Each per-state handler returns an action in `Bikeshed2Lean.StepM` (defined in `Bikeshed2Lean/StateMachine.lean`),
+which threads the current state, environment record (`<EnvType>`), input characters, pointer, and error list:
+
+- `Bikeshed2Lean.currentChar` — reads the code point at the current pointer (`none` at EOF).
+- `Bikeshed2Lean.remaining` — reads the remaining code points strictly after the current pointer.
+- `Bikeshed2Lean.setState` / `Bikeshed2Lean.setEnv` — updates the current state or environment struct fields.
+- `Bikeshed2Lean.decreasePointer` / `Bikeshed2Lean.increasePointer` / `Bikeshed2Lean.startOver` — adjusts the input pointer (matching spec "decrease pointer by 1", etc.).
+- `Bikeshed2Lean.forEachStepM` — runs a finite `for each` loop inside a single step; `.ret ()` and `.stop ()` behave identically here (both exit **only that inner loop**, not the enclosing state machine).
+- `Bikeshed2Lean.MonadParse.recordError` — records a parse error and keeps running.
+- `Bikeshed2Lean.MonadParse.fail` — aborts the state machine with failure (`succeeded := false`).
+- **`Bikeshed2Lean.finish` — stops the state machine normally (`succeeded := true`)** corresponding to spec "return" inside a state;
+  it is a normal early exit, **not** an error.
+
+#### Identity (`isIdentical`) vs. Equality (`==`)
+
+Spec **`is`** compiles to `Bikeshed2Lean.isIdentical` (`ValueIdentity`) and spec **`equals`** compiles to `==` (`BEq`); see [Section 3.5](#35-identity-is-equality-equals-and-type-equality).
+
+#### Going Deeper in Lean 4
+
+For full background on Lean 4 syntax, types, and proof scripts, see
+[The Lean Language Reference](https://lean-lang.org/doc/reference/latest/)
+and the introductory book
+[Functional Programming in Lean](https://lean-lang.org/functional_programming_in_lean/).
 
 ---
 

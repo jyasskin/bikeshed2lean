@@ -24,18 +24,18 @@ instance : Inhabited DocRoute := ⟨.list []⟩
 def DocRoute.isRaw : DocRoute → Bool
   | .raw _ => true
   | _ => false
-@[simp] theorem DocRoute.isRaw_raw (v : String) : DocRoute.isRaw (.raw v) = true := rfl
-@[simp] theorem DocRoute.isRaw_list (v : List String) : DocRoute.isRaw (.list v) = false := rfl
+@[simp] theorem DocRoute.isRaw_raw (value : String) : DocRoute.isRaw (.raw value) = true := rfl
+@[simp] theorem DocRoute.isRaw_list (value : List String) : DocRoute.isRaw (.list value) = false := rfl
 
 def DocRoute.isList : DocRoute → Bool
   | .list _ => true
   | _ => false
-@[simp] theorem DocRoute.isList_raw (v : String) : DocRoute.isList (.raw v) = false := rfl
-@[simp] theorem DocRoute.isList_list (v : List String) : DocRoute.isList (.list v) = true := rfl
+@[simp] theorem DocRoute.isList_raw (value : String) : DocRoute.isList (.raw value) = false := rfl
+@[simp] theorem DocRoute.isList_list (value : List String) : DocRoute.isList (.list value) = true := rfl
 
-@[simp] theorem DocRoute.isList_eq_not_isRaw (x : DocRoute) :
-    DocRoute.isList x = !(DocRoute.isRaw x) := by
-  cases x <;> rfl
+@[simp] theorem DocRoute.isList_eq_not_isRaw (value : DocRoute) :
+    DocRoute.isList value = !(DocRoute.isRaw value) := by
+  cases value <;> rfl
 
 /-- Compiled from `sum-types001.bs`:L22 (`#make-raw-route`). -/
 def makeRawRoute (s : String) : DocRoute :=
@@ -43,10 +43,10 @@ def makeRawRoute (s : String) : DocRoute :=
 
 /-- Compiled from `sum-types001.bs`:L29 (`#route-count`). -/
 def routeCount (route : DocRoute) : Nat :=
-  if _h_if_1 : ((DocRoute.isRaw route)) then
+  if branchCondition : ((DocRoute.isRaw route)) then
     1
   else
-    ((match _h_sum : route with | .list _ps => _ps | .raw _ => False.elim (by simp_all +zetaDelta)).length)
+    ((match caseProof : route with | .list items => items | .raw _ => False.elim (by simp_all +zetaDelta)).length)
 
 end SynthSum
 

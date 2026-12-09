@@ -914,7 +914,7 @@ class ExprCompiler:
                             lhs_ty = self._infer_toks_type(lhs_toks, env, line)
                             param_ty = exp_ps[0].type
                             if lhs_ty == "Option Char" and param_ty == "Char":
-                                call = f"(match {lhs} with | some _ch => {self._fn_name_for(rsym)} {ctx_prefix}_ch | none => false)"
+                                call = f"(match {lhs} with | some char => {self._fn_name_for(rsym)} {ctx_prefix}char | none => false)"
                                 return f"!{call}" if neg else call
                             lhs = self._coerce_arg_for_param(lhs, lhs_toks, rsym, env, line)
                             lhs = self._maybe_refine_arg(lhs, lhs_ty, rsym, env)
@@ -1121,7 +1121,11 @@ class ExprCompiler:
         # Collect struct predicates and transitive invariant deps separately so `first | ...` avoids unused simp args.
         pred_defs: list[str] = []
         inv_roots: list[str] = []
-        active_hints = " ".join(str(v) for k, v in env.items() if k.startswith("_sum_") or k.startswith("_proof_"))
+        active_hints = " ".join(
+            str(v)
+            for k, v in env.items()
+            if k.startswith("_sum_") or k.startswith("_proof_") or k == "_known_sum_preds"
+        )
         for sym in self.reg.local_symbols.values():
             if sym.kind == "struct" and sym.fields and any(f.type.split(".")[-1] == sum_sym.local_name for f in sym.fields):
                 if sym.invariant_fn and sym.invariant_fn not in inv_roots:
@@ -1175,7 +1179,7 @@ class ExprCompiler:
             return (
                 f"False.elim (by cases {opt_v} with "
                 f"| none => {none_close} "
-                f"| some _b => {close_tac})"
+                f"| some value => {close_tac})"
             )
         return f"False.elim (by {close_tac})"
 
@@ -1188,14 +1192,14 @@ class ExprCompiler:
         list_c = next((c for c in ctors if c.is_list), None)
         if list_c is None:
             return expr
-        arms = [f"| .{list_c.ctor} _ps => _ps"]
+        arms = [f"| .{list_c.ctor} items => items"]
         proof = self.impossible_sum_branch_proof(sum_sym, expr, env)
         for c in ctors:
             if c.ctor == list_c.ctor:
                 continue
             pat = f".{c.ctor} _" if c.payload_type else f".{c.ctor}"
             arms.append(f"| {pat} => {proof}")
-        return f"(match _h_sum : {expr} with {' '.join(arms)})"
+        return f"(match caseProof : {expr} with {' '.join(arms)})"
 
     def _compile_contains(self, toks: list[Tok], env: dict[str, str], line: int) -> str:
         # Only inspect negation UP TO AND INCLUDING the `contains?` verb (NOT inside RHS predicates like `that is not`)!
@@ -1256,7 +1260,7 @@ class ExprCompiler:
         if "radix-" in rhs_txt and "not" in rhs_txt:
             r_vars = [t.val for t in rhs_toks if t.kind == "var"]
             r_expr = self._var_expr(r_vars[0], env) if r_vars else "10"
-            inner = f"{list_lhs}.any (fun _c => !(Bikeshed2Lean.isRadixDigit {r_expr} _c))"
+            inner = f"{list_lhs}.any (fun char => !(Bikeshed2Lean.isRadixDigit {r_expr} char))"
             return f"!({inner})" if neg else f"({inner})"
 
         # `contains a code point that is not a <set> [and not U+XXXX]`
@@ -1266,11 +1270,11 @@ class ExprCompiler:
                 if t.kind == "ref":
                     rs = self.reg.resolve_tok(t, line, required=False)
                     if rs is not None and rs.kind in ("set", "predicate"):
-                        conds.append(f"!({self._fn_name_for(rs)} _c)")
+                        conds.append(f"!({self._fn_name_for(rs)} char)")
                 elif t.kind == "cp":
-                    conds.append(f"_c != {lean_char(int(t.meta['int']))}")
+                    conds.append(f"char != {lean_char(int(t.meta['int']))}")
             if conds:
-                inner = f"{list_lhs}.any (fun _c => {' && '.join(conds)})"
+                inner = f"{list_lhs}.any (fun char => {' && '.join(conds)})"
                 return f"!({inner})" if neg else f"({inner})"
 
         # `contains any leading or trailing <set-ref>`
@@ -1307,7 +1311,7 @@ class ExprCompiler:
         # General membership: `list.contains item` (or `map.any (·.1 == key)` for pair lists)
         rhs = self.compile_expr(rhs_toks, env, line)
         if re.search(r"List\s*\([^)]*×", lhs_ty) or lhs_ty.endswith("Map") or "Map " in lhs_ty:
-            inner = f"{lhs}.any (fun e => e.1 == {rhs})"
+            inner = f"{lhs}.any (fun entry => entry.1 == {rhs})"
         else:
             inner = f"{list_lhs}.contains {rhs}"
         return f"!({inner})" if neg else f"({inner})"
@@ -1470,9 +1474,9 @@ class ExprCompiler:
             range_clauses: list[str] = []
             for ri in range(0, len(lits) - 1, 2):
                 lo, hi = lits[ri], lits[ri + 1]
-                range_clauses.append(f"(0x{lo:02X} ≤ _b && _b ≤ 0x{hi:02X})")
+                range_clauses.append(f"(0x{lo:02X} ≤ byte && byte ≤ 0x{hi:02X})")
             pred_body = " || ".join(range_clauses)
-            pred_fn = f"(fun _b => {pred_body})"
+            pred_fn = f"(fun byte => {pred_body})"
             check = f"(Bikeshed2Lean.hasTwoFollowing {pred_fn} {seq_arg} {idx_v})"
             return f"!{check}" if neg else check
 
@@ -1488,13 +1492,13 @@ class ExprCompiler:
                 if "but the last" in lhs_full:
                     seq_e = f"({seq_e}.dropLast)"
                 sub_env = dict(env)
-                sub_env["_item"] = "_item"
+                sub_env["item"] = "item"
                 if sl_el is not None:
-                    sub_env["_ty__item"] = sl_el
+                    sub_env["_ty_item"] = sl_el
                 elif sty.startswith("List "):
-                    sub_env["_ty__item"] = sty[5:].strip()
-                item_cond = self._compile_single_is("_item", [Tok("var", "_item")], verb, rhs_toks, sub_env, line)
-                return f"({seq_e}.any (fun _item => {item_cond}))"
+                    sub_env["_ty_item"] = sty[5:].strip()
+                item_cond = self._compile_single_is("item", [Tok("var", "item")], verb, rhs_toks, sub_env, line)
+                return f"({seq_e}.any (fun item => {item_cond}))"
 
         # Special LHS 3: Factored possessive subjects (`its <f1> or <f2> <verb> <rhs>` or `<var>'s <f1> or <f2> <verb> <rhs>`)
         if any(t.kind == "text" and re.search(r"\bor\b", t.val, flags=re.I) for t in lhs_toks):
@@ -1767,7 +1771,7 @@ class ExprCompiler:
                     ctx_args = [env[cp.name] for cp in rsym.context_params if cp.name in env]
                     ctx_prefix = (" ".join(ctx_args) + " ") if ctx_args else ""
                     if lhs_ty == "Option Char":
-                        call = f"(match {lhs_expr} with | some _ch => {fn} {ctx_prefix}_ch | none => false)"
+                        call = f"(match {lhs_expr} with | some char => {fn} {ctx_prefix}char | none => false)"
                     else:
                         arg_e = self._coerce_arg_for_param(lhs_expr, lhs_toks, rsym, env, line)
                         arg_e = self._maybe_refine_arg(arg_e, lhs_ty, rsym, env)
@@ -2134,7 +2138,7 @@ class ExprCompiler:
                         num_e = ve
             if num_e is not None:
                 if any(t.kind == "byte" for t in before_rep):
-                    return f"((Bikeshed2Lean.natToDecList {num_e}).map (fun c => UInt8.ofNat c.toNat))"
+                    return f"((Bikeshed2Lean.natToDecList {num_e}).map (fun char => UInt8.ofNat char.toNat))"
                 return f"(String.ofList (Bikeshed2Lean.natToDecList {num_e}))"
 
         # Queue / nominal SeqLike / string conversions
@@ -2210,7 +2214,7 @@ class ExprCompiler:
             if len(vs) >= 2:
                 map_e = self._var_expr(vs[0], env)
                 key_e = self._var_expr(vs[-1], env)
-                return f"(({map_e}.find? (fun e => e.1 == {key_e})).map Prod.snd)"
+                return f"(({map_e}.find? (fun entry => entry.1 == {key_e})).map Prod.snd)"
 
         # `a new <fixed-list-type> whose <prop> are all <val>` (e.g. `List.replicate 8 (0 : UInt16)`)
         if txt.startswith("new") and "whose" in full_txt and "are all" in full_txt:
@@ -3550,7 +3554,7 @@ class ExprCompiler:
             opt_arms = ["(simp_all +zetaDelta; done)"]
             if simp_defs:
                 opt_arms.append(f"(simp_all +zetaDelta [{', '.join(simp_defs)}]; done)")
-            return f"(by cases {opt_v} with | none => simp_all +zetaDelta | some _b => first | {' | '.join(opt_arms)})"
+            return f"(by cases {opt_v} with | none => simp_all +zetaDelta | some value => first | {' | '.join(opt_arms)})"
         disj_close = "(apply Classical.or_iff_not_imp_left.mpr; intro _; simp_all +zetaDelta)"
         arms: list[str] = [
             "(simp_all +zetaDelta; done)",
@@ -3595,7 +3599,7 @@ class ExprCompiler:
                     arms.append(
                         f"(cases {ov} with "
                         f"| none => (first | (simp_all +zetaDelta; done) | (dup_prop_hyps; (try simp +zetaDelta at *); (try simp_all +zetaDelta); done)) "
-                        f"| some _b => (first | (simp_all +zetaDelta [{all_s}]; done) | (dup_prop_hyps; (try simp +zetaDelta [{all_s}] at *); (try simp_all +zetaDelta); done)))"
+                        f"| some value => (first | (simp_all +zetaDelta [{all_s}]; done) | (dup_prop_hyps; (try simp +zetaDelta [{all_s}] at *); (try simp_all +zetaDelta); done)))"
                     )
         # Fallback for disjunctions containing `<lhs> = <rhs>` or `Bikeshed2Lean.isIdentical (<lhs>) (<rhs>) = ...`
         # where `<lhs>` has custom non-`LawfulBEq` `BEq` (`cases _hc : <lhs>`)
@@ -3625,7 +3629,7 @@ class ExprCompiler:
                 defs_s = ", ".join(simp_defs)
                 case_close_arms.append(f"(simp_all +zetaDelta [{defs_s}, bne, BEq.beq]; done)")
             arms.append(
-                f"((cases _hc : {lhs_e}) <;> (try simp_all +zetaDelta) <;> (try split) <;> (first | {' | '.join(case_close_arms)}))"
+                f"((cases caseEq : {lhs_e}) <;> (try simp_all +zetaDelta) <;> (try split) <;> (first | {' | '.join(case_close_arms)}))"
             )
         return f"(by first | {' | '.join(arms)})"
 
@@ -3660,9 +3664,9 @@ class ExprCompiler:
         simp_items.extend(["List.all_eq_true", "Bool.and_eq_true", "decide_eq_true_eq"])
         return (
             f"(⟨({arg_expr}).val, by "
-            f"have _h_ref := ({arg_expr}).valid; "
-            f"simp only [{', '.join(simp_items)}] at _h_ref ⊢; "
-            f"intro _c _hc; have := _h_ref _c _hc; omega⟩ : {dst_ty})"
+            f"have validProof := ({arg_expr}).valid; "
+            f"simp only [{', '.join(simp_items)}] at validProof ⊢; "
+            f"intro char charMem; have := validProof char charMem; omega⟩ : {dst_ty})"
         )
 
     @staticmethod

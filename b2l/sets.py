@@ -163,6 +163,32 @@ def _resolve_set_pred_ref(
     )
 
 
+def _format_disjunction(
+    disjuncts: list[str],
+    *,
+    indent: str = "  ",
+    cont_indent: str = "    ",
+    max_line: int = 100,
+) -> str:
+    """Format a boolean `||` chain, wrapping onto indented `|| ...` lines when exceeding `max_line`."""
+    single = " || ".join(disjuncts)
+    if len(disjuncts) <= 1 or len(indent) + len(single) <= max_line:
+        return single
+    lines: list[str] = []
+    cur = disjuncts[0]
+    cur_prefix = indent
+    for item in disjuncts[1:]:
+        cand = f"{cur} || {item}"
+        if len(cur_prefix) + len(cand) <= max_line:
+            cur = cand
+        else:
+            lines.append(cur)
+            cur = f"|| {item}"
+            cur_prefix = cont_indent
+    lines.append(cur)
+    return f"\n{cont_indent}".join(lines)
+
+
 def compile_set_expr(
     toks: list[Tok],
     var_name: str,
@@ -172,6 +198,7 @@ def compile_set_expr(
     source: str,
     *,
     is_char_like: bool = False,
+    wrap: bool = False,
 ) -> str:
     """Compile a prose set expression (`U+XXXX`, `0xHH`, ranges, `not`, `excluding`, set refs) into Lean `Bool`."""
     to_nat = f"CharLike.toNat {var_name}" if is_char_like else f"{var_name}.toNat"
@@ -319,7 +346,7 @@ def compile_set_expr(
 
     if not disjuncts:
         raise CompileError(f"Empty set expression from {tok_str(toks)}", source=source, line=line)
-    return " || ".join(disjuncts)
+    return _format_disjunction(disjuncts) if wrap else " || ".join(disjuncts)
 
 
 def compile_set(
@@ -359,11 +386,11 @@ def compile_set(
         is_byte = elem_ty == "UInt8"
     elif elem_ty in ("CharLike", "Bikeshed2Lean.CharLike"):
         params = [
-            ParamSpec(name="C", type="Type", implicit=True, raw_binder="{C : Type}"),
-            ParamSpec(name="", type="CharLike C", instance=True, raw_binder="[CharLike C]"),
-            ParamSpec(name="c", type="C"),
+            ParamSpec(name="CharType", type="Type", implicit=True, raw_binder="{CharType : Type}"),
+            ParamSpec(name="", type="CharLike CharType", instance=True, raw_binder="[CharLike CharType]"),
+            ParamSpec(name="char", type="CharType"),
         ]
-        var_name = "c"
+        var_name = "char"
         is_char_like = True
         is_byte = False
     else:
@@ -379,10 +406,10 @@ def compile_set(
                         break
             elem_ty = "UInt8" if (has_bytes or has_byte_type) else "Char"
         is_byte = elem_ty == "UInt8"
-        var_name = "b" if is_byte else "c"
+        var_name = "byte" if is_byte else "char"
         params = [ParamSpec(name=var_name, type=elem_ty)]
 
-    expr = compile_set_expr(rhs, var_name, is_byte, reg, line, source, is_char_like=is_char_like)
+    expr = compile_set_expr(rhs, var_name, is_byte, reg, line, source, is_char_like=is_char_like, wrap=True)
     # Record contiguous single-range bounds if this set is a single `[lo, hi]` range (used for range-to-range char maps).
     rhs_lits = [int(t.meta["int"]) for t in rhs if t.kind in ("cp", "byte")]
     rhs_refs = [
@@ -432,13 +459,13 @@ def emit_refinement_struct(
         f"  val : {base_ty}",
         f"  valid : {pred} val = true := by decide",
         "",
-        f"@[ext] theorem {rname}.ext {{a b : {rname}}} (h : a.val = b.val) : a = b := by",
-        "  cases a; cases b; cases h; rfl",
+        f"@[ext] theorem {rname}.ext {{left right : {rname}}} (eqVal : left.val = right.val) : left = right := by",
+        "  cases left; cases right; cases eqVal; rfl",
         "",
-        f"instance : DecidableEq {rname} := fun a b =>",
-        "  match decEq a.val b.val with",
-        "  | isTrue h => isTrue (by cases a; cases b; cases h; rfl)",
-        f"  | isFalse h => isFalse (fun heq => h (congrArg {rname}.val heq))",
+        f"instance : DecidableEq {rname} := fun left right =>",
+        "  match decEq left.val right.val with",
+        "  | isTrue eqVal => isTrue (by cases left; cases right; cases eqVal; rfl)",
+        f"  | isFalse neqVal => isFalse (fun eqProof => neqVal (congrArg {rname}.val eqProof))",
     ]
     if is_value_identity_base_type(base_ty, reg):
         out.extend(
@@ -451,20 +478,20 @@ def emit_refinement_struct(
         [
             "",
             f"instance : Repr {rname} where",
-            "  reprPrec s prec := reprPrec s.val prec",
+            "  reprPrec value prec := reprPrec value.val prec",
             "",
             f"instance : Coe {rname} {base_ty} := ⟨{rname}.val⟩",
             "",
-            f"def {rname}.of? (v : {base_ty}) : Option {rname} :=",
-            f"  if h : {pred} v = true then some ⟨v, h⟩ else none",
+            f"def {rname}.of? (value : {base_ty}) : Option {rname} :=",
+            f"  if valid : {pred} value = true then some ⟨value, valid⟩ else none",
         ]
     )
     if base_ty == "String":
         out.extend(
             [
                 "",
-                f"@[simp] def {rname}.toList (s : {rname}) : List Char :=",
-                "  s.val.toList",
+                f"@[simp] def {rname}.toList (str : {rname}) : List Char :=",
+                "  str.val.toList",
             ]
         )
     return out
@@ -893,7 +920,7 @@ def compile_lookup_table(
             f"{key_match_expr} == {_format_table_val(k_txt, key_fmt_type, rline, source)}"
             for k_txt, _, rline in rows
         ]
-        out.append("  " + " || ".join(checks))
+        out.append("  " + _format_disjunction(checks))
         out.append("")
 
     return out
@@ -1330,8 +1357,8 @@ def compile_sum(
             want = "true" if c2.ctor == c.ctor else "false"
             if c2.payload_type:
                 lines.append(
-                    f"@[simp] theorem {sym.local_name}.is{cap}_{c2.ctor} (v : {c2.payload_type}) : "
-                    f"{sym.local_name}.is{cap} (.{c2.ctor} v) = {want} := rfl"
+                    f"@[simp] theorem {sym.local_name}.is{cap}_{c2.ctor} (value : {c2.payload_type}) : "
+                    f"{sym.local_name}.is{cap} (.{c2.ctor} value) = {want} := rfl"
                 )
             else:
                 lines.append(
@@ -1345,10 +1372,10 @@ def compile_sum(
         cap1 = c1.ctor[0].upper() + c1.ctor[1:]
         lines.append("")
         lines.append(
-            f"@[simp] theorem {sym.local_name}.is{cap1}_eq_not_is{cap0} (x : {sym.local_name}) :"
+            f"@[simp] theorem {sym.local_name}.is{cap1}_eq_not_is{cap0} (value : {sym.local_name}) :"
         )
-        lines.append(f"    {sym.local_name}.is{cap1} x = !({sym.local_name}.is{cap0} x) := by")
-        lines.append("  cases x <;> rfl")
+        lines.append(f"    {sym.local_name}.is{cap1} value = !({sym.local_name}.is{cap0} value) := by")
+        lines.append("  cases value <;> rfl")
     return lines
 
 
@@ -1623,7 +1650,7 @@ def compile_sum_invariant(
                 )
 
             payload_ty = matched_ctor.payload_type or ""
-            var_nm = "_x"
+            var_nm = "payload"
             after_var = sent[var_idx + 1 :]
             for cl_toks in _split_sum_variant_clauses(after_var):
                 cl_prop = _compile_sum_variant_clause(cl_toks, var_nm, payload_ty, reg, line, source, sum_sym.local_name)
@@ -1636,21 +1663,21 @@ def compile_sum_invariant(
     _record_invariant_deps(inv_name, all_clause_strs, reg)
 
     out = [
-        f"/-- Invariant compiled from `{source}`:L{first_line}. -/",
+        f"/-- Well-formedness invariant for `{sum_sym.local_name}`, compiled from `{source}`:L{first_line}. -/",
         f"def {inv_name} : {sum_ty} → Prop",
     ]
     if ctors:
         for c in ctors:
             cls = ctor_clauses.get(c.ctor)
             if cls:
-                pat = f".{c.ctor} _x" if c.payload_type else f".{c.ctor}"
+                pat = f".{c.ctor} payload" if c.payload_type else f".{c.ctor}"
                 out.append(f"  | {pat} => {' ∧ '.join(cls)}")
             else:
                 pat = f".{c.ctor} _" if c.payload_type else f".{c.ctor}"
                 out.append(f"  | {pat} => True")
     else:
         for cnm, cls in ctor_clauses.items():
-            out.append(f"  | .{cnm} _x => {' ∧ '.join(cls)}")
+            out.append(f"  | .{cnm} payload => {' ∧ '.join(cls)}")
         out.append("  | _ => True")
     return out
 
@@ -1664,7 +1691,7 @@ def _compile_sum_variant_clause(
     source: str,
     sum_name: str,
 ) -> str:
-    """Compile one invariant clause about a sum variant payload `_x : payload_ty`."""
+    """Compile one invariant clause about a sum variant payload `payload : payload_ty`."""
     cl_txt = " ".join(t.val.lower() for t in cl_toks if t.kind == "text").strip()
     cl_refs = [t for t in cl_toks if t.kind == "ref"]
 
@@ -1679,9 +1706,9 @@ def _compile_sum_variant_clause(
             pfn = reg.ref_for_lean(pred_syms[0])
             chars_e = _inv_chars_expr(var_nm, payload_ty, reg)
             if chars_e is not None:
-                return f"∀ _c ∈ {chars_e}, {pfn} _c = false"
+                return f"∀ char ∈ {chars_e}, {pfn} char = false"
             if payload_ty.startswith("List "):
-                return f"∀ _c ∈ {var_nm}, {pfn} _c = false"
+                return f"∀ item ∈ {var_nm}, {pfn} item = false"
 
     # 2. Positive universal element membership: `contains only <pred-ref>` / `only contains <pred-ref>` / `consists [only] of <pred-ref>`
     if re.search(r"\b(?:contains?\s+only|only\s+contains?|consists?\s+(?:only\s+)?of)\b", cl_txt):
@@ -1694,9 +1721,9 @@ def _compile_sum_variant_clause(
             pfn = reg.ref_for_lean(pred_syms[0])
             chars_e = _inv_chars_expr(var_nm, payload_ty, reg)
             if chars_e is not None:
-                return f"∀ _c ∈ {chars_e}, {pfn} _c = true"
+                return f"∀ char ∈ {chars_e}, {pfn} char = true"
             if payload_ty.startswith("List "):
-                return f"∀ _c ∈ {var_nm}, {pfn} _c = true"
+                return f"∀ item ∈ {var_nm}, {pfn} item = true"
 
     # 3. Exact length / element count: `has <N> <noun/ref>` / `'s size is <N>` / `has length <N>`
     m_len = re.search(r"\b(?:has\s+(?:a\s+)?(?:(?:size|length)\s+(?:of\s+)?)?|'s\s+(?:size|length)\s+is\s+)(\d+)\b", cl_txt)
@@ -1895,7 +1922,7 @@ def _emit_sum_variant_prop(
             cap = c.ctor[0].upper() + c.ctor[1:]
             want = "false" if neg else "true"
             if is_opt:
-                parts.append(f"(∀ _v, {lhs_e} = some _v → {sum_sym.local_name}.is{cap} _v = {want})")
+                parts.append(f"(∀ value, {lhs_e} = some value → {sum_sym.local_name}.is{cap} value = {want})")
             else:
                 parts.append(f"{sum_sym.local_name}.is{cap} {lhs_e} = {want}")
         else:
@@ -1904,14 +1931,14 @@ def _emit_sum_variant_prop(
                     parts.append(f"{lhs_e} ≠ some .{c.ctor}" if is_opt else f"{lhs_e} ≠ .{c.ctor}")
                 else:
                     parts.append(
-                        f"(∀ _v, {lhs_e} ≠ some (.{c.ctor} _v))" if is_opt else f"(∀ _v, {lhs_e} ≠ .{c.ctor} _v)"
+                        f"(∀ value, {lhs_e} ≠ some (.{c.ctor} value))" if is_opt else f"(∀ value, {lhs_e} ≠ .{c.ctor} value)"
                     )
             else:
                 if c.payload_type is None:
                     parts.append(f"{lhs_e} = some .{c.ctor}" if is_opt else f"{lhs_e} = .{c.ctor}")
                 else:
                     parts.append(
-                        f"(∃ _v, {lhs_e} = some (.{c.ctor} _v))" if is_opt else f"(∃ _v, {lhs_e} = .{c.ctor} _v)"
+                        f"(∃ value, {lhs_e} = some (.{c.ctor} value))" if is_opt else f"(∃ value, {lhs_e} = .{c.ctor} value)"
                     )
     joiner = " ∧ " if neg else " ∨ "
     return joiner.join(parts)
@@ -1962,7 +1989,7 @@ def _extract_leading_fields(
             break
         fspec = field_by_name.get(fsym.field_name)
         fty = fspec.type if fspec is not None else (fsym.type or "")
-        subjects.append((f"u.{fsym.field_name}", fty))
+        subjects.append((f"record.{fsym.field_name}", fty))
         idx += 1
         # Check for compound subject connector (`and`, `, and`, `,`, `and its`) followed by another field ref
         if (
@@ -2004,7 +2031,7 @@ def _compile_struct_inv_clause(
             rem_nc = toks[0].val.strip()[m_nc.end() :].strip()
             sub_toks = ([Tok("text", rem_nc)] if rem_nc else []) + toks[1:]
             sub_props, sub_subjs = _compile_struct_inv_clause(
-                sub_toks, [("u", struct_sym.local_name)], struct_sym, field_by_name, reg, ec, env, line, source
+                sub_toks, [("record", struct_sym.local_name)], struct_sym, field_by_name, reg, ec, env, line, source
             )
             return [_negate_inv_prop(" ∧ ".join(sub_props))], sub_subjs
 
@@ -2021,7 +2048,7 @@ def _compile_struct_inv_clause(
         if s_pos < len(toks) and toks[s_pos].kind == "ref":
             rs0 = reg.resolve_tok(toks[s_pos], line, required=False)
             if rs0 is not None and rs0.id == struct_sym.id:
-                subjects = [("u", struct_sym.local_name)]
+                subjects = [("record", struct_sym.local_name)]
                 rest = toks[s_pos + 1 :]
             else:
                 rest = toks
@@ -2077,7 +2104,7 @@ def _compile_struct_inv_clause(
                 exp_ps = explicit_params(psym.params)
                 p_ty = exp_ps[-1].type if exp_ps else ""
                 if p_ty.split(".")[-1] == struct_sym.local_name:
-                    return [f"{pfn} u = {'false' if neg else 'true'}"], [("u", struct_sym.local_name)]
+                    return [f"{pfn} record = {'false' if neg else 'true'}"], [("record", struct_sym.local_name)]
                 out_props = []
                 for lhs_e, lhs_ty in subjects:
                     sv = _inv_str_val_expr(lhs_e, lhs_ty, reg)
@@ -2158,19 +2185,19 @@ def _compile_struct_inv_copula_rhs(
             if matched_v is not None and len(matched_v) == 1:
                 c = matched_v[0]
                 cond_props, _ = _compile_struct_inv_clause(
-                    cond_part, [("u", struct_sym.local_name)], struct_sym, field_by_name, reg, ec, env, line, source
+                    cond_part, [("record", struct_sym.local_name)], struct_sym, field_by_name, reg, ec, env, line, source
                 )
                 cond_s = " ∧ ".join(cond_props)
                 if sum_sym.manual is None:
                     cap = c.ctor[0].upper() + c.ctor[1:]
                     if is_opt:
-                        return f"(∀ _v, {lhs_e} = some _v → {sum_sym.local_name}.is{cap} _v = true → {cond_s})"
+                        return f"(∀ value, {lhs_e} = some value → {sum_sym.local_name}.is{cap} value = true → {cond_s})"
                     return f"({sum_sym.local_name}.is{cap} {lhs_e} = true → {cond_s})"
                 if c.payload_type is None:
                     ant = f"{lhs_e} = some .{c.ctor}" if is_opt else f"{lhs_e} = .{c.ctor}"
                     return f"({ant} → {cond_s})"
-                ant = f"{lhs_e} = some (.{c.ctor} _v)" if is_opt else f"{lhs_e} = .{c.ctor} _v"
-                return f"(∀ _v, {ant} → {cond_s})"
+                ant = f"{lhs_e} = some (.{c.ctor} value)" if is_opt else f"{lhs_e} = .{c.ctor} value"
+                return f"(∀ value, {ant} → {cond_s})"
 
     # 4b. `null` / `non-null`
     if not rhs_refs and not any(t.kind in ("var", "code", "cp", "byte") for t in rhs_toks):
@@ -2209,7 +2236,7 @@ def _compile_struct_inv_copula_rhs(
                         if arg_ext is not None and len(arg_ext[0]) == 1 and not arg_ext[1]:
                             arg_e, arg_ty = arg_ext[0][0]
                         elif len(arg_part) == 1 and arg_part[0].kind == "text" and arg_part[0].val.strip().lower() == "it":
-                            arg_e, arg_ty = "u", struct_sym.local_name
+                            arg_e, arg_ty = "record", struct_sym.local_name
                         if arg_e is not None:
                             exp_ps = explicit_params(fsym.params)
                             want_arg_ty = exp_ps[-1].type if exp_ps else ""
@@ -2240,13 +2267,13 @@ def _compile_struct_inv_copula_rhs(
     if pt is not None:
         return pt
 
-    # 4g. General fallback: synthesize `<u/u.field> is [not] <rhs_toks>` and compile as Bool condition
-    synth: list[Tok] = [Tok("var", "u")]
-    if lhs_e.startswith("u."):
-        fld_nm = lhs_e[2:]
+    # 4g. General fallback: synthesize `<record/record.field> is [not] <rhs_toks>` and compile as Bool condition
+    synth: list[Tok] = [Tok("var", "record")]
+    if lhs_e.startswith("record."):
+        fld_nm = lhs_e[len("record.") :]
         fspec = field_by_name.get(fld_nm)
         if fspec is not None and fspec.spec_id:
-            synth = [Tok("var", "u"), Tok("text", "'s"), Tok("ref", fld_nm, {"href": f"#{fspec.spec_id}"})]
+            synth = [Tok("var", "record"), Tok("text", "'s"), Tok("ref", fld_nm, {"href": f"#{fspec.spec_id}"})]
     synth.append(Tok("text", "is not" if neg else "is"))
     synth.extend(rhs_toks)
     bcond = ec.compile_cond_toks(synth, env, line)
@@ -2260,14 +2287,14 @@ def compile_struct_invariant(
     ignored_classes: frozenset[str],
     source: str,
 ) -> list[str]:
-    """Compile one or more normative `.invariant` blocks for `struct_sym` into `def <Struct>.Invariant (u : <Struct>) : Prop`."""
+    """Compile one or more normative `.invariant` blocks for `struct_sym` into `def <Struct>.Invariant (record : <Struct>) : Prop`."""
     from .expr import ExprCompiler
 
     ec = ExprCompiler(reg, source)
     clauses: list[str] = []
     first_line = el_line(inv_els[0])
     field_by_name = {f.name: f for f in (struct_sym.fields or [])}
-    env = {"u": "u", "_ty_u": struct_sym.local_name}
+    env = {"record": "record", "_ty_record": struct_sym.local_name}
 
     for inv_el in inv_els:
         line = el_line(inv_el)
@@ -2296,7 +2323,7 @@ def compile_struct_invariant(
                     )
                 ant_part, cons_part = comma_split
                 ant_props, ant_subjs = _compile_struct_inv_clause(
-                    ant_part, [("u", struct_sym.local_name)], struct_sym, field_by_name, reg, ec, env, line, source
+                    ant_part, [("record", struct_sym.local_name)], struct_sym, field_by_name, reg, ec, env, line, source
                 )
                 cons_parts = _split_inv_conjuncts(cons_part, struct_sym, reg, line)
                 # Idiomatic collapse: `If a S's f is non-null, it satisfies the T invariants` -> `Option.elim u.f True T.Invariant`
@@ -2354,14 +2381,14 @@ def compile_struct_invariant(
                             and toks[idx_p - 1].kind == "text"
                             and bool(re.search(r"(?:\bnot\s*$|\bnon-\s*$)", toks[idx_p - 1].val, flags=re.I))
                         )
-                        hyp_conds.append(f"{pfn} u = {'false' if neg_mod else 'true'}")
+                        hyp_conds.append(f"{pfn} record = {'false' if neg_mod else 'true'}")
 
             # Extract optional possessive field(s) right after `<Struct>`
             fld_ext = _extract_leading_fields(toks[subj_idx:], struct_sym, field_by_name, reg, line)
             if fld_ext is not None:
                 init_subjs, pred_toks = fld_ext
             else:
-                init_subjs = [("u", struct_sym.local_name)]
+                init_subjs = [("record", struct_sym.local_name)]
                 pred_toks = toks[subj_idx + 1 :]
 
             pred_parts = _split_inv_conjuncts(pred_toks, struct_sym, reg, line)
@@ -2384,8 +2411,8 @@ def compile_struct_invariant(
     body = " ∧ ".join(clauses)
     _record_invariant_deps(inv_name, clauses, reg)
     return [
-        f"/-- Invariant compiled from `{source}`:L{first_line}. -/",
-        f"def {inv_name} (u : {struct_sym.local_name}) : Prop :=",
+        f"/-- Well-formedness invariant for `{struct_sym.local_name}`, compiled from `{source}`:L{first_line}. -/",
+        f"def {inv_name} (record : {struct_sym.local_name}) : Prop :=",
         f"  {body}",
     ]
 
@@ -2441,16 +2468,16 @@ def compile_unit(
         }
         helper_name = list_helper or f"{sym.local_name}List"
         sym.list_helper = bs_lean.qualifyLeanName(helper_name, reg.namespace)
-        sym.params = [ParamSpec(name="s", type="String")]
+        sym.params = [ParamSpec(name="str", type="String")]
         sym.return_type = "Bool"
         sym.type = "String → Bool"
         return [
             f"/-- Compiled from `{source}`:L{line} (`#{sym.id}`). -/",
-            f"def {helper_name} (cs : List Char) : Bool :=",
-            f"  Bikeshed2Lean.hasPairMatching {esc_ch} {pred_ref} cs",
+            f"def {helper_name} (chars : List Char) : Bool :=",
+            f"  Bikeshed2Lean.hasPairMatching {esc_ch} {pred_ref} chars",
             "",
-            f"def {sym.local_name} (s : String) : Bool :=",
-            f"  {helper_name} s.toList",
+            f"def {sym.local_name} (str : String) : Bool :=",
+            f"  {helper_name} str.toList",
         ]
 
     # Form 2: Union of single-char set and escaped unit (`<set-ref> and <escaped-unit-ref>`)
@@ -2477,13 +2504,13 @@ def compile_unit(
             "esc_cp": esc_cp,
             "esc_pred": str(esc_sym.unit_meta["esc_pred"]),
         }
-        sym.params = [ParamSpec(name="excluded", type="Char → Bool"), ParamSpec(name="cs", type="List Char")]
+        sym.params = [ParamSpec(name="excluded", type="Char → Bool"), ParamSpec(name="chars", type="List Char")]
         sym.return_type = "Bool"
         sym.type = "(Char → Bool) → List Char → Bool"
         return [
             f"/-- Compiled from `{source}`:L{line} (`#{sym.id}`). -/",
-            f"def {sym.local_name} (excluded : Char → Bool) (cs : List Char) : Bool :=",
-            f"  Bikeshed2Lean.matchesEscapedUnits {single_ref} {lean_char(esc_cp)} {esc_pred_ref} excluded cs",
+            f"def {sym.local_name} (excluded : Char → Bool) (chars : List Char) : Bool :=",
+            f"  Bikeshed2Lean.matchesEscapedUnits {single_ref} {lean_char(esc_cp)} {esc_pred_ref} excluded chars",
         ]
 
     raise CompileError(f"Unrecognized unit definition '{sym.local_name}': {tok_str(rhs)}", source=source, line=line)

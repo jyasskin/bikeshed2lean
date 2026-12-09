@@ -11,7 +11,7 @@ from typing import Any
 from bikeshed import lean as bs_lean
 from bikeshed.h.tree import Element
 
-from .dom import CompileError, LoadedSpec, Tok, el_attr, extract_data_lean_attrs, lean_char, sanitize_ident
+from .dom import CompileError, LEAN_KEYWORDS, LoadedSpec, Tok, el_attr, extract_data_lean_attrs, lean_char, sanitize_ident
 
 
 @dataclass
@@ -80,6 +80,27 @@ def _split_top_level_commas(s: str) -> list[str]:
     return parts
 
 
+def _propagate_keyword_renames(params: list[ParamSpec]) -> list[ParamSpec]:
+    """Propagate keyword-escaping renames (e.g. `rec` → `rec_`) into subsequent dependent parameter types/defaults."""
+    renamed: dict[str, str] = {}
+    for p in params:
+        if renamed:
+            new_type = p.type
+            new_default = p.default
+            for old_nm, new_nm in renamed.items():
+                pat = rf"(?<!\.)\b{re.escape(old_nm)}\b"
+                new_type = re.sub(pat, new_nm, new_type)
+                if new_default is not None:
+                    new_default = re.sub(pat, new_nm, new_default)
+            if new_type != p.type or new_default != p.default:
+                p.type = new_type
+                p.default = new_default
+                p.raw_binder = None
+        if not p.implicit and not p.instance and p.name.endswith("_") and p.name[:-1] in LEAN_KEYWORDS:
+            renamed[p.name[:-1]] = p.name
+    return params
+
+
 def parse_lean_params(sig: str) -> list[ParamSpec]:
     """Parse a Lean binder list like `{α : Type} [BEq α] (x : Nat) (y : Bool := false)` or comma-separated `x : Nat, y : Bool`."""
     params: list[ParamSpec] = []
@@ -110,7 +131,7 @@ def parse_lean_params(sig: str) -> list[ParamSpec]:
                     )
             elif lhs:
                 params.append(ParamSpec(name=sanitize_ident(lhs), type=""))
-        return params
+        return _propagate_keyword_renames(params)
     i = 0
     n = len(s)
     while i < n:
@@ -196,7 +217,7 @@ def parse_lean_params(sig: str) -> list[ParamSpec]:
                     raw_binder=raw if nm_clean == lhs else None,
                 )
             )
-    return params
+    return _propagate_keyword_renames(params)
 
 
 _STRING_LIKE_RE = re.compile(r"^(?:Bikeshed2Lean\.)?StringLike\s+([A-Za-z_][A-Za-z0-9_']*)\s+([A-Za-z_][A-Za-z0-9_']*)$")

@@ -42,13 +42,14 @@ NON_INLINE_CONTAINER_TAGS: frozenset[str] = frozenset({"ol", "ul", "dl", "table"
 HEX_CHARS: frozenset[str] = frozenset("0123456789abcdefABCDEF")
 HEADING_LEVELS: dict[str, int] = {"h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 
-# Lean 4.36 reserved keywords that cannot be used as bare binder names.
+# Lean 4.36 reserved keywords (including `let rec` and notation keywords) that cannot be used as bare binder names.
 LEAN_KEYWORDS: frozenset[str] = frozenset(
     {
         "abbrev", "axiom", "by", "class", "def", "deriving", "do", "else", "end",
         "example", "extends", "for", "from", "fun", "have", "if", "import", "in",
-        "inductive", "instance", "lemma", "let", "match", "mut", "namespace", "opaque",
-        "open", "partial", "private", "protected", "return", "section", "set", "show",
+        "inductive", "infix", "infixl", "infixr", "instance", "lemma", "let", "match",
+        "mut", "namespace", "nomatch", "opaque", "open", "partial", "postfix", "prefix",
+        "private", "protected", "rec", "return", "section", "set", "show", "sorry",
         "structure", "then", "theorem", "type", "universe", "variable", "where", "with",
     }
 )

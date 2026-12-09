@@ -282,7 +282,7 @@ Lean-Namespace: Synthetic
         self.assertIn("def isDigitRune", lean_code)
         self.assertIn("def isSmallRune", lean_code)
         self.assertIn("def isNonzeroDigitRune", lean_code)
-        self.assertIn("c != '0'", lean_code)
+        self.assertIn("char != '0'", lean_code)
         self.assertIn("def isLowByte", lean_code)
         self.assertIn("inductive TokenBand", lean_code)
         self.assertIn("def TokenBand.contains", lean_code)
@@ -1243,7 +1243,7 @@ Lean-Namespace: Synthetic
         self.assertIn('data-lean-name="Synthetic.ToySMState.scan"', html)
         self.assertEqual(manifest["symbols"]["st-scan"]["lean_name"], "Synthetic.ToySMState.scan")
         self.assertEqual(manifest["symbols"]["st-scan"]["data_lean_attrs"]["data-lean-member-of"], "ToySMState")
-        self.assertIn("!(Bikeshed2Lean.startsWithTwo isHexChar _rem)", lean_code)
+        self.assertIn("!(Bikeshed2Lean.startsWithTwo isHexChar remainingChars)", lean_code)
         self.assertIn("if Box.isOff b then", lean_code)
         self.assertNotIn("!(Box.isOff", lean_code)
         self.assertIn("theorem Box.trimTag_preserves_hasLeaf", lean_code)
@@ -1466,7 +1466,7 @@ urlPrefix: https://example.test/toy-base/; spec: toy-base; type: dfn;
             # Verify surrogate-safe numeric comparison in polymorphic `CharLike` set (`isBlank`)
             self.assertIn("CharLike.toNat c == 0x0009", base_lean)
             # Verify `<var>seq</var>'s <a>length</a>` resolves the linked length helper in `Termination:` notes
-            self.assertIn("termination_by (ToyBase.seqLen potentialPrefix) - i_l", base_lean)
+            self.assertIn("termination_by (ToyBase.seqLen potentialPrefix) - i", base_lean)
 
             app_comp = SpecCompiler(content=app_spec, source_name="toy-app.bs", import_manifests=[base_manifest_path])
             app_lean, app_manifest = app_comp.compile()
@@ -1749,7 +1749,7 @@ Lean-Namespace: ToyCore
             self.assertIn("open Bikeshed2Lean\n", base_lean)
             self.assertNotIn("overloads", base_manifest)
             self.assertIn("ToyCore.isSmallString", base_manifest.get("pred_deps", {}))
-            self.assertIn("(h_assert_1 : input.all isSmallByte = true)", base_lean)
+            self.assertIn("(precondition : input.all isSmallByte = true)", base_lean)
             self.assertEqual(
                 base_manifest["symbols"]["decode-small"]["type"],
                 "(input : List UInt8) → (input.all isSmallByte = true) → SmallStr",
@@ -2041,16 +2041,16 @@ Lean-Namespace: ToyApp
             self.assertIn("Boilerplate: style-invariant", app_html)
             self.assertIn('data-lean-kind="sum"', app_html)
             self.assertIn('data-lean-ctor="opaque"', app_html)
-            self.assertIn("def DocRec.Invariant (u : DocRec) : Prop :=", app_lean)
-            self.assertIn("abbrev parseDocWith_InvBundle", app_lean)
+            self.assertIn("def DocRec.Invariant (record : DocRec) : Prop :=", app_lean)
+            self.assertIn("abbrev parseDocWith_Invariants", app_lean)
             self.assertIn("def parseDocWith ", app_lean)
             self.assertNotIn("def parseDoc ", app_lean)
-            self.assertIn("def resetDocWith (w : parseDocWith_InvBundle) (_u0 : DocRec)", app_lean)
-            self.assertNotIn("hinv_u0", [ln for ln in app_lean.splitlines() if ln.startswith("def resetDocWith")][0])
-            self.assertIn("def updateBodyWith (w : parseDocWith_InvBundle) (u0 : DocRec) (newValue : String) (hinv_u0 : DocRec.Invariant u0)", app_lean)
-            self.assertIn("def updateNoteWith (w : parseDocWith_InvBundle) (u0 : DocRec) (newValue : String) (hinv_u0 : DocRec.Invariant u0)", app_lean)
-            self.assertIn("def DotSegGrammar (s : String) : Prop :=", app_lean)
-            self.assertIn("def CtxGrammar (base : Option DocRec) (s : String) : Prop :=", app_lean)
+            self.assertIn("def resetDocWith (invariants : parseDocWith_Invariants) (_u0 : DocRec)", app_lean)
+            self.assertNotIn("u0Valid", [ln for ln in app_lean.splitlines() if ln.startswith("def resetDocWith")][0])
+            self.assertIn("def updateBodyWith (invariants : parseDocWith_Invariants) (u0 : DocRec) (newValue : String) (u0Valid : DocRec.Invariant u0)", app_lean)
+            self.assertIn("def updateNoteWith (invariants : parseDocWith_Invariants) (u0 : DocRec) (newValue : String) (u0Valid : DocRec.Invariant u0)", app_lean)
+            self.assertIn("def DotSegGrammar (input : String) : Prop :=", app_lean)
+            self.assertIn("def CtxGrammar (base : Option DocRec) (input : String) : Prop :=", app_lean)
             # Verify polymorphic `[StringLike S C]` / `[CharLike C]` dispatch directly on `ToyCore.SmallStr` (zero overload tables!)
             self.assertIn("ToyCore.splitOn input (CharLike.ofChar '.')", app_lean)
             self.assertIn("ToyCore.toLower (⟨input,", app_lean)
@@ -2060,7 +2060,7 @@ Lean-Namespace: ToyApp
             self.assertIn("Bikeshed2Lean.upperHexDigitChar_toNat_le", app_lean)
             self.assertIn("Bikeshed2Lean.natToDecList_toNat_le", app_lean)
             self.assertIn("DocRec.shorten_preserves_hasOpaque", app_lean)
-            self.assertIn("def checkNonEmpty (input : ToyCore.SmallStr) (_h_assert_1 : Bikeshed2Lean.isIdentical (input.val) (\"\") = false) : Bool :=", app_lean)
+            self.assertIn("def checkNonEmpty (input : ToyCore.SmallStr) (_precondition : Bikeshed2Lean.isIdentical (input.val) (\"\") = false) : Bool :=", app_lean)
             self.assertIn("(by simpa [Bikeshed2Lean.isIdentical] using lbl.nonEmpty)", app_lean)
             self.assertIn("(encodeMasked AppMode.modeA input mask (Or.inl rfl))", app_lean)
             self.assertIn("Bikeshed2Lean.isIdentical (stateOverride) (some DocState.body) = true", app_lean)
@@ -2190,15 +2190,15 @@ private theorem parseDoc_step_preserves
   · -- .scan
     unfold parseDocWith_dispatch parseDocWith_step_scan at hrun
     simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_currentChar,
-      Bikeshed2Lean.StepM.run_dite, Bikeshed2Lean.StepM.run_setState, Bikeshed2Lean.StepM.run_setEnv,
+      Bikeshed2Lean.StepM.run_ite, Bikeshed2Lean.StepM.run_setState, Bikeshed2Lean.StepM.run_setEnv,
       Bikeshed2Lean.StepM.run_decreasePointer, Bikeshed2Lean.StepM.run_recordError] at hrun
     generalize (if s.pointer < 0 then none else s.input[s.pointer.toNat]?) = ch at hrun
     cases ch with
     | none =>
-      simp only [Option.isNone_none, ↓reduceDIte] at hrun
+      simp only [Option.isNone_none, ↓reduceIte] at hrun
       subst hrun; dsimp only; exact ⟨trivial, by simp⟩
     | some ch =>
-      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceDIte] at hrun
+      simp only [Option.isNone_some, Bool.false_eq_true, ↓reduceIte] at hrun
       split at hrun
       · split at hrun
         · subst hrun; dsimp only
@@ -2216,7 +2216,7 @@ private theorem parseDoc_step_preserves
   · -- .body
     unfold parseDocWith_dispatch parseDocWith_step_body at hrun
     simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_currentChar,
-      Bikeshed2Lean.StepM.run_dite, Bikeshed2Lean.StepM.run_setState, Bikeshed2Lean.StepM.run_setEnv,
+      Bikeshed2Lean.StepM.run_dite, Bikeshed2Lean.StepM.run_ite, Bikeshed2Lean.StepM.run_setState, Bikeshed2Lean.StepM.run_setEnv,
       Bikeshed2Lean.StepM.run_pure, Bikeshed2Lean.StepM.run_decreasePointer] at hrun
     generalize (if s.pointer < 0 then none else s.input[s.pointer.toNat]?) = ch at hrun
     cases ch with
@@ -2239,7 +2239,7 @@ private theorem parseDoc_step_preserves
   · -- .bodyAlt
     unfold parseDocWith_dispatch parseDocWith_step_bodyAlt parseDocWith_step_body at hrun
     simp only [Bikeshed2Lean.StepM.run_bind, Bikeshed2Lean.StepM.run_currentChar,
-      Bikeshed2Lean.StepM.run_dite, Bikeshed2Lean.StepM.run_setState, Bikeshed2Lean.StepM.run_setEnv,
+      Bikeshed2Lean.StepM.run_dite, Bikeshed2Lean.StepM.run_ite, Bikeshed2Lean.StepM.run_setState, Bikeshed2Lean.StepM.run_setEnv,
       Bikeshed2Lean.StepM.run_pure, Bikeshed2Lean.StepM.run_decreasePointer] at hrun
     generalize (if s.pointer < 0 then none else s.input[s.pointer.toNat]?) = ch at hrun
     cases ch with
@@ -2284,7 +2284,7 @@ private theorem parseDoc_step_preserves
       Bikeshed2Lean.StepM.run_setEnv, Bikeshed2Lean.StepM.run_pure, Bikeshed2Lean.StepM.run_finish] at hrun
     split at hrun <;> (subst hrun; trivial)
 
-private def parseDoc_invBundle : parseDocWith_InvBundle :=
+private def parseDoc_invBundle : parseDocWith_Invariants :=
   fun doc stateOverride =>
     { StrongInv := docStrongInv
       init := by
@@ -2697,10 +2697,10 @@ class TestTier1AttributeRemovalInferences(unittest.TestCase):
             extra_meta="Lean-Namespace: Tier1Infer\n",
         )
         lean_code, manifest, _ = compile_spec_text(bs, source_name="tier1-infer.bs")
-        self.assertIn("def ValidChunks (measure : Nat) (s : String) : Prop :=", lean_code)
-        self.assertIn("def ValidChunksAndQuad (measure : Nat) (s : String) : Prop :=", lean_code)
+        self.assertIn("def ValidChunks (measure : Nat) (input : String) : Prop :=", lean_code)
+        self.assertIn("def ValidChunksAndQuad (measure : Nat) (input : String) : Prop :=", lean_code)
         self.assertIn("ValidChunks (measure - 2)", lean_code)
-        self.assertIn("measure = 2 ∧ ValidQuad s", lean_code)
+        self.assertIn("measure = 2 ∧ ValidQuad input", lean_code)
         self.assertIn("def isSup {α : Type} [BEq α] (big : List α) (small : List α) : Bool :=\n  isSub small big", lean_code)
         self.assertIn("def parseOuter (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String :=", lean_code)
         self.assertEqual(manifest["symbols"]["parse-outer"]["error_type"], "ParseErr")
@@ -2981,9 +2981,9 @@ A [=box rec=] <dfn export id="p-box-not-special" lean-name="BoxRec.isNotSpecial"
         # 6. lean-context-params propagated end-to-end across algorithms, setters, AND grammar rules (with auto-discovered `(baseBox : Option BoxRec)`)
         self.assertIn("def checkInput (oracle : ToyOracle) (input : String) : Bikeshed2Lean.ParseOutcome ToyErr String :=", lean_code)
         self.assertIn("def parseWrapper (oracle : ToyOracle) (input : String) : Bikeshed2Lean.ParseOutcome ToyErr String :=", lean_code)
-        self.assertIn("def ValidAtom (oracle : ToyOracle) (s : String) : Prop :=", lean_code)
-        self.assertIn("def ValidRel (oracle : ToyOracle) (baseBox : Option BoxRec) (s : String) : Prop :=", lean_code)
-        self.assertIn("def ValidTop (oracle : ToyOracle) (baseBox : Option BoxRec) (s : String) : Prop :=", lean_code)
+        self.assertIn("def ValidAtom (oracle : ToyOracle) (input : String) : Prop :=", lean_code)
+        self.assertIn("def ValidRel (oracle : ToyOracle) (baseBox : Option BoxRec) (input : String) : Prop :=", lean_code)
+        self.assertIn("def ValidTop (oracle : ToyOracle) (baseBox : Option BoxRec) (input : String) : Prop :=", lean_code)
 
         # Typecheck generated Lean under `-DwarningAsError=true`!
         preamble = """
@@ -3798,21 +3798,21 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
 
             # 1. Verify sum-type invariant (`Endpoint.Invariant`), topological ordering, and full struct invariant (`PacketRec.Invariant`)
             self.assertIn("def Endpoint.Invariant : Endpoint → Prop", app_lean)
-            self.assertIn("| .named _x => ∀ _c ∈ _x.val.val.toList, isBannedNamed _c = false", app_lean)
+            self.assertIn("| .named payload => ∀ char ∈ payload.val.val.toList, isBannedNamed char = false", app_lean)
             self.assertIn("| .shortAddr _ => True", app_lean)
-            self.assertIn("| .quadAddr _x => _x.length = 4", app_lean)
-            self.assertIn("| .raw _x => ∀ _c ∈ _x.val.val.toList, isBannedRaw _c = false", app_lean)
+            self.assertIn("| .quadAddr payload => payload.length = 4", app_lean)
+            self.assertIn("| .raw payload => ∀ char ∈ payload.val.val.toList, isBannedRaw char = false", app_lean)
             self.assertIn("| .blank => True", app_lean)
 
-            self.assertIn("def PacketRec.Invariant (u : PacketRec) : Prop :=", app_lean)
-            self.assertIn("ValidTagString u.tag.val ∧ CoreLib.toLower u.tag.val = u.tag.val", app_lean)
-            self.assertIn("Option.elim u.endpoint True Endpoint.Invariant", app_lean)
-            self.assertIn("PacketRec.isRouted u = true → u.endpoint.isSome = true ∧ (∀ _v, u.endpoint ≠ some (.raw _v)) ∧ (u.endpoint = some .blank → u.tag.val = \"local\")", app_lean)
-            self.assertIn("PacketRec.isNotRouted u = true → (∀ _v, u.endpoint ≠ some (.named _v)) ∧ (∀ _v, u.endpoint ≠ some (.shortAddr _v))", app_lean)
-            self.assertIn("PacketRec.cannotCarryAuth u = true → u.user.val = \"\" ∧ u.pass.val = \"\"", app_lean)
-            self.assertIn("u.channel.isSome = true → PacketRec.opaqueBody u = false ∧ PacketRec.cannotCarryAuth u = false ∧ u.channel ≠ defaultChannel u.tag", app_lean)
-            self.assertIn("PacketRec.isRouted u = true → PacketBody.isList u.body = true", app_lean)
-            self.assertIn("PacketRec.opaqueBody u = true → u.endpoint = none ∧ u.user.val = \"\" ∧ u.pass.val = \"\" ∧ u.channel = none", app_lean)
+            self.assertIn("def PacketRec.Invariant (record : PacketRec) : Prop :=", app_lean)
+            self.assertIn("ValidTagString record.tag.val ∧ CoreLib.toLower record.tag.val = record.tag.val", app_lean)
+            self.assertIn("Option.elim record.endpoint True Endpoint.Invariant", app_lean)
+            self.assertIn("PacketRec.isRouted record = true → record.endpoint.isSome = true ∧ (∀ value, record.endpoint ≠ some (.raw value)) ∧ (record.endpoint = some .blank → record.tag.val = \"local\")", app_lean)
+            self.assertIn("PacketRec.isNotRouted record = true → (∀ value, record.endpoint ≠ some (.named value)) ∧ (∀ value, record.endpoint ≠ some (.shortAddr value))", app_lean)
+            self.assertIn("PacketRec.cannotCarryAuth record = true → record.user.val = \"\" ∧ record.pass.val = \"\"", app_lean)
+            self.assertIn("record.channel.isSome = true → PacketRec.opaqueBody record = false ∧ PacketRec.cannotCarryAuth record = false ∧ record.channel ≠ defaultChannel record.tag", app_lean)
+            self.assertIn("PacketRec.isRouted record = true → PacketBody.isList record.body = true", app_lean)
+            self.assertIn("PacketRec.opaqueBody record = true → record.endpoint = none ∧ record.user.val = \"\" ∧ record.pass.val = \"\" ∧ record.channel = none", app_lean)
 
             # Topological order: ValidTagString, Endpoint.Invariant, and helper predicates all precede PacketRec.Invariant, which precedes parsePacketWith
             self.assertLess(app_lean.index("def Endpoint.Invariant"), app_lean.index("def PacketRec.Invariant"))
@@ -3828,9 +3828,9 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
             self.assertIn("Option.elim pkt True PacketRec.Invariant", app_lean)
             self.assertIn("(fun _ => True)", app_lean)
 
-            # 3. Setters keep `hinv_u0 : PacketRec.Invariant u0` (not `_hinv_u0`)!
-            self.assertIn("def setBodyWith (w : parsePacketWith_InvBundle) (u0 : PacketRec) (newValue : String) (hinv_u0 : PacketRec.Invariant u0)", app_lean)
-            self.assertIn("def setNoteWith (w : parsePacketWith_InvBundle) (u0 : PacketRec) (newValue : String) (hinv_u0 : PacketRec.Invariant u0)", app_lean)
+            # 3. Setters keep `u0Valid : PacketRec.Invariant u0` (not `_u0Valid`)!
+            self.assertIn("def setBodyWith (invariants : parsePacketWith_Invariants) (u0 : PacketRec) (newValue : String) (u0Valid : PacketRec.Invariant u0)", app_lean)
+            self.assertIn("def setNoteWith (invariants : parsePacketWith_Invariants) (u0 : PacketRec) (newValue : String) (u0Valid : PacketRec.Invariant u0)", app_lean)
 
             # 4. Typecheck end-to-end with `-DwarningAsError=true` (including proving `¬ PacketRec.Invariant ({} : PacketRec)`!)
             prelude_manual = """
@@ -4087,11 +4087,11 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
                 challenge_text,
             )
             self.assertIn(
-                "public theorem parseTinyTok_zero_errors_iff_validTokString (s : TinyText) : (∃ v, ThmDemo.parseTinyTok s = ⟨some v, []⟩) ↔ ValidTokString s.val := by",
+                "public theorem parseTinyTok_zero_errors_iff_validTokString (input : TinyText) : (∃ parsed, ThmDemo.parseTinyTok input = ⟨some parsed, []⟩) ↔ ValidTokString input.val := by",
                 challenge_text,
             )
             self.assertIn(
-                'public theorem rawParser_zero_errors_iff_validRawString (s : String) : (∃ v, ThmDemo.parseTok s true = ⟨some v, []⟩) ↔ s = "" ∨ ValidRawString s := by',
+                'public theorem rawParser_zero_errors_iff_validRawString (input : String) : (∃ parsed, ThmDemo.parseTok input true = ⟨some parsed, []⟩) ↔ input = "" ∨ ValidRawString input := by',
                 challenge_text,
             )
             # Theorems must NOT pollute `manifest["symbols"]`.
@@ -4551,8 +4551,8 @@ Invariant: A <a for=/>box</a>'s <a for=box>label</a> dances merrily in the rain.
             extra_meta="Lean-Namespace: InvScope\n",
         )
         lean_code, _, _ = compile_spec_text(bs, source_name="inv-scope.bs")
-        self.assertIn("def BoxRec.Invariant (u : BoxRec) : Prop :=", lean_code)
-        self.assertIn('u.label ≠ ""', lean_code)
+        self.assertIn("def BoxRec.Invariant (record : BoxRec) : Prop :=", lean_code)
+        self.assertIn('record.label ≠ ""', lean_code)
         self.assertNotIn("dances", lean_code)
         self.assertNotIn("sings", lean_code)
 
@@ -4870,7 +4870,7 @@ end NarrowStr
         self.assertEqual(manifest["symbols"]["op-hex-byte"]["return_type"], "TinyStr")
         self.assertEqual(manifest["symbols"]["op-unpack-tiny"]["return_type"], "TinyStr")
         self.assertIn("def unpackBytes (input : List UInt8) : LowStr :=", lean_code)
-        self.assertIn("def escapeByte (b : UInt8) : TinyStr :=", lean_code)
+        self.assertIn("def escapeByte (byte : UInt8) : TinyStr :=", lean_code)
         self.assertIn("def unpackTinyBytes (input : List UInt8)", lean_code)
         self.assertIn(": TinyStr :=", lean_code)
         typecheck_lean(
@@ -5109,9 +5109,9 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
         self.assertIn("((Bikeshed2Lean.SeqLike.toList a)[n]!).toNat) < (((Bikeshed2Lean.SeqLike.toList b)[n]!).toNat)", lean_code)
         self.assertIn("let items := []", lean_code)
         self.assertIn("(Bikeshed2Lean.SeqLike.toList input).all isTinyOctet = true", lean_code)
-        self.assertIn("(Bikeshed2Lean.SeqLike.toList (encodeTiny s)).all isTinyOctet = true", challenge_lean)
+        self.assertIn("(Bikeshed2Lean.SeqLike.toList (encodeTiny input)).all isTinyOctet = true", challenge_lean)
         self.assertIn("decodeTiny (encodeTiny input) (encodeTiny_all_isTinyOctet input) = input", challenge_lean)
-        self.assertIn("(h_assert_1 : (Bikeshed2Lean.SeqLike.toList input).all isTinyOctet = true)", challenge_lean)
+        self.assertIn("(precondition : (Bikeshed2Lean.SeqLike.toList input).all isTinyOctet = true)", challenge_lean)
         self.assertNotIn(": IdDemo.Queue", lean_code)
         self.assertIn("(simp_all +zetaDelta [ModeFlag.isNotFast, BEq.beq]; done)", lean_code)
         self.assertLess(
@@ -5119,15 +5119,15 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
             lean_code.index("(simp_all +zetaDelta [bne, BEq.beq]; done)"),
         )
         self.assertIn(
-            "def checkedId (a : Nat) (b : Nat) (_h_assert_1 : Bikeshed2Lean.isIdentical (a) (b) = true) : Nat :=",
+            "def checkedId (a : Nat) (b : Nat) (_precondition : Bikeshed2Lean.isIdentical (a) (b) = true) : Nat :=",
             lean_code,
         )
         self.assertIn(
-            "def needPrimaryOrFlag (tag : CodecTag) (flag : ModeFlag) (_h_assert_1 : Bikeshed2Lean.isIdentical (tag) (IdDemo.CodecTag.primary) = true ∨ ModeFlag.isNotFast flag = false) : Bool :=",
+            "def needPrimaryOrFlag (tag : CodecTag) (flag : ModeFlag) (_precondition : Bikeshed2Lean.isIdentical (tag) (IdDemo.CodecTag.primary) = true ∨ ModeFlag.isNotFast flag = false) : Bool :=",
             lean_code,
         )
         self.assertIn(
-            "have _h_assert_2 : Bikeshed2Lean.isIdentical (flag) (flag) = true := by simp_all",
+            "have : Bikeshed2Lean.isIdentical (flag) (flag) = true := by simp_all",
             lean_code,
         )
         self.assertNotIn("let _ := Bikeshed2Lean.isIdentical", lean_code)
@@ -5279,7 +5279,7 @@ end NegId
 </div>
 """,
                 ("ValueIdentity (List Nat)",),
-                ("(_h_assert_1 : Bikeshed2Lean.isIdentical (xs) (ys) = true)",),
+                ("(_precondition : Bikeshed2Lean.isIdentical (xs) (ys) = true)",),
             ),
             (
                 "sm-dd-list-assert-is",
@@ -5425,9 +5425,9 @@ end NegId
         # Verify `<p lean>` emitted zero `data-lean-*` on `<p>` in published HTML.
         self.assertNotIn("<p data-lean", html)
         # Verify BEq instances generated and deferred cleanly after `equals` helper.
-        self.assertIn("instance : BEq ItemRec where\n  beq a b := (a.key == b.key) && (a.count == b.count)", lean_code)
-        self.assertIn("instance : BEq OuterRec where\n  beq a b := (a.item == b.item)", lean_code)
-        self.assertIn("instance : BEq AliasRec where\n  beq a b := equal a b", lean_code)
+        self.assertIn("instance : BEq ItemRec where\n  beq left right := (left.key == right.key) && (left.count == right.count)", lean_code)
+        self.assertIn("instance : BEq OuterRec where\n  beq left right := (left.item == right.item)", lean_code)
+        self.assertIn("instance : BEq AliasRec where\n  beq left right := equal left right", lean_code)
         self.assertIn("instance : BEq StepRec where\n  beq := stepRecEquality", lean_code)
         self.assertLess(lean_code.index("def equal "), lean_code.index("instance : BEq AliasRec where"))
         self.assertLess(lean_code.index("instance : BEq AliasRec where"), lean_code.index("def checkAllEqual "))
@@ -5724,14 +5724,14 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
         self.assertEqual(manifest["symbols"]["bag-drop"]["aliasing"], "both")
         self.assertEqual(manifest["symbols"]["bag-drop"]["return_type"], "Bool × (List α)")
         self.assertIn("def bagDrop {α : Type} (xs : List α) (cond : Nat → α → Bool) : Bool × (List α) :=", lean_code)
-        self.assertIn("Bikeshed2Lean.filterIdx (fun _i _x => !(cond _i _x)) xs", lean_code)
-        self.assertIn("(bagDrop xs (fun _i _ => _i == xs.length - 1)).2", lean_code)
+        self.assertIn("Bikeshed2Lean.filterIdx (fun idx item => !(cond idx item)) xs", lean_code)
+        self.assertIn("(bagDrop xs (fun idx _ => idx == xs.length - 1)).2", lean_code)
         self.assertIn("(bagPush xs (input))", lean_code)
-        self.assertIn('(bagFront xs_2 ("head"))', lean_code)
-        self.assertIn("(bagDrop xs_3 (fun _i _ => _i == xs_3.length - 1)).2", lean_code)
+        self.assertIn('(bagFront xs ("head"))', lean_code)
+        self.assertIn("(bagDrop xs (fun idx _ => idx == xs.length - 1)).2", lean_code)
         self.assertIn("Bikeshed2Lean.SeqLike.push buf (0x41)", lean_code)
-        self.assertIn('(bagPush _ps ("seg"))', lean_code)
-        self.assertRegex(lean_code, r'\(bagPush env\w*\.carrier\.tags \("tag"\)\)')
+        self.assertIn('(bagPush items ("seg"))', lean_code)
+        self.assertIn('(bagPush env.carrier.tags ("tag"))', lean_code)
 
         preamble = """
 namespace SeqDemo

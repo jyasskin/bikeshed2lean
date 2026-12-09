@@ -24,8 +24,8 @@ structure Gadget where
 /-- Compiled from `structs-and-fields001.bs`:L26 (`#make-gadget`). -/
 def makeGadget (lbl : String) : Gadget :=
   let g := ({} : Gadget)
-  let g_1 := { g with label := lbl }
-  g_1
+  let g := { g with label := lbl }
+  g
 
 end SynthStructs
 

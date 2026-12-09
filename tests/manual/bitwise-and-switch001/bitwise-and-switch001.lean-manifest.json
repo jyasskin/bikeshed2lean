@@ -93,7 +93,7 @@
       "type": "Char \u2192 Bool",
       "params": [
         {
-          "name": "c",
+          "name": "char",
           "type": "Char"
         }
       ],

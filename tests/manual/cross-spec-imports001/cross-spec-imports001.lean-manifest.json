@@ -29,7 +29,7 @@
       "type": "Char \u2192 Bool",
       "params": [
         {
-          "name": "c",
+          "name": "char",
           "type": "Char"
         }
       ],
@@ -68,9 +68,8 @@
       "type": "UpstreamCore.UpRecord \u2192 String",
       "params": [
         {
-          "name": "rec",
-          "type": "UpstreamCore.UpRecord",
-          "raw_binder": "(rec : UpstreamCore.UpRecord)"
+          "name": "rec_",
+          "type": "UpstreamCore.UpRecord"
         }
       ],
       "return_type": "String",
