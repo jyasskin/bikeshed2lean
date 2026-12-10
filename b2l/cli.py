@@ -17,7 +17,7 @@ class BikeshedResolutionError(RuntimeError):
 def _spec_has_lean(spec: importlib.machinery.ModuleSpec | None) -> bool:
     if spec is None or not spec.submodule_search_locations:
         return False
-    return any((Path(loc) / "lean.py").is_file() for loc in spec.submodule_search_locations)
+    return any((Path(location) / "lean.py").is_file() for location in spec.submodule_search_locations)
 
 
 def _resolve_bikeshed(
@@ -72,11 +72,11 @@ def _resolve_bikeshed(
             "Or pass `--bikeshed-dir <path>` pointing to the patched Bikeshed checkout."
         )
 
-    found_loc = spec.origin or (
+    found_location = spec.origin or (
         next(iter(spec.submodule_search_locations), "<unknown>") if spec.submodule_search_locations else "<unknown>"
     )
     raise BikeshedResolutionError(
-        f"The active Python environment provides an unpatched `bikeshed` without `bikeshed.lean` ({found_loc}).\n"
+        f"The active Python environment provides an unpatched `bikeshed` without `bikeshed.lean` ({found_location}).\n"
         "Install a patched Bikeshed checkout and `bikeshed2lean` into your virtual environment:\n"
         "  pip install -e /path/to/patched-bikeshed -e .\n"
         "Or pass `--bikeshed-dir <path>` pointing to the patched Bikeshed checkout."
@@ -84,66 +84,66 @@ def _resolve_bikeshed(
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(
         prog="bikeshed2lean",
         description="Compile opted-in Bikeshed (.bs) specifications to total Lean 4 and JSON symbol manifests.",
     )
-    ap.add_argument("--input", required=True, type=Path, help="Path to input .bs specification.")
-    ap.add_argument(
+    parser.add_argument("--input", required=True, type=Path, help="Path to input .bs specification.")
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
         help="Path to output Generated.lean file (defaults to <Lean-Root>/<Lean-Namespace>/Generated.lean relative to --input).",
     )
-    ap.add_argument(
+    parser.add_argument(
         "--manifest-out",
         type=Path,
         default=None,
         help="Path to write the per-spec JSON symbol manifest (defaults to <Lean-Root>/<Shortname>.lean-manifest.json when --output is omitted).",
     )
-    ap.add_argument(
+    parser.add_argument(
         "--challenge-out",
         type=Path,
         default=None,
         help="Path to write Challenge.lean (when --output is omitted, defaults to <Lean-Root>/<Lean-Namespace>/Challenge.lean if the spec has opted-in theorems or the file already exists).",
     )
-    ap.add_argument(
+    parser.add_argument(
         "--comparator-out",
         type=Path,
         default=None,
         help="Path to write comparator.json (when --output is omitted, defaults to <Lean-Root>/comparator.json if the spec has opted-in theorems or the file already exists).",
     )
-    ap.add_argument(
+    parser.add_argument(
         "--import-manifest",
         action="append",
         type=Path,
         default=[],
         help="Path to an upstream or hand-authored external JSON symbol manifest (repeatable; Lake package manifests are also discovered automatically).",
     )
-    ap.add_argument(
+    parser.add_argument(
         "--lakefile",
         type=Path,
         default=None,
         help="Optional path to lakefile.toml for managed `# BEGIN/END bikeshed2lean-deps` sync and Lake manifest discovery (auto-detects `<output>/../../lakefile.toml` or `<Lean-Root>/lakefile.toml` if present).",
     )
-    ap.add_argument(
+    parser.add_argument(
         "--check",
         action="store_true",
         help="Check mode: print unified diff and exit 1 if output or manifest differs.",
     )
-    ap.add_argument(
+    parser.add_argument(
         "--bikeshed-dir",
         type=Path,
         default=None,
         help="Optional path to a local patched Bikeshed checkout (overrides active environment).",
     )
-    ap.add_argument(
+    parser.add_argument(
         "--text-macro",
         action="append",
         default=[],
         help="Extra Bikeshed Text Macro as 'KEY VALUE' or 'KEY=VALUE' (repeatable).",
     )
-    return ap.parse_args(argv)
+    return parser.parse_args(argv)
 
 
 def _parse_text_macros(raw_macros: list[str]) -> list[tuple[str, str]]:
@@ -182,21 +182,21 @@ def main(argv: list[str] | None = None) -> int:
     lakefile_path = resolve_lakefile_path(resolved_output, args.lakefile)
 
     try:
-        comp = SpecCompiler(
+        compiler = SpecCompiler(
             source_path=args.input.resolve(),
-            import_manifests=[p.resolve() for p in args.import_manifest],
+            import_manifests=[path.resolve() for path in args.import_manifest],
             extra_text_macros=_parse_text_macros(args.text_macro),
             output_path=resolved_output,
             lakefile_path=lakefile_path,
         )
         try:
-            default_paths = comp.default_output_paths() if args.output is None else None
-            lean_code, manifest = comp.compile()
+            default_paths = compiler.default_output_paths() if args.output is None else None
+            lean_code, manifest = compiler.compile()
             if default_paths is not None:
                 default_out, default_manifest, default_challenge, default_comparator = default_paths
                 output_path = default_out
                 manifest_out = args.manifest_out if args.manifest_out is not None else default_manifest
-                has_theorems = bool(comp.compiled_theorems)
+                has_theorems = bool(compiler.compiled_theorems)
                 challenge_out = (
                     args.challenge_out
                     if args.challenge_out is not None
@@ -213,10 +213,10 @@ def main(argv: list[str] | None = None) -> int:
                 manifest_out = args.manifest_out
                 challenge_out = args.challenge_out
                 comparator_out = args.comparator_out
-            challenge_lean = comp.render_challenge() if challenge_out is not None else None
-            comparator_config = comp.build_comparator() if comparator_out is not None else None
+            challenge_lean = compiler.render_challenge() if challenge_out is not None else None
+            comparator_config = compiler.build_comparator() if comparator_out is not None else None
         finally:
-            comp.close()
+            compiler.close()
         return write_or_check(
             lean_code,
             manifest,
@@ -227,10 +227,10 @@ def main(argv: list[str] | None = None) -> int:
             challenge_lean=challenge_lean,
             comparator_out=comparator_out,
             comparator_config=comparator_config,
-            lakefile_path=comp.lakefile_path,
+            lakefile_path=compiler.lakefile_path,
             lakefile_explicit=(args.lakefile is not None),
-            lean_imports=comp.lean_imports,
-            source_name=comp.source_name,
+            lean_imports=compiler.lean_imports,
+            source_name=compiler.source_name,
         )
     except CompileError as e:
         print(f"CompileError: {e}", file=sys.stderr)

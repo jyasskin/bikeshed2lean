@@ -37,7 +37,7 @@ def _env_has_patched_bikeshed() -> bool:
     return bool(
         spec is not None
         and spec.submodule_search_locations
-        and any((Path(loc) / "lean.py").is_file() for loc in spec.submodule_search_locations)
+        and any((Path(location) / "lean.py").is_file() for location in spec.submodule_search_locations)
     )
 
 
@@ -102,7 +102,7 @@ def compile_spec_text(
     lakefile_path: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, Any], str]:
-    comp = SpecCompiler(
+    compiler = SpecCompiler(
         content=text,
         source_name=source_name,
         import_manifests=import_manifests,
@@ -112,10 +112,10 @@ def compile_spec_text(
         env=env,
     )
     try:
-        lean_code, manifest = comp.compile()
-        html = comp.loaded.spec.serialize() or ""
+        lean_code, manifest = compiler.compile()
+        html = compiler.loaded.spec.serialize() or ""
     finally:
-        comp.close()
+        compiler.close()
     return lean_code, manifest, html
 
 
@@ -167,19 +167,19 @@ def typecheck_lean(
     importing `TestGenerated` (exercising both `module` exports and `#guard` checks).
     """
     lean_bin, base_lean_path = _get_lean_env()
-    with tempfile.TemporaryDirectory(prefix="b2l_lean_test_") as tmp:
-        tmp_path = Path(tmp)
+    with tempfile.TemporaryDirectory(prefix="b2l_lean_test_") as temp_dir:
+        temp_path = Path(temp_dir)
         for name, content in (extra_files or {}).items():
-            p = tmp_path / name
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(content, encoding="utf-8")
-        target = tmp_path / "TestGenerated.lean"
+            path = temp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        target = temp_path / "TestGenerated.lean"
         target.write_text(lean_code, encoding="utf-8")
         env = dict(os.environ)
-        env["LEAN_PATH"] = f"{tmp_path}{os.pathsep}{base_lean_path}" if base_lean_path else str(tmp_path)
+        env["LEAN_PATH"] = f"{temp_path}{os.pathsep}{base_lean_path}" if base_lean_path else str(temp_path)
         cmd = [lean_bin, "-DwarningAsError=true"]
         if checks is not None:
-            cmd.extend(["-R", str(tmp_path), "-o", str(tmp_path / "TestGenerated.olean")])
+            cmd.extend(["-R", str(temp_path), "-o", str(temp_path / "TestGenerated.olean")])
         cmd.append(str(target))
         res = subprocess.run(
             cmd,
@@ -195,20 +195,20 @@ def typecheck_lean(
                 f"--- GENERATED LEAN ---\n{lean_code}"
             )
         if checks is not None:
-            checks_file = tmp_path / "TestChecks.lean"
+            checks_file = temp_path / "TestChecks.lean"
             checks_code = "import Bikeshed2Lean\nimport TestGenerated\n\n" + checks
             checks_file.write_text(checks_code, encoding="utf-8")
-            res2 = subprocess.run(
+            result2 = subprocess.run(
                 [lean_bin, "-DwarningAsError=true", str(checks_file)],
                 capture_output=True,
                 text=True,
                 env=env,
                 timeout=120,
             )
-            if res2.returncode != 0:
+            if result2.returncode != 0:
                 raise AssertionError(
-                    f"Lean checks failed (exit {res2.returncode}):\n"
-                    f"STDOUT:\n{res2.stdout}\nSTDERR:\n{res2.stderr}\n"
+                    f"Lean checks failed (exit {result2.returncode}):\n"
+                    f"STDOUT:\n{result2.stdout}\nSTDERR:\n{result2.stderr}\n"
                     f"--- CHECKS ---\n{checks_code}"
                 )
 
@@ -217,7 +217,7 @@ class TestSetsTablesStructs(unittest.TestCase):
     """Test sets, set families, constants, enums, lookup tables, structs, units, aliases."""
 
     def test_sets_constants_tables_structs_typecheck(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section lean>
 <h2>Core Tokens</h2>
@@ -274,7 +274,7 @@ class TestSetsTablesStructs(unittest.TestCase):
 Lean-Namespace: Synthetic
 """,
         )
-        lean_code, manifest, html = compile_spec_text(bs)
+        lean_code, manifest, html = compile_spec_text(bs_source)
 
         self.assertIn("def dash : Char :=", lean_code)
         self.assertIn("def zeroByte : UInt8 :=", lean_code)
@@ -298,10 +298,10 @@ Lean-Namespace: Synthetic
         self.assertEqual(manifest["module"], "Synthetic.Generated")
         self.assertEqual(manifest["namespace"], "Synthetic")
         self.assertIn("token-band", manifest["symbols"])
-        self.assertEqual([c["ctor"] for c in manifest["symbols"]["token-band"]["ctors"]], ["base", "extended"])
+        self.assertEqual([ctor["ctor"] for ctor in manifest["symbols"]["token-band"]["ctors"]], ["base", "extended"])
         self.assertIn("gadget", manifest["symbols"])
         self.assertEqual(
-            [f["name"] for f in manifest["symbols"]["gadget"]["fields"]],
+            [field["name"] for field in manifest["symbols"]["gadget"]["fields"]],
             ["label", "count", "tag", "items"],
         )
         self.assertIn("color-red", manifest["symbols"]) if "color-red" in manifest["symbols"] else self.assertIn("red", manifest["symbols"])
@@ -319,7 +319,7 @@ class TestGrammars(unittest.TestCase):
     """Test declarative grammar compilation including weighted measures, context params, switches, negative prefixes."""
 
     def test_grammar_rules_typecheck(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section lean>
 <h2>Token Grammar</h2>
@@ -363,7 +363,7 @@ class TestGrammars(unittest.TestCase):
 Lean-Namespace: Synthetic
 """,
         )
-        lean_code, manifest, _ = compile_spec_text(bs)
+        lean_code, manifest, _ = compile_spec_text(bs_source)
         self.assertIn("def isWord", lean_code)
         self.assertIn("def isSimplePair", lean_code)
         self.assertIn("def isDottedWords", lean_code)
@@ -377,7 +377,7 @@ class TestImperativeAlgorithms(unittest.TestCase):
     """Test imperative algorithms: pure, option, except, mut-pos, mut-queue, while/for, lean-ignore, Lean keywords."""
 
     def test_pure_mutpos_mutqueue_keywords_and_ignore_typecheck(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section lean>
 <h2>Algorithms</h2>
@@ -696,7 +696,7 @@ class TestImperativeAlgorithms(unittest.TestCase):
 Lean-Namespace: Synthetic
 """,
         )
-        lean_code, manifest, _ = compile_spec_text(bs)
+        lean_code, manifest, _ = compile_spec_text(bs_source)
         # Lean keyword variables `from` and `end` must be sanitized
         self.assertIn("from_", lean_code)
         self.assertIn("end_", lean_code)
@@ -736,7 +736,7 @@ class TestStateMachine(unittest.TestCase):
     """Test polymorphic `StepM` / `StateStepProgress` / `runStateMachine` compilation."""
 
     def test_state_machine_typechecks(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section lean>
 <h2>Toy Machine</h2>
@@ -798,7 +798,7 @@ class TestStateMachine(unittest.TestCase):
 Lean-Namespace: Synthetic
 """,
         )
-        lean_code, manifest, _ = compile_spec_text(bs)
+        lean_code, manifest, _ = compile_spec_text(bs_source)
         self.assertIn("inductive ToyState", lean_code)
         self.assertIn("def ToyState.rank", lean_code)
         self.assertIn("Bikeshed2Lean.StepM", lean_code)
@@ -812,7 +812,7 @@ class TestCrossSpecAndCLI(unittest.TestCase):
     """Test two-spec manifest export/import, HTML data-lean-* parity, --check, and fail-closed errors."""
 
     def test_cross_spec_manifest_import_and_html_parity(self) -> None:
-        base_bs = make_spec(
+        base_bs_source = make_spec(
             """
 <section lean>
 <h2>Base Primitives</h2>
@@ -830,7 +830,7 @@ Lean-Namespace: SyntheticBase
 """,
         )
 
-        downstream_bs = make_spec(
+        downstream_bs_source = make_spec(
             """
 <pre class="anchors">
 urlPrefix: https://example.test/base-spec/; spec: base-spec; type: dfn;
@@ -861,17 +861,17 @@ Lean-Namespace: SyntheticDown
 """,
         )
 
-        with tempfile.TemporaryDirectory(prefix="b2l_xspec_") as tmp:
-            tmp_path = Path(tmp)
-            base_bs_path = tmp_path / "base.bs"
-            base_lean_path = tmp_path / "Base.lean"
-            base_manifest_path = tmp_path / "base.manifest.json"
-            base_bs_path.write_text(base_bs, encoding="utf-8")
+        with tempfile.TemporaryDirectory(prefix="b2l_xspec_") as temp_dir:
+            temp_path = Path(temp_dir)
+            base_bs_path = temp_path / "base.bs"
+            base_lean_path = temp_path / "Base.lean"
+            base_manifest_path = temp_path / "base.manifest.json"
+            base_bs_path.write_text(base_bs_source, encoding="utf-8")
 
             extra_bs_args = ["--bikeshed-dir", str(BS_DIR)] if _NEEDS_BIKESHED_DIR_ARG else []
 
             # Run CLI on base spec
-            res1 = subprocess.run(
+            result1 = subprocess.run(
                 [
                     sys.executable,
                     str(CLI_SCRIPT),
@@ -886,7 +886,7 @@ Lean-Namespace: SyntheticDown
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(res1.returncode, 0, f"Base CLI failed:\n{res1.stdout}\n{res1.stderr}")
+            self.assertEqual(result1.returncode, 0, f"Base CLI failed:\n{result1.stdout}\n{result1.stderr}")
             self.assertTrue(base_lean_path.is_file())
             self.assertTrue(base_manifest_path.is_file())
 
@@ -930,40 +930,40 @@ Lean-Namespace: SyntheticDown
             self.assertEqual(res_check_drift.returncode, 1)
 
             # Verify HTML data-lean-* attributes match manifest 1-to-1 and contain ZERO internal/non-dfn leaks
-            base_lean_code, base_manifest, base_html = compile_spec_text(base_bs)
+            base_lean_code, base_manifest, base_html = compile_spec_text(base_bs_source)
 
             html_lean_by_id: dict[str, dict[str, str]] = {}
             html_leaks: list[str] = []
 
             class _HtmlAttrScanner(HTMLParser):
                 def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-                    ad = {k: ("" if v is None else v) for k, v in attrs}
-                    lean_keys = [k for k in ad if k == "data-lean" or k.startswith("data-lean-") or k.startswith("bs-lean")]
+                    attr_dict = {k: ("" if v is None else v) for k, v in attrs}
+                    lean_keys = [k for k in attr_dict if k == "data-lean" or k.startswith("data-lean-") or k.startswith("bs-lean")]
                     if not lean_keys:
                         return
-                    is_anon_div = tag == "div" and "data-algorithm" in ad and "data-lean-name" in ad
+                    is_anon_div = tag == "div" and "data-algorithm" in attr_dict and "data-lean-name" in attr_dict
                     if tag != "dfn" and not is_anon_div:
-                        html_leaks.append(f"non-dfn <{tag} id={ad.get('id')!r}>: {lean_keys}")
+                        html_leaks.append(f"non-dfn <{tag} id={attr_dict.get('id')!r}>: {lean_keys}")
                     for k in lean_keys:
                         if k not in bs_lean.PUBLIC_DATA_LEAN_ATTRS:
-                            html_leaks.append(f"non-public attr {k!r} on <{tag} id={ad.get('id')!r}>")
-                    if ad.get("id"):
-                        html_lean_by_id[ad["id"]] = {k: ad[k] for k in sorted(lean_keys)}
+                            html_leaks.append(f"non-public attr {k!r} on <{tag} id={attr_dict.get('id')!r}>")
+                    if attr_dict.get("id"):
+                        html_lean_by_id[attr_dict["id"]] = {k: attr_dict[k] for k in sorted(lean_keys)}
 
             _HtmlAttrScanner().feed(base_html)
             self.assertEqual(html_leaks, [], f"Leaked HTML data-lean attrs:\n" + "\n".join(html_leaks))
-            for frag_id, sym_entry in base_manifest["symbols"].items():
-                self.assertIn(f'id="{frag_id}"', base_html)
-                attrs = sym_entry.get("data_lean_attrs", {})
-                self.assertEqual(html_lean_by_id.get(frag_id, {}), attrs)
+            for fragment_id, symbol_entry in base_manifest["symbols"].items():
+                self.assertIn(f'id="{fragment_id}"', base_html)
+                attrs = symbol_entry.get("data_lean_attrs", {})
+                self.assertEqual(html_lean_by_id.get(fragment_id, {}), attrs)
 
             # Now compile downstream spec importing base.manifest.json
-            down_bs_path = tmp_path / "down.bs"
-            down_lean_path = tmp_path / "Down.lean"
-            down_manifest_path = tmp_path / "down.manifest.json"
-            down_bs_path.write_text(downstream_bs, encoding="utf-8")
+            down_bs_path = temp_path / "down.bs"
+            down_lean_path = temp_path / "Down.lean"
+            down_manifest_path = temp_path / "down.manifest.json"
+            down_bs_path.write_text(downstream_bs_source, encoding="utf-8")
 
-            res2 = subprocess.run(
+            result2 = subprocess.run(
                 [
                     sys.executable,
                     str(CLI_SCRIPT),
@@ -980,7 +980,7 @@ Lean-Namespace: SyntheticDown
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(res2.returncode, 0, f"Downstream CLI failed:\n{res2.stdout}\n{res2.stderr}")
+            self.assertEqual(result2.returncode, 0, f"Downstream CLI failed:\n{result2.stdout}\n{result2.stderr}")
             down_lean = down_lean_path.read_text(encoding="utf-8")
             self.assertIn("SyntheticBase.isRuneDigit", down_lean)
             self.assertIn("SyntheticBase.Prelude.doubleVal", down_lean)
@@ -1001,7 +1001,7 @@ Lean-Namespace: SyntheticDown
             typecheck_lean(combined)
 
     def test_fail_closed_unrecognized_prose_reports_line_number(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section lean>
 <h2>Broken Algorithm</h2>
@@ -1016,9 +1016,9 @@ Lean-Namespace: SyntheticDown
             """,
             extra_meta="Lean-Namespace: Broken",
         )
-        with self.assertRaises(CompileError) as ctx:
-            compile_spec_text(bs, source_name="broken.bs")
-        msg = str(ctx.exception)
+        with self.assertRaises(CompileError) as error_context:
+            compile_spec_text(bs_source, source_name="broken.bs")
+        msg = str(error_context.exception)
         self.assertIn("broken.bs", msg)
         self.assertRegex(msg, r"broken\.bs:\d+:")
 
@@ -1032,10 +1032,10 @@ Lean-Namespace: SyntheticDown
             """,
             extra_meta="Lean-Namespace: BrokenLink",
         )
-        with self.assertRaises(CompileError) as ctx1:
+        with self.assertRaises(CompileError) as error_context1:
             compile_spec_text(bs_link, source_name="badlink.bs")
-        self.assertIn("badlink.bs", str(ctx1.exception))
-        self.assertIn("Unresolved specification link", str(ctx1.exception))
+        self.assertIn("badlink.bs", str(error_context1.exception))
+        self.assertIn("Unresolved specification link", str(error_context1.exception))
 
         bs_loop = make_spec(
             """
@@ -1056,11 +1056,11 @@ Lean-Namespace: SyntheticDown
             """,
             extra_meta="Lean-Namespace: BrokenLoop",
         )
-        with self.assertRaises(CompileError) as ctx2:
+        with self.assertRaises(CompileError) as error_context2:
             compile_spec_text(bs_loop, source_name="badloop.bs")
-        self.assertIn("badloop.bs", str(ctx2.exception))
-        self.assertIn("missing a termination measure", str(ctx2.exception))
-        self.assertNotIn("lean-termination", str(ctx2.exception))
+        self.assertIn("badloop.bs", str(error_context2.exception))
+        self.assertIn("missing a termination measure", str(error_context2.exception))
+        self.assertNotIn("lean-termination", str(error_context2.exception))
 
         bs_removed_attr = make_spec(
             """
@@ -1081,12 +1081,12 @@ Lean-Namespace: SyntheticDown
             """,
             extra_meta="Lean-Namespace: RemovedTermAttr",
         )
-        with self.assertRaises(CompileError) as ctx3:
+        with self.assertRaises(CompileError) as error_context3:
             compile_spec_text(bs_removed_attr, source_name="removedterm.bs")
-        self.assertIn("Unknown Lean attribute 'lean-termination'", str(ctx3.exception))
+        self.assertIn("Unknown Lean attribute 'lean-termination'", str(error_context3.exception))
 
     def test_opt_out_section_and_lean_ignore_skip_unrecognized_prose(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section>
 <h2>Unopted Section</h2>
@@ -1101,7 +1101,7 @@ Lean-Namespace: SyntheticDown
             """,
             extra_meta="Lean-Namespace: OptOut",
         )
-        lean_code, _, _ = compile_spec_text(bs)
+        lean_code, _, _ = compile_spec_text(bs_source)
         self.assertIn("def answer : Nat :=", lean_code)
         self.assertIn("7", lean_code)
         typecheck_lean(lean_code)
@@ -1112,7 +1112,7 @@ class TestPhase2Capabilities(unittest.TestCase):
     StepM env-params/forEachStepM/Option-String append, alias write-back, multi-dfn <p>, and WebIDL slots."""
 
     def test_sum_type_alias_and_setters(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section lean>
 <h2>Sum Types, Aliases, and Setters</h2>
@@ -1236,7 +1236,7 @@ class TestPhase2Capabilities(unittest.TestCase):
 Lean-Namespace: Synthetic
 """,
         )
-        lean_code, manifest, html = compile_spec_text(bs)
+        lean_code, manifest, html = compile_spec_text(bs_source)
         # Verify HTML/manifest data-lean-* parity for prose sum type and state-machine `<dt><dfn>` derivation
         self.assertIn('data-lean-kind="sum"', html)
         self.assertIn('data-lean-ctor="leaf"', html)
@@ -1455,8 +1455,8 @@ urlPrefix: https://example.test/toy-base/; spec: toy-base; type: dfn;
 
         with tempfile.TemporaryDirectory() as td:
             base_manifest_path = Path(td) / "toy-base.lean-manifest.json"
-            base_comp = SpecCompiler(content=base_spec, source_name="toy-base.bs")
-            base_lean, base_manifest = base_comp.compile()
+            base_compiler = SpecCompiler(content=base_spec, source_name="toy-base.bs")
+            base_lean, base_manifest = base_compiler.compile()
             base_manifest_path.write_text(json.dumps(base_manifest, indent=2), encoding="utf-8")
 
             # Verify `value_type` and HTML `data-lean-value-type` parity in manifest
@@ -1469,8 +1469,8 @@ urlPrefix: https://example.test/toy-base/; spec: toy-base; type: dfn;
             # Verify `<var>seq</var>'s <a>length</a>` resolves the linked length helper in `Termination:` notes
             self.assertIn("termination_by (ToyBase.seqLen potentialPrefix) - i", base_lean)
 
-            app_comp = SpecCompiler(content=app_spec, source_name="toy-app.bs", import_manifests=[base_manifest_path])
-            app_lean, app_manifest = app_comp.compile()
+            app_compiler = SpecCompiler(content=app_spec, source_name="toy-app.bs", import_manifests=[base_manifest_path])
+            app_lean, app_manifest = app_compiler.compile()
             # Verify downstream inferred `(input : String)` and `(ch : Char)` purely from `value_type`!
             self.assertEqual(app_manifest["symbols"]["app-norm"]["params"][0]["type"], "String")
             self.assertEqual(app_manifest["symbols"]["app-chk"]["params"][0]["type"], "Char")
@@ -1643,21 +1643,21 @@ class TestRefinementTypes(unittest.TestCase):
             shortname="toy-ref",
             extra_meta="Lean-Namespace: ToyRef\n",
         )
-        comp = SpecCompiler(content=spec_src, source_name="toy-ref.bs")
-        lean_code, manifest = comp.compile()
+        compiler = SpecCompiler(content=spec_src, source_name="toy-ref.bs")
+        lean_code, manifest = compiler.compile()
 
         # Verify manifest fields & HTML `data-lean-refined-*` parity
-        narrow_sym = manifest["symbols"]["r-narrow-seq"]
-        self.assertEqual(narrow_sym["refined_type"], "NarrowSeq")
-        self.assertEqual(narrow_sym["refined_base"], "String")
-        self.assertEqual(narrow_sym["value_type"], "String")
-        self.assertEqual(narrow_sym["data_lean_attrs"]["data-lean-refined-type"], "NarrowSeq")
-        self.assertNotIn("data-lean-refined-base", narrow_sym["data_lean_attrs"])
+        narrow_symbol = manifest["symbols"]["r-narrow-seq"]
+        self.assertEqual(narrow_symbol["refined_type"], "NarrowSeq")
+        self.assertEqual(narrow_symbol["refined_base"], "String")
+        self.assertEqual(narrow_symbol["value_type"], "String")
+        self.assertEqual(narrow_symbol["data_lean_attrs"]["data-lean-refined-type"], "NarrowSeq")
+        self.assertNotIn("data-lean-refined-base", narrow_symbol["data_lean_attrs"])
 
-        wide_sym = manifest["symbols"]["r-wide-seq"]
-        self.assertEqual(wide_sym["refined_type"], "WideSeq")
-        self.assertEqual(wide_sym["refined_base"], "String")
-        self.assertEqual(wide_sym["value_type"], "ToyRef.WideSeq")
+        wide_symbol = manifest["symbols"]["r-wide-seq"]
+        self.assertEqual(wide_symbol["refined_type"], "WideSeq")
+        self.assertEqual(wide_symbol["refined_base"], "String")
+        self.assertEqual(wide_symbol["value_type"], "ToyRef.WideSeq")
 
         # Verify dependent-binder formatting in manifest `type`
         self.assertEqual(
@@ -1738,9 +1738,9 @@ Lean-Namespace: ToyCore
         )
 
         with tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
+            temp_dir_path = Path(td)
             base_lean, base_manifest, _ = compile_spec_text(base_spec, source_name="toycore.bs")
-            base_manifest_path = td_path / "toycore.manifest.json"
+            base_manifest_path = temp_dir_path / "toycore.manifest.json"
             base_manifest_path.write_text(json.dumps(base_manifest, indent=2), encoding="utf-8")
 
             # Verify `module`, implicit `public import Bikeshed2Lean` + `open Bikeshed2Lean`, zero `overloads`, and leading `Assert:` proof param!
@@ -2047,7 +2047,7 @@ Lean-Namespace: ToyApp
             self.assertIn("def parseDocWith ", app_lean)
             self.assertNotIn("def parseDoc ", app_lean)
             self.assertIn("def resetDocWith (invariants : parseDocWith_Invariants) (_u0 : DocRec)", app_lean)
-            self.assertNotIn("u0Valid", [ln for ln in app_lean.splitlines() if ln.startswith("def resetDocWith")][0])
+            self.assertNotIn("u0Valid", [lean_line for lean_line in app_lean.splitlines() if lean_line.startswith("def resetDocWith")][0])
             self.assertIn("def updateBodyWith (invariants : parseDocWith_Invariants) (u0 : DocRec) (newValue : String) (u0Valid : DocRec.Invariant u0)", app_lean)
             self.assertIn("def updateNoteWith (invariants : parseDocWith_Invariants) (u0 : DocRec) (newValue : String) (u0Valid : DocRec.Invariant u0)", app_lean)
             self.assertIn("def DotSegGrammar (input : String) : Prop :=", app_lean)
@@ -2352,7 +2352,7 @@ class TestOptionalBareLean(unittest.TestCase):
     """Verify bare `lean` is optional whenever any other `lean-*` attribute (except `lean-ignore`) is present."""
 
     def test_optional_bare_lean_compiles_and_ignores_non_opted_prose(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <h2 id="s-set" lean-kind="set" lean-type="Char">Heading Opt-In</h2>
 <p>An <dfn export id="alpha-rune">alpha rune</dfn> is U+0061 (a).</p>
@@ -2398,7 +2398,7 @@ class TestOptionalBareLean(unittest.TestCase):
 """,
             extra_meta="Lean-Namespace: SynthOpt\n",
         )
-        lean_code, manifest, _html = compile_spec_text(bs)
+        lean_code, manifest, _html = compile_spec_text(bs_source)
         for expected in (
             "def isAlphaRune",
             "def isDirectRune",
@@ -2428,13 +2428,13 @@ class TestPackagingAndCliResolution(unittest.TestCase):
         self.assertEqual(data["tool"]["setuptools"]["packages"]["find"]["include"], ["b2l*"])
 
     def test_resolve_bikeshed_modes(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="b2l_cli_res_") as tmp:
-            tmp_path = Path(tmp)
-            patched_root = tmp_path / "patched_repo"
+        with tempfile.TemporaryDirectory(prefix="b2l_cli_res_") as temp_dir:
+            temp_path = Path(temp_dir)
+            patched_root = temp_path / "patched_repo"
             (patched_root / "bikeshed").mkdir(parents=True)
             (patched_root / "bikeshed" / "lean.py").write_text("# stub\n", encoding="utf-8")
 
-            unpatched_root = tmp_path / "unpatched_repo"
+            unpatched_root = temp_path / "unpatched_repo"
             (unpatched_root / "bikeshed").mkdir(parents=True)
 
             # 1. Active environment already provides patched `bikeshed`: ZERO `sys.path` mutation.
@@ -2455,38 +2455,38 @@ class TestPackagingAndCliResolution(unittest.TestCase):
                 b2l_cli._resolve_bikeshed(unpatched_root)
 
             # 3. `spec is None` with valid sibling `../bikeshed/bikeshed/lean.py`: prepends sibling fallback.
-            checkout_parent = tmp_path / "workspace"
-            sibling_bs = checkout_parent / "bikeshed"
-            pkg_root = checkout_parent / "bikeshed2lean"
-            (sibling_bs / "bikeshed").mkdir(parents=True)
-            (sibling_bs / "bikeshed" / "lean.py").write_text("# stub\n", encoding="utf-8")
-            pkg_root.mkdir(parents=True)
+            checkout_parent = temp_path / "workspace"
+            sibling_bs_source = checkout_parent / "bikeshed"
+            package_root = checkout_parent / "bikeshed2lean"
+            (sibling_bs_source / "bikeshed").mkdir(parents=True)
+            (sibling_bs_source / "bikeshed" / "lean.py").write_text("# stub\n", encoding="utf-8")
+            package_root.mkdir(parents=True)
             with mock.patch.object(sys, "path", list(orig_path)) as fake_path, mock.patch.object(
                 importlib.util, "find_spec", return_value=None
             ):
-                b2l_cli._resolve_bikeshed(None, package_root=pkg_root)
-                self.assertEqual(fake_path[0], str(sibling_bs.resolve()))
+                b2l_cli._resolve_bikeshed(None, package_root=package_root)
+                self.assertEqual(fake_path[0], str(sibling_bs_source.resolve()))
 
             # 4. `spec is None` with no sibling checkout: clear error recommending `pip install -e /path/to/patched-bikeshed -e .`.
-            isolated_pkg = tmp_path / "isolated" / "bikeshed2lean"
-            isolated_pkg.mkdir(parents=True)
+            isolated_package = temp_path / "isolated" / "bikeshed2lean"
+            isolated_package.mkdir(parents=True)
             with mock.patch.object(importlib.util, "find_spec", return_value=None):
-                with self.assertRaises(b2l_cli.BikeshedResolutionError) as ctx:
-                    b2l_cli._resolve_bikeshed(None, package_root=isolated_pkg)
-                self.assertIn("pip install -e /path/to/patched-bikeshed -e .", str(ctx.exception))
-                self.assertIn("--bikeshed-dir", str(ctx.exception))
+                with self.assertRaises(b2l_cli.BikeshedResolutionError) as error_context:
+                    b2l_cli._resolve_bikeshed(None, package_root=isolated_package)
+                self.assertIn("pip install -e /path/to/patched-bikeshed -e .", str(error_context.exception))
+                self.assertIn("--bikeshed-dir", str(error_context.exception))
 
             # 5. Active environment provides unpatched `bikeshed`: clear error + exit 1 in `main()`.
             unpatched_spec = importlib.machinery.ModuleSpec("bikeshed", loader=None, is_package=True)
             unpatched_spec.submodule_search_locations = [str(unpatched_root / "bikeshed")]
-            stderr_buf = io.StringIO()
+            stderr_buffer = io.StringIO()
             with mock.patch.object(importlib.util, "find_spec", return_value=unpatched_spec), mock.patch.object(
-                sys, "stderr", stderr_buf
+                sys, "stderr", stderr_buffer
             ):
-                rc = b2l_cli.main(["--input", "a.bs", "--output", "a.lean"])
-                self.assertEqual(rc, 1)
-                self.assertIn("unpatched `bikeshed`", stderr_buf.getvalue())
-                self.assertIn("pip install -e /path/to/patched-bikeshed -e .", stderr_buf.getvalue())
+                exit_code = b2l_cli.main(["--input", "a.bs", "--output", "a.lean"])
+                self.assertEqual(exit_code, 1)
+                self.assertIn("unpatched `bikeshed`", stderr_buffer.getvalue())
+                self.assertIn("pip install -e /path/to/patched-bikeshed -e .", stderr_buffer.getvalue())
 
 
 class TestPass7ImplicitImportsAndManualManifests(unittest.TestCase):
@@ -2500,13 +2500,13 @@ class TestPass7ImplicitImportsAndManualManifests(unittest.TestCase):
 """,
             extra_meta="Lean-Namespace: SynthImp\n",
         )
-        lean1, man1, _ = compile_spec_text(bs_implicit)
+        lean1, manifest1, _ = compile_spec_text(bs_implicit)
         self.assertTrue(lean1.startswith("module\n\npublic import Bikeshed2Lean\n"))
         self.assertEqual(lean1.count("public import Bikeshed2Lean"), 1)
         self.assertEqual(lean1.count("open Bikeshed2Lean"), 1)
         self.assertIn("@[expose] public section\n", lean1)
         self.assertTrue(lean1.endswith("\nend\n"))
-        self.assertEqual(man1["imports"], ["Bikeshed2Lean"])
+        self.assertEqual(manifest1["imports"], ["Bikeshed2Lean"])
 
         bs_explicit = make_spec(
             """
@@ -2528,11 +2528,11 @@ class TestPass7ImplicitImportsAndManualManifests(unittest.TestCase):
                 "Lean-Import: Extra.Mod https://example.test/extra main\n"
             ),
         )
-        lean2, man2, _ = compile_spec_text(bs_explicit)
+        lean2, manifest2, _ = compile_spec_text(bs_explicit)
         self.assertEqual(lean2.count("public import Bikeshed2Lean"), 1)
         self.assertEqual(lean2.count("public import Extra.Mod"), 1)
         self.assertIn("module\n\npublic import Bikeshed2Lean\npublic import Extra.Mod\n", lean2)
-        self.assertEqual(man2["imports"], ["Bikeshed2Lean", "Extra.Mod"])
+        self.assertEqual(manifest2["imports"], ["Bikeshed2Lean", "Extra.Mod"])
         typecheck_lean(lean1)
 
     def test_hand_authored_external_manifest_ergonomics(self) -> None:
@@ -2549,7 +2549,7 @@ class TestPass7ImplicitImportsAndManualManifests(unittest.TestCase):
                 },
             },
         }
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <pre class="anchors">
 urlPrefix: https://example.test/ext-codec/; spec: ext-codec; type: dfn;
@@ -2565,15 +2565,15 @@ urlPrefix: https://example.test/ext-codec/; spec: ext-codec; type: dfn;
             extra_meta="Lean-Namespace: SynthExt\n",
         )
         with tempfile.TemporaryDirectory() as td:
-            mpath = Path(td) / "ext-codec.lean-manifest.json"
-            mpath.write_text(json.dumps(ext_manifest, indent=2), encoding="utf-8")
-            lean_code, _manifest, _ = compile_spec_text(bs, import_manifests=[mpath])
+            manifest_path = Path(td) / "ext-codec.lean-manifest.json"
+            manifest_path.write_text(json.dumps(ext_manifest, indent=2), encoding="utf-8")
+            lean_code, _manifest, _ = compile_spec_text(bs_source, import_manifests=[manifest_path])
             self.assertIn("ExtCodec.transform input 5", lean_code)
             prelude = "@[expose] public section\nnamespace ExtCodec\ndef transform (s : String) (_limit : Nat) : String := s\nend ExtCodec\nend\n"
             typecheck_lean(lean_code.replace("public import Bikeshed2Lean\n", "public import Bikeshed2Lean\n\n" + prelude))
 
     def test_derived_module_and_auto_prelude_import(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <h2 id="s1" lean-kind="const" lean-type="Nat">Nums</h2>
 <p>The <dfn export id="c-one">magic one</dfn> is 1.</p>
@@ -2586,7 +2586,7 @@ urlPrefix: https://example.test/ext-codec/; spec: ext-codec; type: dfn;
             out_lean = out_dir / "Generated.lean"
 
             # Without sibling Prelude.lean: derived module is SynthAuto.Generated and Prelude is NOT imported.
-            lean_no_pre, man_no_pre, html_no_pre = compile_spec_text(bs, output_path=out_lean)
+            lean_no_pre, man_no_pre, html_no_pre = compile_spec_text(bs_source, output_path=out_lean)
             self.assertEqual(man_no_pre["module"], "SynthAuto.Generated")
             self.assertEqual(man_no_pre["imports"], ["Bikeshed2Lean"])
             self.assertEqual(man_no_pre["symbols"]["c-one"]["data_lean_attrs"]["data-lean-module"], "SynthAuto.Generated")
@@ -2596,14 +2596,14 @@ urlPrefix: https://example.test/ext-codec/; spec: ext-codec; type: dfn;
 
             # A legacy sibling Manual.lean alone must NOT trigger automatic import.
             (out_dir / "Manual.lean").write_text("module\nnamespace SynthAuto\nend SynthAuto\n", encoding="utf-8")
-            lean_legacy, man_legacy, _ = compile_spec_text(bs, output_path=out_lean)
+            lean_legacy, man_legacy, _ = compile_spec_text(bs_source, output_path=out_lean)
             self.assertEqual(man_legacy["imports"], ["Bikeshed2Lean"])
             self.assertNotIn("SynthAuto.Manual", lean_legacy)
             self.assertNotIn("SynthAuto.Prelude", lean_legacy)
 
             # With sibling Prelude.lean: SynthAuto.Prelude is auto-imported after Lean-Import entries.
             (out_dir / "Prelude.lean").write_text("module\nnamespace SynthAuto\nend SynthAuto\n", encoding="utf-8")
-            lean_with_pre, man_with_pre, _ = compile_spec_text(bs, output_path=out_lean)
+            lean_with_pre, man_with_pre, _ = compile_spec_text(bs_source, output_path=out_lean)
             self.assertEqual(man_with_pre["imports"], ["Bikeshed2Lean", "SynthAuto.Prelude"])
             self.assertIn("module\n\npublic import Bikeshed2Lean\npublic import SynthAuto.Prelude\n", lean_with_pre)
 
@@ -2638,7 +2638,7 @@ class TestTier1AttributeRemovalInferences(unittest.TestCase):
     """End-to-end synthetic tests for prose/DOM inferences replacing the 19 removed Lean attributes."""
 
     def test_measure_grammar_converse_alias_transitive_parse_and_dfnless_p(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section lean>
 <h2>Inferred Constructs</h2>
@@ -2697,7 +2697,7 @@ class TestTier1AttributeRemovalInferences(unittest.TestCase):
             shortname="tier1-infer",
             extra_meta="Lean-Namespace: Tier1Infer\n",
         )
-        lean_code, manifest, _ = compile_spec_text(bs, source_name="tier1-infer.bs")
+        lean_code, manifest, _ = compile_spec_text(bs_source, source_name="tier1-infer.bs")
         self.assertIn("def ValidChunks (chunkMeasure : Nat) (input : String) : Prop :=", lean_code)
         self.assertIn("def ValidChunksAndQuad (chunkMeasure : Nat) (input : String) : Prop :=", lean_code)
         self.assertIn("ValidChunks (chunkMeasure - 2)", lean_code)
@@ -2742,17 +2742,17 @@ end Tier1Infer
             ('data-lean-env-type="MyEnv"', '<div algorithm data-lean-env-type="MyEnv"><p>x</p></div>'),
         ]
         for label, snippet in removed_attrs:
-            bs = make_spec(f"<section lean>\n<h2>Removed</h2>\n<p>{snippet}</p>\n</section>\n", extra_meta="Lean-Namespace: BadAttr\n")
+            bs_source = make_spec(f"<section lean>\n<h2>Removed</h2>\n<p>{snippet}</p>\n</section>\n", extra_meta="Lean-Namespace: BadAttr\n")
             with self.subTest(attr=label):
                 with self.assertRaises(CompileError):
-                    compile_spec_text(bs, source_name="removed.bs")
+                    compile_spec_text(bs_source, source_name="removed.bs")
 
 
 class TestTier2Inferences(unittest.TestCase):
     """End-to-end tests for Pass 15 Tier 2 inferences and explicit-override precedence."""
 
     def test_all_seven_tier2_inferences_and_overrides(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section lean>
 <h2>Types and Sets</h2>
@@ -2937,7 +2937,7 @@ A [=box rec=] <dfn export id="p-box-not-special" lean-name="BoxRec.isNotSpecial"
             shortname="tier2-demo",
             extra_meta="Lean-Namespace: Tier2Demo\n",
         )
-        lean_code, manifest, _ = compile_spec_text(bs, source_name="tier2-demo.bs")
+        lean_code, manifest, _ = compile_spec_text(bs_source, source_name="tier2-demo.bs")
 
         # 1. lean-kind inferred across struct, sum, set-family, set, const, lookup-table, enum, predicate, alias, algorithm
         self.assertEqual(manifest["symbols"]["t-box"]["kind"], "struct")
@@ -3019,12 +3019,12 @@ end Tier2Demo
         )
 
     def test_state_machine_env_type_derived_from_state_type(self) -> None:
-        for state_ty, expected_env in (
+        for state_type, expected_env in (
             ("WidgetParserState", "WidgetParserEnv"),
             ("WidgetMode", "WidgetModeEnv"),
             ("State", "StateEnv"),
         ):
-            bs = make_spec(
+            bs_source = make_spec(
                 f"""
 <section lean>
 <h2>Env Derivation</h2>
@@ -3032,7 +3032,7 @@ end Tier2Demo
   <tr><td><dfn id="d-err">bad-char</dfn></td></tr>
 </table>
 <p>The <dfn id="d-c" lean-kind="const" lean-manual="c">c</dfn> is the current code point.</p>
-<div algorithm="run-deriv" lean-name="runDeriv" lean-state-type="{state_ty}">
+<div algorithm="run-deriv" lean-name="runDeriv" lean-state-type="{state_type}">
 <p>The <dfn export id="d-sm">deriv parser</dfn> takes a string <var>input</var>:</p>
 <ol>
   <li>Let <var>buffer</var> be the empty string.</li>
@@ -3059,9 +3059,9 @@ end Tier2Demo
                 shortname="env-deriv",
                 extra_meta="Lean-Namespace: EnvDeriv\n",
             )
-            with self.subTest(state_type=state_ty):
-                lean_code, _, _ = compile_spec_text(bs, source_name="env-deriv.bs")
-                self.assertIn(f"inductive {state_ty} where", lean_code)
+            with self.subTest(state_type=state_type):
+                lean_code, _, _ = compile_spec_text(bs_source, source_name="env-deriv.bs")
+                self.assertIn(f"inductive {state_type} where", lean_code)
                 self.assertIn(f"structure {expected_env} where", lean_code)
                 self.assertIn(f"Bikeshed2Lean.StateMachineResult DerivErr {expected_env}", lean_code)
 
@@ -3197,10 +3197,10 @@ class TestStrictSpecAgnosticism(unittest.TestCase):
         bs_lean_path: Path | None = None
         bs_spec = importlib.util.find_spec("bikeshed")
         if bs_spec is not None and bs_spec.submodule_search_locations:
-            for loc in bs_spec.submodule_search_locations:
-                cand = Path(loc) / "lean.py"
-                if cand.is_file():
-                    bs_lean_path = cand
+            for location in bs_spec.submodule_search_locations:
+                candidate = Path(location) / "lean.py"
+                if candidate.is_file():
+                    bs_lean_path = candidate
                     break
         if bs_lean_path is None and (BS_DIR / "bikeshed" / "lean.py").is_file():
             bs_lean_path = BS_DIR / "bikeshed" / "lean.py"
@@ -3223,8 +3223,8 @@ class TestStrictSpecAgnosticism(unittest.TestCase):
                 continue
             text = path.read_text(encoding="utf-8")
             for lineno, line in enumerate(text.splitlines(), start=1):
-                for pat, rx in compiled:
-                    if rx.search(line):
+                for pat, pattern in compiled:
+                    if pattern.search(line):
                         violations.append(f"{path}:{lineno} matches /{pat}/: {line.strip()}")
 
         self.assertEqual(violations, [], "Spec-specific identifiers found:\n" + "\n".join(violations))
@@ -3256,27 +3256,27 @@ class TestPass20LakeIntegrationAndNormativeImports(unittest.TestCase):
             ),
         )
         with tempfile.TemporaryDirectory() as td:
-            td_path = Path(td)
+            temp_dir_path = Path(td)
             man_paths: list[Path] = []
-            for ns, sp in (("UpA", "up-a"), ("UpB", "up-b"), ("UpC", "up-c")):
-                mp = td_path / f"{sp}.lean-manifest.json"
-                mp.write_text(
+            for namespace, spec_path in (("UpA", "up-a"), ("UpB", "up-b"), ("UpC", "up-c")):
+                manifest_path = temp_dir_path / f"{spec_path}.lean-manifest.json"
+                manifest_path.write_text(
                     json.dumps(
                         {
                             "schema_version": 1,
-                            "spec": sp,
-                            "base_urls": [f"https://example.test/{sp}/"],
-                            "namespace": ns,
-                            "module": f"{ns}.Generated",
+                            "spec": spec_path,
+                            "base_urls": [f"https://example.test/{spec_path}/"],
+                            "namespace": namespace,
+                            "module": f"{namespace}.Generated",
                             "symbols": {},
                         }
                     ),
                     encoding="utf-8",
                 )
-                man_paths.append(mp)
-            lean_code, man, html = compile_spec_text(bs_root, import_manifests=man_paths)
+                man_paths.append(manifest_path)
+            lean_code, manifest, html = compile_spec_text(bs_root, import_manifests=man_paths)
             self.assertIn('<meta content="formal/lean" name="lean-root">', html)
-            self.assertEqual(man["imports"], ["Bikeshed2Lean", "UpA", "UpB", "UpC"])
+            self.assertEqual(manifest["imports"], ["Bikeshed2Lean", "UpA", "UpB", "UpC"])
             self.assertIn("public import UpA\npublic import UpB\npublic import UpC\n", lean_code)
 
         # Bare single-token `Lean-Import: Foo` must fail closed with CompileError.
@@ -3285,12 +3285,12 @@ class TestPass20LakeIntegrationAndNormativeImports(unittest.TestCase):
             '<p>The <dfn export id="c-one">magic one</dfn> is 1.</p>\n',
             extra_meta="Lean-Namespace: SynthBare\nLean-Import: BarePkg\n",
         )
-        with self.assertRaises(CompileError) as ctx:
+        with self.assertRaises(CompileError) as error_context:
             compile_spec_text(bs_bare)
-        self.assertIn("Lean-Import expects '<Namespace> <git-url> [<rev> [<subDir>]]'", str(ctx.exception))
+        self.assertIn("Lean-Import expects '<Namespace> <git-url> [<rev> [<subDir>]]'", str(error_context.exception))
 
     def test_managed_lakefile_sync_and_check_catches_extra_or_missing_deps(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <pre class="biblio">
 {
@@ -3317,26 +3317,26 @@ class TestPass20LakeIntegrationAndNormativeImports(unittest.TestCase):
             out_man = lean_dir / "synth-lake.lean-manifest.json"
             lakefile = lean_dir / "lakefile.toml"
             bs_path = root / "spec.bs"
-            bs_path.write_text(bs, encoding="utf-8")
+            bs_path.write_text(bs_source, encoding="utf-8")
             lean_dir.mkdir(parents=True)
 
             man_paths: list[Path] = []
-            for ns, sp in (("UpA", "up-a"), ("UpB", "up-b"), ("UpC", "up-c")):
-                mp = root / f"{sp}.lean-manifest.json"
-                mp.write_text(
+            for namespace, spec_path in (("UpA", "up-a"), ("UpB", "up-b"), ("UpC", "up-c")):
+                manifest_path = root / f"{spec_path}.lean-manifest.json"
+                manifest_path.write_text(
                     json.dumps(
                         {
                             "schema_version": 1,
-                            "spec": sp,
-                            "base_urls": [f"https://example.test/{sp}/"],
-                            "namespace": ns,
-                            "module": f"{ns}.Generated",
+                            "spec": spec_path,
+                            "base_urls": [f"https://example.test/{spec_path}/"],
+                            "namespace": namespace,
+                            "module": f"{namespace}.Generated",
                             "symbols": {},
                         }
                     ),
                     encoding="utf-8",
                 )
-                man_paths.append(mp)
+                man_paths.append(manifest_path)
 
             base_lakefile = (
                 'name = "SynthLake"\n'
@@ -3364,8 +3364,8 @@ class TestPass20LakeIntegrationAndNormativeImports(unittest.TestCase):
                     "--manifest-out",
                     str(out_man),
                 ]
-                for mp in man_paths:
-                    cmd.extend(["--import-manifest", str(mp)])
+                for manifest_path in man_paths:
+                    cmd.extend(["--import-manifest", str(manifest_path)])
                 if _NEEDS_BIKESHED_DIR_ARG:
                     cmd.extend(["--bikeshed-dir", str(BS_DIR)])
                 cmd.extend(extra_args)
@@ -3425,8 +3425,8 @@ class TestPass20LakeIntegrationAndNormativeImports(unittest.TestCase):
             self.assertIn(f"MISSING '{BEGIN_DEPS_MARKER}'", res_missing.stderr)
 
             # 5. Explicit --lakefile pointing to a nonexistent path fails closed.
-            res_bad_lf = _run_cli("--lakefile", str(root / "nonexistent-lakefile.toml"))
-            self.assertEqual(res_bad_lf.returncode, 1)
+            bad_lakefile_result = _run_cli("--lakefile", str(root / "nonexistent-lakefile.toml"))
+            self.assertEqual(bad_lakefile_result.returncode, 1)
 
     def test_normative_reference_check_for_lean_imports(self) -> None:
         # Missing normative citation (only informative [[up-core]]) must raise CompileError.
@@ -3444,8 +3444,8 @@ class TestPass20LakeIntegrationAndNormativeImports(unittest.TestCase):
             extra_meta="Lean-Namespace: SynthNorm\nLean-Import: UpCore https://example.test/up-core main\n",
         )
         with tempfile.TemporaryDirectory() as td:
-            mp = Path(td) / "up-core.lean-manifest.json"
-            mp.write_text(
+            manifest_path = Path(td) / "up-core.lean-manifest.json"
+            manifest_path.write_text(
                 json.dumps(
                     {
                         "schema_version": 1,
@@ -3458,23 +3458,23 @@ class TestPass20LakeIntegrationAndNormativeImports(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            with self.assertRaises(CompileError) as ctx:
-                compile_spec_text(bs_informative_only, import_manifests=[mp])
-            self.assertIn("not cited as a normative reference", str(ctx.exception))
+            with self.assertRaises(CompileError) as error_context:
+                compile_spec_text(bs_informative_only, import_manifests=[manifest_path])
+            self.assertIn("not cited as a normative reference", str(error_context.exception))
 
             # Changing to normative [[!up-core]] passes cleanly.
             bs_normative = bs_informative_only.replace(
                 '<p class="note">Informative mention [[up-core]] is not normative.</p>',
                 "<p>Normatively depends on [[!up-core]].</p>",
             )
-            lean_code, _, _ = compile_spec_text(bs_normative, import_manifests=[mp])
+            lean_code, _, _ = compile_spec_text(bs_normative, import_manifests=[manifest_path])
             self.assertIn("public import UpCore\n", lean_code)
 
     def test_lake_manifest_discovery_via_lean_src_path_and_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            ws = Path(td)
-            up_lean = ws / "up_pkg" / "lean"
-            down_lean = ws / "down_pkg" / "lean"
+            workspace = Path(td)
+            up_lean = workspace / "up_pkg" / "lean"
+            down_lean = workspace / "down_pkg" / "lean"
             up_lean.mkdir(parents=True)
             (down_lean / ".lake").mkdir(parents=True)
 
@@ -3511,7 +3511,7 @@ class TestPass20LakeIntegrationAndNormativeImports(unittest.TestCase):
                 json.dumps({"schema_version": 1, "spec": "down-pkg", "namespace": "DownPkg", "symbols": {}}),
                 encoding="utf-8",
             )
-            ext_man = ws / "ext-oracle.lean-manifest.json"
+            ext_man = workspace / "ext-oracle.lean-manifest.json"
             ext_man.write_text(
                 json.dumps(
                     {
@@ -3561,7 +3561,7 @@ class TestPass20LakeIntegrationAndNormativeImports(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            down_bs = make_spec(
+            down_bs_source = make_spec(
                 """
 <pre class="biblio">
 {
@@ -3592,7 +3592,7 @@ urlPrefix: https://example.test/ext-oracle/; spec: ext-oracle; type: dfn;
 
             # Mode 1: Discover UpPkg manifest purely via LEAN_SRC_PATH (with explicit --import-manifest only for ext-oracle).
             lean_via_env, _, _ = compile_spec_text(
-                down_bs,
+                down_bs_source,
                 import_manifests=[ext_man],
                 output_path=out_lean,
                 env={"LEAN_SRC_PATH": f"{up_lean}{os.pathsep}{down_lean}"},
@@ -3601,15 +3601,15 @@ urlPrefix: https://example.test/ext-oracle/; spec: ext-oracle; type: dfn;
             self.assertIn("ExtOracle.check c", lean_via_env)
 
             # Mode 2: Discover UpPkg manifest purely via lake-manifest.json + .lake/package-overrides.json (empty LEAN_SRC_PATH).
-            lean_via_ov, _, _ = compile_spec_text(
-                down_bs,
+            lean_via_override, _, _ = compile_spec_text(
+                down_bs_source,
                 import_manifests=[ext_man],
                 output_path=out_lean,
                 lakefile_path=lakefile,
                 env={"LEAN_SRC_PATH": ""},
             )
-            self.assertIn("UpPkg.isUpDigit", lean_via_ov)
-            self.assertIn("ExtOracle.check c", lean_via_ov)
+            self.assertIn("UpPkg.isUpDigit", lean_via_override)
+            self.assertIn("ExtOracle.check c", lean_via_override)
 
 
 class TestPass22SumAndFullStructInvariants(unittest.TestCase):
@@ -3617,8 +3617,8 @@ class TestPass22SumAndFullStructInvariants(unittest.TestCase):
 
     def test_sum_and_full_struct_invariants_with_non_default_invariant_and_setters(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            tdp = Path(td)
-            core_bs = make_spec(
+            temp_dir_path = Path(td)
+            core_bs_source = make_spec(
                 """
 <h2 id="core-sets" lean>Core Sets</h2>
 <p>A <dfn export id="core-alpha" lean-kind="set" lean-type="Char">core alpha</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive, or in the range U+0041 (A) to U+005A (Z), inclusive.</p>
@@ -3632,11 +3632,11 @@ class TestPass22SumAndFullStructInvariants(unittest.TestCase):
                 shortname="corelib",
                 extra_meta="Lean-Namespace: CoreLib\n",
             )
-            core_lean, core_manifest, _ = compile_spec_text(core_bs)
-            core_man_path = tdp / "corelib.lean-manifest.json"
+            core_lean, core_manifest, _ = compile_spec_text(core_bs_source)
+            core_man_path = temp_dir_path / "corelib.lean-manifest.json"
             core_man_path.write_text(json.dumps(core_manifest, indent=2), encoding="utf-8")
 
-            app_bs = make_spec(
+            app_bs_source = make_spec(
                 """
 <pre class="biblio">
 {
@@ -3795,7 +3795,7 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
                 shortname="proto",
                 extra_meta="Lean-Namespace: Proto\n",
             )
-            app_lean, app_manifest, _ = compile_spec_text(app_bs, import_manifests=[core_man_path])
+            app_lean, app_manifest, _ = compile_spec_text(app_bs_source, import_manifests=[core_man_path])
 
             # 1. Verify sum-type invariant (`Endpoint.Invariant`), topological ordering, and full struct invariant (`PacketRec.Invariant`)
             self.assertIn("def Endpoint.Invariant : Endpoint → Prop", app_lean)
@@ -3823,9 +3823,9 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
 
             # 2. Mid-parse `parsePacketWith_inv` omits `PacketRec.Invariant env.pkt`, keeps `Option.elim base True PacketRec.Invariant`,
             #    `initPre` keeps `Option.elim pkt True PacketRec.Invariant`, and `PostInv` is `(fun _ => True)`.
-            inv_ln = [ln for ln in app_lean.splitlines() if "Option.elim base True PacketRec.Invariant" in ln and "parsePacketWith_stateAssert" in ln]
-            self.assertTrue(inv_ln, app_lean)
-            self.assertNotIn("PacketRec.Invariant env.pkt", inv_ln[0])
+            invariant_lean_name = [lean_line for lean_line in app_lean.splitlines() if "Option.elim base True PacketRec.Invariant" in lean_line and "parsePacketWith_stateAssert" in lean_line]
+            self.assertTrue(invariant_lean_name, app_lean)
+            self.assertNotIn("PacketRec.Invariant env.pkt", invariant_lean_name[0])
             self.assertIn("Option.elim pkt True PacketRec.Invariant", app_lean)
             self.assertIn("(fun _ => True)", app_lean)
 
@@ -3935,7 +3935,7 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
     """Tests for spec-agnostic `Theorem:` compilation, `lean-signature`, `--challenge-out`, `--comparator-out`, and `lake comparator`."""
 
     def test_prose_theorem_compilation_cli_check_html_and_lake_comparator(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section lean>
 <h2>Core Types and Sets</h2>
@@ -4019,14 +4019,14 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             bs_path = root / "thm-demo.bs"
-            bs_path.write_text(bs, encoding="utf-8")
+            bs_path.write_text(bs_source, encoding="utf-8")
             lean_dir = root / "lean"
             gen_path = lean_dir / "ThmDemo" / "Generated.lean"
             manifest_path = lean_dir / "thm-demo.lean-manifest.json"
             challenge_path = lean_dir / "ThmDemo" / "Challenge.lean"
             comparator_path = lean_dir / "comparator.json"
 
-            rc = b2l_cli.main(
+            exit_code = b2l_cli.main(
                 [
                     "--input",
                     str(bs_path),
@@ -4040,7 +4040,7 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
                     str(comparator_path),
                 ]
             )
-            self.assertEqual(rc, 0)
+            self.assertEqual(exit_code, 0)
 
             challenge_text = challenge_path.read_text(encoding="utf-8")
             cmp_data = json.loads(comparator_path.read_text(encoding="utf-8"))
@@ -4053,7 +4053,7 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
             self.assertIn("public section\n", challenge_text)
             self.assertNotIn("axiom ", challenge_text)
 
-            expected_thms = [
+            expected_theorems = [
                 "ThmDemo.tinyString_is_wideString",
                 "ThmDemo.copyText_preserves_tinyString",
                 "ThmDemo.keepText_preserves_tinyString",
@@ -4074,7 +4074,7 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
                 {
                     "challenge_module": "ThmDemo.Challenge",
                     "solution_module": "ThmDemo.Solution",
-                    "theorem_names": expected_thms,
+                    "theorem_names": expected_theorems,
                     "permitted_axioms": ["propext", "Quot.sound", "Classical.choice"],
                 },
             )
@@ -4112,8 +4112,8 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
                 challenge_text,
             )
             # Theorems must NOT pollute `manifest["symbols"]`.
-            for tid in ("thm-sub", "thm-preserve", "thm-list", "thm-codec", "thm-precond", "thm-div-multi"):
-                self.assertNotIn(tid, manifest_data["symbols"])
+            for theorem_id in ("thm-sub", "thm-preserve", "thm-list", "thm-codec", "thm-precond", "thm-div-multi"):
+                self.assertNotIn(theorem_id, manifest_data["symbols"])
 
             # `--check` passes when synchronized, and fails when Challenge.lean or comparator.json drifts.
             check_args = [
@@ -4141,24 +4141,24 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
             self.assertEqual(b2l_cli.main(check_args), 0)
 
             # Verify published HTML has ZERO `data-lean-*` / `bs-lean*` / `lean-*` on `.theorem` and descendants.
-            comp_html = SpecCompiler(content=bs, source_name="thm-demo.bs")
+            html_compiler = SpecCompiler(content=bs_source, source_name="thm-demo.bs")
             try:
-                html_out = comp_html.loaded.spec.serialize() or ""
+                html_out = html_compiler.loaded.spec.serialize() or ""
             finally:
-                comp_html.close()
+                html_compiler.close()
             leaks: list[str] = []
 
             class _HtmlCheck(HTMLParser):
                 def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-                    ad = dict(attrs)
+                    attr_dict = dict(attrs)
                     lean_ks = [
                         k
-                        for k in ad
+                        for k in attr_dict
                         if k in ("data-lean", "bs-lean", "lean")
                         or k.startswith(("data-lean-", "bs-lean-", "lean-"))
                     ]
                     if lean_ks and tag != "dfn":
-                        leaks.append(f"<{tag} id={ad.get('id')!r}>: {lean_ks}")
+                        leaks.append(f"<{tag} id={attr_dict.get('id')!r}>: {lean_ks}")
 
             _HtmlCheck().feed(html_out)
             self.assertEqual(leaks, [])
@@ -4355,34 +4355,34 @@ end ThmDemo
                 encoding="utf-8",
             )
 
-            build_proc = subprocess.run([str(LAKE_BIN), "build"], cwd=lean_dir, capture_output=True, text=True)
-            self.assertEqual(build_proc.returncode, 0, f"lake build failed:\n{build_proc.stdout}\n{build_proc.stderr}")
+            build_process = subprocess.run([str(LAKE_BIN), "build"], cwd=lean_dir, capture_output=True, text=True)
+            self.assertEqual(build_process.returncode, 0, f"lake build failed:\n{build_process.stdout}\n{build_process.stderr}")
 
-            comp_proc = subprocess.run(
+            comparator_process = subprocess.run(
                 [str(LAKE_BIN), "comparator", "--inadvisably-no-sandbox"],
                 cwd=lean_dir,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(
-                comp_proc.returncode,
+                comparator_process.returncode,
                 0,
-                f"lake comparator failed:\n{comp_proc.stdout}\n{comp_proc.stderr}",
+                f"lake comparator failed:\n{comparator_process.stdout}\n{comparator_process.stderr}",
             )
 
             # Adversarial tamper check: replacing one proof in Solution.lean with `sorry` must be rejected (exit 1).
             tampered = solution_code.replace("theorem tok_unique (a b : Nat) (h : a = b) : b = a := h.symm", "theorem tok_unique (a b : Nat) (h : a = b) : b = a := by sorry")
             (lean_dir / "ThmDemo" / "Solution.lean").write_text(tampered, encoding="utf-8")
-            tamper_proc = subprocess.run(
+            tamper_process = subprocess.run(
                 [str(LAKE_BIN), "comparator", "--inadvisably-no-sandbox"],
                 cwd=lean_dir,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(
-                tamper_proc.returncode,
+                tamper_process.returncode,
                 1,
-                f"Expected lake comparator to reject sorry-tampered solution:\n{tamper_proc.stdout}\n{tamper_proc.stderr}",
+                f"Expected lake comparator to reject sorry-tampered solution:\n{tamper_process.stdout}\n{tamper_process.stderr}",
             )
 
     def test_theorem_fail_closed_negative_cases(self) -> None:
@@ -4417,21 +4417,21 @@ end ThmDemo
             (base_defs + '<p class=theorem id="dup-1" lean-name="dup_thm" lean-signature="True">One.</p><p class=theorem id="dup-2" lean-name="dup_thm" lean-signature="True">Two.</p></section>', "Duplicate compiled theorem name"),
         ]
         for body, expected_msg in bad_specs:
-            with self.assertRaises(CompileError) as ctx:
+            with self.assertRaises(CompileError) as error_context:
                 compile_spec_text(make_spec(body, shortname="neg-thm", extra_meta="Lean-Namespace: Neg\n"))
-            self.assertIn(expected_msg, str(ctx.exception))
+            self.assertIn(expected_msg, str(error_context.exception))
 
         # `--challenge-out` without `Lean-Namespace` fails closed.
         no_ns_spec = make_spec('<p class=theorem id="ok-no-ns" lean-name="ok_thm" lean-signature="True">Ok.</p>', shortname="no-ns")
-        comp = SpecCompiler(content=no_ns_spec, source_name="no-ns.bs")
+        compiler = SpecCompiler(content=no_ns_spec, source_name="no-ns.bs")
         try:
-            comp.compile()
+            compiler.compile()
             with self.assertRaises(CompileError):
-                comp.render_challenge()
+                compiler.render_challenge()
             with self.assertRaises(CompileError):
-                comp.build_comparator()
+                compiler.build_comparator()
         finally:
-            comp.close()
+            compiler.close()
 
     def test_theorem_id_enforcement_and_challenge_docstrings(self) -> None:
         base_defs = """
@@ -4448,15 +4448,15 @@ end ThmDemo
             base_defs + '<p class="theorem"><span lean-name="sp_synth" lean-signature="True">Synthesized id on p.</span></p></section>',
         ]
         for body in synth_cases:
-            comp_synth = SpecCompiler(
+            synth_compiler = SpecCompiler(
                 content=make_spec(body, shortname="synth-id", extra_meta="Lean-Namespace: SynthId\n"),
                 source_name="synth-id.bs",
             )
             try:
-                comp_synth.compile()
-                ch_synth = comp_synth.render_challenge()
+                synth_compiler.compile()
+                ch_synth = synth_compiler.render_challenge()
             finally:
-                comp_synth.close()
+                synth_compiler.close()
             self.assertRegex(
                 ch_synth,
                 r"Compiled from `synth-id\.bs`:L\d+ \(`#theorem-[0-9a-f]{8}`\)\.",
@@ -4474,9 +4474,9 @@ end ThmDemo
             (base_defs + '<p class="theorem" id="ok-p2"><span id="" lean-name="sp_empty" lean-signature="True">Empty span id.</span></p></section>', "must be non-empty"),
         ]
         for body, expected_msg in bad_id_cases:
-            with self.assertRaises(CompileError) as ctx:
+            with self.assertRaises(CompileError) as error_context:
                 compile_spec_text(make_spec(body, shortname="neg-id", extra_meta="Lean-Namespace: NegId\n"))
-            self.assertIn(expected_msg, str(ctx.exception), f"Failed for body={body!r}")
+            self.assertIn(expected_msg, str(error_context.exception), f"Failed for body={body!r}")
 
         # Defense-in-depth: `compile_theorems` itself rejects missing or whitespace `.theorem` `id`
         # even if Bikeshed DOM validation was bypassed after loading.
@@ -4493,24 +4493,24 @@ end ThmDemo
             source_name="direct-id.bs",
         )
         try:
-            thms = collect_opted_in_theorems(loaded.root, loaded.ignored_classes)
-            self.assertEqual(len(thms), 1)
-            empty_reg = SymbolRegistry("direct-id", "DirectId", "direct-id.bs")
-            thms[0].set("id", "bad id")
-            with self.assertRaises(CompileError) as ws_ctx:
-                compile_theorems(loaded.root, empty_reg, loaded.ignored_classes, source_name="direct-id.bs", namespace="DirectId")
-            self.assertIn("must not contain whitespace", str(ws_ctx.exception))
-            thms[0].removeAttr("id")
-            with self.assertRaises(CompileError) as miss_ctx:
-                compile_theorems(loaded.root, empty_reg, loaded.ignored_classes, source_name="direct-id.bs", namespace="DirectId")
-            self.assertIn("non-empty 'id' attribute", str(miss_ctx.exception))
+            theorems = collect_opted_in_theorems(loaded.root, loaded.ignored_classes)
+            self.assertEqual(len(theorems), 1)
+            empty_registry = SymbolRegistry("direct-id", "DirectId", "direct-id.bs")
+            theorems[0].set("id", "bad id")
+            with self.assertRaises(CompileError) as ws_error_context:
+                compile_theorems(loaded.root, empty_registry, loaded.ignored_classes, source_name="direct-id.bs", namespace="DirectId")
+            self.assertIn("must not contain whitespace", str(ws_error_context.exception))
+            theorems[0].removeAttr("id")
+            with self.assertRaises(CompileError) as missing_error_context:
+                compile_theorems(loaded.root, empty_registry, loaded.ignored_classes, source_name="direct-id.bs", namespace="DirectId")
+            self.assertIn("non-empty 'id' attribute", str(missing_error_context.exception))
         finally:
             loaded.spec.close()
 
         # Positive docstring tests: short (<=96), long (>96 wrapped), empty prose, bare `<code>`
         # (including backticks), `<code><a>` / `<code><var>` un-backticked, `/-` / `-/` escaping,
         # child-id preference vs container-id inheritance, ignored children, and direct `<div class=theorem>`.
-        doc_bs = make_spec(
+        doc_bs_source = make_spec(
             base_defs
             + """
 <p class="theorem" id="thm-short" lean-name="short_thm" lean-signature="True">Bare <code>alpha</code>, tick <code>a`b</code>, linked <code><a>a rune</a></code>, var <code><var>x</var></code>, delims /- and -/ and /-/ ( ok ) . <span lean-ignore>Ignored tail.</span></p>
@@ -4532,63 +4532,63 @@ end ThmDemo
             shortname="doc-thm",
             extra_meta="Lean-Namespace: DocThm\n",
         )
-        comp = SpecCompiler(content=doc_bs, source_name="doc-thm.bs")
+        compiler = SpecCompiler(content=doc_bs_source, source_name="doc-thm.bs")
         try:
-            comp.compile()
-            ch = comp.render_challenge()
+            compiler.compile()
+            challenge_text = compiler.render_challenge()
         finally:
-            comp.close()
+            compiler.close()
 
         # Short prose (<= 96 chars? Let's verify exact rendered prose and delimiters!)
-        self.assertIn("Bare `alpha`, tick `` a`b ``, linked a rune, var x, delims / - and - / and / - / (ok).", ch)
-        self.assertNotIn("Ignored tail", ch)
-        self.assertNotIn("Informative note skipped", ch)
+        self.assertIn("Bare `alpha`, tick `` a`b ``, linked a rune, var x, delims / - and - / and / - / (ok).", challenge_text)
+        self.assertNotIn("Ignored tail", challenge_text)
+        self.assertNotIn("Informative note skipped", challenge_text)
         # Ensure zero unescaped `/-` or `-/` inside docstring prose bodies.
-        for block in re.findall(r"/--([\s\S]*?)-/", ch):
+        for block in re.findall(r"/--([\s\S]*?)-/", challenge_text):
             self.assertNotIn("/-", block, f"Unescaped `/-` in doc comment:\n{block}")
             self.assertNotIn("-/", block, f"Unescaped `-/` in doc comment:\n{block}")
         # Short prose uses two-line `/-- <prose>\nCompiled from ... -/`.
         self.assertRegex(
-            ch,
+            challenge_text,
             r"/-- Bare `alpha`, tick `` a`b ``, linked a rune, var x, delims / - and - / and / - / \(ok\)\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#thm-short`\)\. -/\npublic theorem short_thm",
         )
         # Long prose (> 96 chars) wraps at <= 96 chars with `/--\n...\n\nCompiled from ...\n-/`.
-        m_long = re.search(
+        long_match = re.search(
             r"/--\n(?P<body>[\s\S]*?)\n\nCompiled from `doc-thm\.bs`:L\d+ \(`#thm-long`\)\.\n-/\npublic theorem long_thm",
-            ch,
+            challenge_text,
         )
-        self.assertIsNotNone(m_long, f"Expected wrapped multiline docstring for long_thm:\n{ch}")
-        assert m_long is not None
-        body_lines = m_long.group("body").splitlines()
+        self.assertIsNotNone(long_match, f"Expected wrapped multiline docstring for long_thm:\n{challenge_text}")
+        assert long_match is not None
+        body_lines = long_match.group("body").splitlines()
         self.assertGreater(len(body_lines), 1)
-        for bl in body_lines:
-            self.assertLessEqual(len(bl), 96, f"Wrapped docstring line exceeded 96 chars: {bl!r}")
+        for theorem_block in body_lines:
+            self.assertLessEqual(len(theorem_block), 96, f"Wrapped docstring line exceeded 96 chars: {theorem_block!r}")
         # Empty prose uses single-line `/-- Compiled from ... -/`.
         self.assertRegex(
-            ch,
+            challenge_text,
             r"/-- Compiled from `doc-thm\.bs`:L\d+ \(`#thm-empty`\)\. -/\npublic theorem empty_thm",
         )
         # Multi-<span> paragraph retains full `<p>` prose for both spans; child `id` overrides container `id`,
         # while child without `id` inherits container `id`.
         self.assertRegex(
-            ch,
+            challenge_text,
             r"/-- Prefix with `token`: first and second\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#sp-own`\)\. -/\npublic theorem span_own_id",
         )
         self.assertRegex(
-            ch,
+            challenge_text,
             r"/-- Prefix with `token`: first and second\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#thm-parent-span`\)\. -/\npublic theorem span_inherit_id",
         )
         self.assertRegex(
-            ch,
+            challenge_text,
             r"/-- Item with own id\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#li-own`\)\. -/\npublic theorem li_own_id",
         )
         self.assertRegex(
-            ch,
+            challenge_text,
             r"/-- Item inheriting container id\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#thm-div-inherit`\)\. -/\npublic theorem li_inherit_id",
         )
         # Direct `<div class=theorem lean-signature=...>` extracts prose across `<p>` children without fusing them.
         self.assertRegex(
-            ch,
+            challenge_text,
             r"/-- First direct paragraph\. Second direct paragraph with `/ -`\.\nCompiled from `doc-thm\.bs`:L\d+ \(`#thm-div-direct`\)\. -/\npublic theorem div_direct_sig",
         )
 
@@ -4693,10 +4693,10 @@ class TestPass24HtmlParityAndWarningAsError(unittest.TestCase):
                 "no matching anonymous <div data-algorithm>",
             ),
         ]
-        for html, manifest, thm_cls, expected in negative_cases:
-            with self.assertRaises(CompileError) as ctx:
-                check_html_reflection_parity(html, manifest, source_name="neg.bs", theorem_class=thm_cls)
-            self.assertIn(expected, str(ctx.exception), f"For HTML {html!r}, got: {ctx.exception}")
+        for html, manifest, theorem_class, expected in negative_cases:
+            with self.assertRaises(CompileError) as error_context:
+                check_html_reflection_parity(html, manifest, source_name="neg.bs", theorem_class=theorem_class)
+            self.assertIn(expected, str(error_context.exception), f"For HTML {html!r}, got: {error_context.exception}")
 
     def test_lakefile_enables_warning_as_error(self) -> None:
         lakefile = (LEAN_DIR / "lakefile.toml").read_text(encoding="utf-8")
@@ -4704,7 +4704,7 @@ class TestPass24HtmlParityAndWarningAsError(unittest.TestCase):
         self.assertEqual(data.get("leanOptions", {}).get("warningAsError"), True)
 
     def test_invariant_heading_ignore_and_plain_markdown_outside_opted_section(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <h2 id="s-types" lean>Types</h2>
 <p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
@@ -4726,7 +4726,7 @@ Invariant: A <a for=/>box</a>'s <a for=box>label</a> dances merrily in the rain.
             shortname="inv-scope",
             extra_meta="Lean-Namespace: InvScope\n",
         )
-        lean_code, _, _ = compile_spec_text(bs, source_name="inv-scope.bs")
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="inv-scope.bs")
         self.assertIn("def BoxRec.Invariant (record : BoxRec) : Prop :=", lean_code)
         self.assertIn('record.label ≠ ""', lean_code)
         self.assertNotIn("dances", lean_code)
@@ -4734,24 +4734,24 @@ Invariant: A <a for=/>box</a>'s <a for=box>label</a> dances merrily in the rain.
 
         # Scoped `lean-params` without `lean-kind` surfaces cleanly as CompileError.
         bad_scope = make_spec('<h2 lean-params="(c : Char)">Bad</h2>\n', shortname="bad-sc", extra_meta="Lean-Namespace: BadSc\n")
-        with self.assertRaises(CompileError) as ctx:
+        with self.assertRaises(CompileError) as error_context:
             compile_spec_text(bad_scope, source_name="bad-sc.bs")
-        self.assertIn("Scoped 'lean-params' on <h2> requires an active 'lean-kind'", str(ctx.exception))
+        self.assertIn("Scoped 'lean-params' on <h2> requires an active 'lean-kind'", str(error_context.exception))
 
 
 class TestPass27DefaultPathsAndTerminationShorthand(unittest.TestCase):
     """Tests for T1 metadata-derived default CLI paths and T2 `Note: Termination:` shorthand."""
 
     def test_default_output_paths_from_metadata_with_and_without_theorems(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
             # 1. Starter spec without theorems, default Lean-Root (`lean`), sibling Prelude.lean
             starter_dir = root / "starter"
             starter_dir.mkdir()
             (starter_dir / "lean" / "ToyDef").mkdir(parents=True)
             (starter_dir / "lean" / "ToyDef" / "Prelude.lean").write_text("module\n", encoding="utf-8")
-            starter_bs = starter_dir / "toy-def.bs"
-            starter_bs.write_text(
+            starter_bs_source = starter_dir / "toy-def.bs"
+            starter_bs_source.write_text(
                 make_spec(
                     """
 <section id="s-sets" lean>
@@ -4764,7 +4764,7 @@ class TestPass27DefaultPathsAndTerminationShorthand(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            self.assertEqual(b2l_cli.main(["--input", str(starter_bs)]), 0)
+            self.assertEqual(b2l_cli.main(["--input", str(starter_bs_source)]), 0)
             gen_path = starter_dir / "lean" / "ToyDef" / "Generated.lean"
             man_path = starter_dir / "lean" / "toy-def.lean-manifest.json"
             ch_path = starter_dir / "lean" / "ToyDef" / "Challenge.lean"
@@ -4774,69 +4774,69 @@ class TestPass27DefaultPathsAndTerminationShorthand(unittest.TestCase):
             self.assertFalse(ch_path.exists())
             self.assertFalse(cmp_path.exists())
             self.assertIn("public import ToyDef.Prelude", gen_path.read_text(encoding="utf-8"))
-            self.assertEqual(b2l_cli.main(["--input", str(starter_bs), "--check"]), 0)
+            self.assertEqual(b2l_cli.main(["--input", str(starter_bs_source), "--check"]), 0)
 
             # Explicit `--output` only writes `--output` (backward compatible).
             explicit_out = starter_dir / "custom" / "OnlyOut.lean"
-            self.assertEqual(b2l_cli.main(["--input", str(starter_bs), "--output", str(explicit_out)]), 0)
+            self.assertEqual(b2l_cli.main(["--input", str(starter_bs_source), "--output", str(explicit_out)]), 0)
             self.assertTrue(explicit_out.is_file())
             self.assertFalse((starter_dir / "custom" / "toy-def.lean-manifest.json").exists())
 
             # 2. Spec with custom `Lean-Root: formal` and an opted-in theorem emits Challenge.lean & comparator.json.
-            thm_dir = root / "thm"
-            thm_dir.mkdir()
-            thm_bs = thm_dir / "toy-thm.bs"
-            thm_body = """
+            theorem_dir = root / "thm"
+            theorem_dir.mkdir()
+            theorem_bs_source = theorem_dir / "toy-thm.bs"
+            theorem_body = """
 <section id="s-sets" lean>
 <h2>Sets</h2>
 <p>A <dfn export id="c-a">tiny digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
 <p>A <dfn export id="c-b">wide digit</dfn> is a code point in the range U+0030 (0) to U+0046 (F), inclusive.</p>
 </section>
 """
-            thm_bs.write_text(
+            theorem_bs_source.write_text(
                 make_spec(
-                    thm_body
+                    theorem_body
                     + '<p class="theorem" id="thm-tiny-wide" lean>Every <a>tiny digit</a> is a <a>wide digit</a>.</p>\n',
                     shortname="toy-thm",
                     extra_meta="Lean-Namespace: ToyThm\nLean-Root: formal\n",
                 ),
                 encoding="utf-8",
             )
-            self.assertEqual(b2l_cli.main(["--input", str(thm_bs)]), 0)
-            f_gen = thm_dir / "formal" / "ToyThm" / "Generated.lean"
-            f_man = thm_dir / "formal" / "toy-thm.lean-manifest.json"
-            f_ch = thm_dir / "formal" / "ToyThm" / "Challenge.lean"
-            f_cmp = thm_dir / "formal" / "comparator.json"
-            self.assertTrue(f_gen.is_file())
-            self.assertTrue(f_man.is_file())
-            self.assertTrue(f_ch.is_file())
-            self.assertTrue(f_cmp.is_file())
-            self.assertEqual(b2l_cli.main(["--input", str(thm_bs), "--check"]), 0)
+            self.assertEqual(b2l_cli.main(["--input", str(theorem_bs_source)]), 0)
+            generated_file = theorem_dir / "formal" / "ToyThm" / "Generated.lean"
+            manifest_file = theorem_dir / "formal" / "toy-thm.lean-manifest.json"
+            challenge_file = theorem_dir / "formal" / "ToyThm" / "Challenge.lean"
+            comparator_file = theorem_dir / "formal" / "comparator.json"
+            self.assertTrue(generated_file.is_file())
+            self.assertTrue(manifest_file.is_file())
+            self.assertTrue(challenge_file.is_file())
+            self.assertTrue(comparator_file.is_file())
+            self.assertEqual(b2l_cli.main(["--input", str(theorem_bs_source), "--check"]), 0)
 
             # Removing the theorem while Challenge.lean/comparator.json exist on disk still triggers `--check` drift.
-            thm_bs.write_text(
+            theorem_bs_source.write_text(
                 make_spec(
-                    thm_body,
+                    theorem_body,
                     shortname="toy-thm",
                     extra_meta="Lean-Namespace: ToyThm\nLean-Root: formal\n",
                 ),
                 encoding="utf-8",
             )
-            self.assertEqual(b2l_cli.main(["--input", str(thm_bs), "--check"]), 1)
+            self.assertEqual(b2l_cli.main(["--input", str(theorem_bs_source), "--check"]), 1)
 
             # 3. Missing Lean-Namespace with omitted `--output` fails closed.
-            no_ns_bs = root / "no-ns.bs"
-            no_ns_bs.write_text(
+            no_namespace_bs_source = root / "no-ns.bs"
+            no_namespace_bs_source.write_text(
                 make_spec(
                     '<p><dfn export id="x" lean>tiny digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>\n',
                     shortname="no-ns",
                 ),
                 encoding="utf-8",
             )
-            self.assertEqual(b2l_cli.main(["--input", str(no_ns_bs)]), 1)
+            self.assertEqual(b2l_cli.main(["--input", str(no_namespace_bs_source)]), 1)
 
     def test_markdown_note_termination_shorthand_compiles_and_typechecks(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section id="s-alg" lean>
 <h2>Loop</h2>
@@ -4866,7 +4866,7 @@ class TestPass27DefaultPathsAndTerminationShorthand(unittest.TestCase):
             shortname="note-term",
             extra_meta="Lean-Namespace: NoteTerm\n",
         )
-        lean_code, _, _ = compile_spec_text(bs, source_name="note-term.bs")
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="note-term.bs")
         self.assertIn("def skipPrefix", lean_code)
         typecheck_lean(lean_code)
 
@@ -4875,7 +4875,7 @@ class TestPass29StringLikeValueTypeNarrowing(unittest.TestCase):
     """Pass 29: `StringLike.toString` and flow-sensitive `value_type == \"String\"` narrowing."""
 
     def test_early_return_guard_narrows_string_like_to_string_and_typechecks(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section id="s-narrow" lean>
 <h2>Value-Type String Narrowing</h2>
@@ -4944,7 +4944,7 @@ class TestPass29StringLikeValueTypeNarrowing(unittest.TestCase):
             shortname="narrow-str",
             extra_meta="Lean-Namespace: NarrowStr\n",
         )
-        lean_code, manifest, _ = compile_spec_text(bs, source_name="narrow-str.bs")
+        lean_code, manifest, _ = compile_spec_text(bs_source, source_name="narrow-str.bs")
 
         self.assertEqual(manifest["symbols"]["p-valid-text"]["value_type"], "String")
         self.assertIn("def cleanEntry (x : RawText) : Bool :=", lean_code)
@@ -5005,7 +5005,7 @@ end NarrowStr
         )
 
     def test_declarative_and_header_refined_return_types_inferred_without_lean_ret(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section id="s-refret" lean>
 <h2>Inferred Refined Return Types</h2>
@@ -5041,7 +5041,7 @@ end NarrowStr
             shortname="ref-ret",
             extra_meta="Lean-Namespace: RefRet\n",
         )
-        lean_code, manifest, _ = compile_spec_text(bs, source_name="ref-ret.bs")
+        lean_code, manifest, _ = compile_spec_text(bs_source, source_name="ref-ret.bs")
         self.assertEqual(manifest["symbols"]["op-unpack"]["return_type"], "LowStr")
         self.assertEqual(manifest["symbols"]["op-hex-byte"]["return_type"], "TinyStr")
         self.assertEqual(manifest["symbols"]["op-unpack-tiny"]["return_type"], "TinyStr")
@@ -5067,16 +5067,16 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
     @staticmethod
     def _assert_lean_fails(lean_code: str, *, expected_substrs: tuple[str, ...]) -> None:
         with tempfile.TemporaryDirectory(prefix="b2l_lean_neg_") as td:
-            p = Path(td) / "NegTest.lean"
-            p.write_text(lean_code, encoding="utf-8")
-            proc = subprocess.run(
-                [str(LAKE_BIN), "--dir", str(LEAN_DIR), "env", "lean", str(p)],
+            path = Path(td) / "NegTest.lean"
+            path.write_text(lean_code, encoding="utf-8")
+            process = subprocess.run(
+                [str(LAKE_BIN), "--dir", str(LEAN_DIR), "env", "lean", str(path)],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            combined = proc.stdout + "\n" + proc.stderr
-            if proc.returncode == 0:
+            combined = process.stdout + "\n" + process.stderr
+            if process.returncode == 0:
                 raise AssertionError(f"Expected Lean typecheck failure, but succeeded!\n--- CODE ---\n{lean_code}")
             for sub in expected_substrs:
                 if sub not in combined:
@@ -5085,7 +5085,7 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
                     )
 
     def test_identity_succeeds_on_seqlike_uint128_primitives_enums_and_refinements(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section id="s-id-ok" lean>
 <h2>Value Identity, Nominal SeqLike, and UInt128</h2>
@@ -5264,12 +5264,12 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
             shortname="id-demo",
             extra_meta="Lean-Namespace: IdDemo\n",
         )
-        comp = SpecCompiler(content=bs, source_name="id-demo.bs")
+        compiler = SpecCompiler(content=bs_source, source_name="id-demo.bs")
         try:
-            lean_code, manifest = comp.compile()
-            challenge_lean = comp.render_challenge()
+            lean_code, manifest = compiler.compile()
+            challenge_lean = compiler.render_challenge()
         finally:
-            comp.close()
+            compiler.close()
         self.assertEqual(manifest["symbols"]["t-oseq"]["unit_meta"]["seq_elem_type"], "UInt8")
         self.assertIn("instance : Bikeshed2Lean.ValueIdentity ModeFlag where", lean_code)
         self.assertIn("instance : Bikeshed2Lean.ValueIdentity LowStr where", lean_code)
@@ -5518,12 +5518,12 @@ end NegId
         ]
         for label, algo_html, expected, expected_code in cases:
             with self.subTest(case=label):
-                bs = make_spec(
+                bs_source = make_spec(
                     f'<section id="s-neg" lean><h2>Neg</h2>{base_defs}{algo_html}</section>',
                     shortname=f"neg-{label}",
                     extra_meta="Lean-Namespace: NegId\n",
                 )
-                lean_code, _, _ = compile_spec_text(bs, source_name=f"neg-{label}.bs")
+                lean_code, _, _ = compile_spec_text(bs_source, source_name=f"neg-{label}.bs")
                 self.assertNotIn("let _ := Bikeshed2Lean.isIdentical", lean_code)
                 for snippet in expected_code:
                     self.assertIn(snippet, lean_code)
@@ -5531,7 +5531,7 @@ end NegId
                 self._assert_lean_fails(full, expected_substrs=expected)
 
     def test_equality_succeeds_on_list_itemwise_custom_coarser_beq_and_fails_on_plain_struct(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <p>A data type has an <dfn export id="op-equality" lean-kind="algorithm" lean-manual="EqDemo.isEqual">equality</dfn>.</p>
 <p>A value <var>a</var> <dfn export id="op-equals" lt="equal|equals" lean-kind="algorithm" lean-manual="EqDemo.isEqual">equals</dfn> a value <var>b</var>.</p>
@@ -5593,7 +5593,7 @@ end NegId
             shortname="eq-demo",
             extra_meta="Lean-Namespace: EqDemo\n",
         )
-        lean_code, _, html = compile_spec_text(bs, source_name="eq-demo.bs")
+        lean_code, _, html = compile_spec_text(bs_source, source_name="eq-demo.bs")
         # Verify default struct deriving omits DecidableEq while explicit lean-deriving is honored.
         self.assertIn("structure ItemRec where", lean_code)
         self.assertIn("structure PlainRec where\n  ident : Nat := 0\n  deriving Repr, Inhabited", lean_code)
@@ -5619,7 +5619,7 @@ end EqDemo
         typecheck_lean(lean_code, checks=checks)
 
         # Negative test: `equals` on a plain struct without `equality` MUST fail Lean typechecking.
-        neg_bs = make_spec(
+        neg_bs_source = make_spec(
             """
 <section id="s-neg-eq" lean>
 <h2>Plain Struct Equals</h2>
@@ -5637,7 +5637,7 @@ end EqDemo
             shortname="neg-eq",
             extra_meta="Lean-Namespace: NegEq\n",
         )
-        neg_lean, _, _ = compile_spec_text(neg_bs, source_name="neg-eq.bs")
+        neg_lean, _, _ = compile_spec_text(neg_bs_source, source_name="neg-eq.bs")
         self._assert_lean_fails(neg_lean, expected_substrs=("BEq PlainRec",))
 
 
@@ -5648,23 +5648,23 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
         base_body = "<section lean><h2>Demo</h2><p>The <dfn export id='c-one'>unit count</dfn> is 1.</p></section>\n"
 
         # Missing Lean-Aliasing fails closed.
-        with self.assertRaises(CompileError) as ctx:
+        with self.assertRaises(CompileError) as error_context:
             compile_spec_text(make_spec(base_body, extra_meta="Lean-Namespace: AliasNeg\n", aliasing=None))
-        self.assertIn("Missing required 'Lean-Aliasing'", str(ctx.exception))
+        self.assertIn("Missing required 'Lean-Aliasing'", str(error_context.exception))
 
         # alias-via-store (spec-level and algorithm-level) fails closed.
-        with self.assertRaises(CompileError) as ctx:
+        with self.assertRaises(CompileError) as error_context:
             compile_spec_text(make_spec(base_body, extra_meta="Lean-Namespace: AliasNeg\n", aliasing="alias-via-store"))
-        self.assertIn("not yet implemented", str(ctx.exception))
+        self.assertIn("not yet implemented", str(error_context.exception))
 
         per_algo_store = (
             "<section lean><h2>Demo</h2>"
             "<div algorithm lean-aliasing='alias-via-store' lean-ret='Nat'>"
             "<p>To <dfn export id='op-st'>read one</dfn>:</p><ol><li>Return 1.</li></ol></div></section>\n"
         )
-        with self.assertRaises(CompileError) as ctx:
+        with self.assertRaises(CompileError) as error_context:
             compile_spec_text(make_spec(per_algo_store, extra_meta="Lean-Namespace: AliasNeg\n"))
-        self.assertIn("not yet implemented", str(ctx.exception))
+        self.assertIn("not yet implemented", str(error_context.exception))
 
         # no-aliasing rejects missing, ignored, heading-ignored, informative, empty-text, and valued lean-aliasing-note.
         bad_notes = [
@@ -5676,24 +5676,24 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
             ("<p lean-aliasing-note='yes'>Has value.</p>\n", "boolean attribute and takes no value"),
         ]
         for note_html, expected in bad_notes:
-            bs = make_spec(
+            bs_source = make_spec(
                 note_html + base_body,
                 extra_meta="Lean-Namespace: AliasNeg\n",
                 aliasing="no-aliasing",
                 include_aliasing_note=False,
             )
-            with self.assertRaises(CompileError, msg=f"Expected failure for {note_html!r}") as ctx:
-                compile_spec_text(bs)
-            self.assertIn(expected, str(ctx.exception))
+            with self.assertRaises(CompileError, msg=f"Expected failure for {note_html!r}") as error_context:
+                compile_spec_text(bs_source)
+            self.assertIn(expected, str(error_context.exception))
 
         # Valid lean-aliasing-note is stripped from HTML and does not opt in contained <dfn>s.
-        ok_bs = make_spec(
+        ok_bs_source = make_spec(
             "<p lean-aliasing-note>Values never alias <dfn id='plain-term'>plain term</dfn>.</p>\n" + base_body,
             extra_meta="Lean-Namespace: AliasOk\n",
             aliasing="no-aliasing",
             include_aliasing_note=False,
         )
-        _, ok_manifest, ok_html = compile_spec_text(ok_bs)
+        _, ok_manifest, ok_html = compile_spec_text(ok_bs_source)
         self.assertEqual(ok_manifest["aliasing"], "no-aliasing")
         self.assertNotIn("plain-term", ok_manifest["symbols"])
         self.assertNotIn("aliasing-note", ok_html)
@@ -5704,12 +5704,12 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
             "<div algorithm lean-aliasing='both' lean-ret='Nat'>"
             "<p>To <dfn export id='op-b'>get one</dfn>:</p><ol><li>Return 1.</li></ol></div></section>\n"
         )
-        with self.assertRaises(CompileError) as ctx:
+        with self.assertRaises(CompileError) as error_context:
             compile_spec_text(make_spec(bad_both, extra_meta="Lean-Namespace: AliasNeg\n"))
-        self.assertIn('lean-aliasing="both"', str(ctx.exception))
+        self.assertIn('lean-aliasing="both"', str(error_context.exception))
 
         # Cross-spec import rejecting alias-via-store at manifest level and symbol level.
-        with tempfile.TemporaryDirectory(prefix="b2l_alias_imp_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="b2l_alias_imp_") as temp_dir:
             for fname, payload in [
                 (
                     "store-mod.lean-manifest.json",
@@ -5734,11 +5734,11 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
                     },
                 ),
             ]:
-                mp = Path(tmp) / fname
-                mp.write_text(json.dumps(payload), encoding="utf-8")
-                with self.assertRaises(CompileError, msg=f"Expected rejection for {fname}") as ctx:
-                    compile_spec_text(ok_bs, import_manifests=[mp])
-                self.assertIn("alias-via-store", str(ctx.exception))
+                manifest_path = Path(temp_dir) / fname
+                manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaises(CompileError, msg=f"Expected rejection for {fname}") as error_context:
+                    compile_spec_text(ok_bs_source, import_manifests=[manifest_path])
+                self.assertIn("alias-via-store", str(error_context.exception))
 
     def test_explicit_in_place_algorithms_enforcement(self) -> None:
         header = (
@@ -5766,13 +5766,13 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
                 'lean-aliasing="both"',
             ),
         ]:
-            bs = make_spec(body, extra_meta="Lean-Namespace: ExplNeg\n", aliasing="explicit-in-place-algorithms")
-            with self.assertRaises(CompileError) as ctx:
-                compile_spec_text(bs)
-            self.assertIn(expected, str(ctx.exception))
+            bs_source = make_spec(body, extra_meta="Lean-Namespace: ExplNeg\n", aliasing="explicit-in-place-algorithms")
+            with self.assertRaises(CompileError) as error_context:
+                compile_spec_text(bs_source)
+            self.assertIn(expected, str(error_context.exception))
 
     def test_value_returning_mut_self_indexed_remove_and_resolved_list_helpers(self) -> None:
-        core_bs = make_spec(
+        core_bs_source = make_spec(
             """
 <section lean lean-aliasing="both">
 <h2>Core Containers</h2>
@@ -5894,7 +5894,7 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
             extra_meta="Lean-Namespace: SeqDemo\n",
             aliasing="explicit-in-place-algorithms",
         )
-        lean_code, manifest, _ = compile_spec_text(core_bs, source_name="seq-demo.bs")
+        lean_code, manifest, _ = compile_spec_text(core_bs_source, source_name="seq-demo.bs")
         self.assertEqual(manifest["aliasing"], "explicit-in-place-algorithms")
         self.assertNotIn("aliasing", manifest["symbols"]["t-bag"])
         self.assertEqual(manifest["symbols"]["bag-drop"]["aliasing"], "both")
@@ -5947,7 +5947,7 @@ class TestPass39IdRunDoPureCodegen(unittest.TestCase):
     """Pass 39: pure imperative algorithms compile via `Id.run do` without CPS tail duplication."""
 
     def test_id_run_do_multi_if_decoder_zero_tail_duplication_and_rfl_reduction(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section id="frame-codec" lean>
 <h2>Frame Codec</h2>
@@ -6017,7 +6017,7 @@ class TestPass39IdRunDoPureCodegen(unittest.TestCase):
             shortname="frame-codec",
             extra_meta="Lean-Namespace: FrameCodec\n",
         )
-        lean_code, _, _ = compile_spec_text(bs, source_name="frame-codec.bs")
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="frame-codec.bs")
         self.assertIn("def frameDecoder (state : FrameState) (byte : Option UInt8) : FrameOut × FrameState := Id.run do", lean_code)
         self.assertIn("let mut state := state", lean_code)
         self.assertIn("else if (0xE0 ≤ byte && byte ≤ 0xEF) then", lean_code)
@@ -6064,7 +6064,7 @@ end FrameCodec
         )
 
     def test_id_run_do_native_for_loops_plain_fast_paths_and_keyword_mut_param(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section id="do-loops" lean>
 <h2>Do Loops and Plain Fast Paths</h2>
@@ -6127,7 +6127,7 @@ end FrameCodec
             shortname="do-loops",
             extra_meta="Lean-Namespace: DoLoops\n",
         )
-        lean_code, _, _ = compile_spec_text(bs, source_name="do-loops.bs")
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="do-loops.bs")
         # Straight-line functions stay plain without `Id.run do` wrapper noise.
         self.assertIn("def doubleCount (n : Nat) : Nat :=\n  let out := (n + n)\n  out", lean_code)
         self.assertIn("def BoxItem.bump (rec_ : BoxItem) : BoxItem :=\n", lean_code)
@@ -6157,7 +6157,7 @@ end DoLoops
         typecheck_lean(lean_code, checks=checks)
 
     def test_id_run_do_dependent_if_keeps_else_and_plain_guard_flattens(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section id="dep-guards" lean>
 <h2>Dependent vs Non-Dependent Guards</h2>
@@ -6195,7 +6195,7 @@ end DoLoops
             shortname="dep-guards",
             extra_meta="Lean-Namespace: DepGuards\n",
         )
-        lean_code, _, _ = compile_spec_text(bs, source_name="dep-guards.bs")
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="dep-guards.bs")
         # `dependentGuard`: `rest` references `branchCondition` for `needNonEmpty`'s precondition -> explicit `else`.
         dep_block = lean_code.split("def dependentGuard")[1].split("def flatGuard")[0]
         self.assertIn("if branchCondition :", dep_block)
@@ -6217,7 +6217,7 @@ end DepGuards
         typecheck_lean(lean_code, checks=checks)
 
     def test_id_run_do_nested_loops_and_while_term_var_regressions(self) -> None:
-        bs = make_spec(
+        bs_source = make_spec(
             """
 <section id="nested-regressions" lean>
 <h2>Nested Loops and Termination-Var Regressions</h2>
@@ -6355,7 +6355,7 @@ end DepGuards
             shortname="nested-reg",
             extra_meta="Lean-Namespace: NestedReg\n",
         )
-        lean_code, _, _ = compile_spec_text(bs, source_name="nested-reg.bs")
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="nested-reg.bs")
         # Bug 1: `for` / `foreach_map` mutating a `termination_by` var inside `while` lowers via `forEachLoop`, never dropping updates.
         for_while_block = lean_code.split("def forInWhileTermVar")[1].split("def mapForInWhileTermVar")[0]
         self.assertIn("Bikeshed2Lean.forEachLoop", for_while_block)

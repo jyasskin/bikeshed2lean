@@ -26,13 +26,13 @@ def resolve_lakefile_path(
     if explicit_lakefile is not None:
         return explicit_lakefile.resolve()
     if output_path is not None:
-        cand = output_path.resolve().parent.parent / "lakefile.toml"
-        if cand.is_file():
-            return cand
+        candidate = output_path.resolve().parent.parent / "lakefile.toml"
+        if candidate.is_file():
+            return candidate
     if lean_root_dir is not None:
-        cand = lean_root_dir.resolve() / "lakefile.toml"
-        if cand.is_file():
-            return cand
+        candidate = lean_root_dir.resolve() / "lakefile.toml"
+        if candidate.is_file():
+            return candidate
     return None
 
 
@@ -44,17 +44,17 @@ def _unique_lake_deps(
     """Deduplicate `LeanImport` entries by top-level Lake package name, rejecting conflicting coordinates."""
     seen: dict[str, LeanImport] = {}
     ordered: list[tuple[str, LeanImport]] = []
-    for imp in lean_imports:
-        pkg = imp.module.split(".", 1)[0]
-        prev = seen.get(pkg)
-        if prev is None:
-            seen[pkg] = imp
-            ordered.append((pkg, imp))
-        elif (prev.git, prev.rev, prev.subDir) != (imp.git, imp.rev, imp.subDir):
+    for lean_import in lean_imports:
+        package = lean_import.module.split(".", 1)[0]
+        previous = seen.get(package)
+        if previous is None:
+            seen[package] = lean_import
+            ordered.append((package, lean_import))
+        elif (previous.git, previous.rev, previous.subDir) != (lean_import.git, lean_import.rev, lean_import.subDir):
             raise CompileError(
-                f"Conflicting Lean-Import declarations for package '{pkg}': "
-                f"({prev.git!r}, rev={prev.rev!r}, subDir={prev.subDir!r}) vs "
-                f"({imp.git!r}, rev={imp.rev!r}, subDir={imp.subDir!r}).",
+                f"Conflicting Lean-Import declarations for package '{package}': "
+                f"({previous.git!r}, rev={previous.rev!r}, subDir={previous.subDir!r}) vs "
+                f"({lean_import.git!r}, rev={lean_import.rev!r}, subDir={lean_import.subDir!r}).",
                 source=source_name,
             )
     return ordered
@@ -66,18 +66,18 @@ def render_deps_block(
     source_name: str,
 ) -> str:
     """Render the managed `# BEGIN bikeshed2lean-deps` ... `# END bikeshed2lean-deps` TOML block."""
-    deps = _unique_lake_deps(lean_imports, source_name=source_name)
+    dependencies = _unique_lake_deps(lean_imports, source_name=source_name)
     lines: list[str] = [BEGIN_DEPS_MARKER]
-    for idx, (pkg, imp) in enumerate(deps):
+    for idx, (package, lean_import) in enumerate(dependencies):
         if idx > 0:
             lines.append("")
         lines.append("[[require]]")
-        lines.append(f"name = {json.dumps(pkg)}")
-        lines.append(f"git = {json.dumps(imp.git)}")
-        if imp.rev is not None:
-            lines.append(f"rev = {json.dumps(imp.rev)}")
-        if imp.subDir is not None:
-            lines.append(f"subDir = {json.dumps(imp.subDir)}")
+        lines.append(f"name = {json.dumps(package)}")
+        lines.append(f"git = {json.dumps(lean_import.git)}")
+        if lean_import.rev is not None:
+            lines.append(f"rev = {json.dumps(lean_import.rev)}")
+        if lean_import.subDir is not None:
+            lines.append(f"subDir = {json.dumps(lean_import.subDir)}")
     lines.append(END_DEPS_MARKER)
     return "\n".join(lines)
 
@@ -95,31 +95,31 @@ def update_lakefile_text(
     `lean_imports` is non-empty and the existing file lacked the managed markers.
     """
     lines = existing_text.splitlines()
-    begin_idxs = [i for i, ln in enumerate(lines) if ln.strip() == BEGIN_DEPS_MARKER]
-    end_idxs = [i for i, ln in enumerate(lines) if ln.strip() == END_DEPS_MARKER]
+    begin_indices = [i for i, line in enumerate(lines) if line.strip() == BEGIN_DEPS_MARKER]
+    end_indices = [i for i, line in enumerate(lines) if line.strip() == END_DEPS_MARKER]
 
-    if len(begin_idxs) > 1 or len(end_idxs) > 1:
+    if len(begin_indices) > 1 or len(end_indices) > 1:
         raise CompileError(
             f"Duplicate '{BEGIN_DEPS_MARKER}' / '{END_DEPS_MARKER}' markers in '{lakefile_path}'.",
             source=source_name,
         )
-    if bool(begin_idxs) != bool(end_idxs):
+    if bool(begin_indices) != bool(end_indices):
         raise CompileError(
             f"Unmatched '{BEGIN_DEPS_MARKER}' / '{END_DEPS_MARKER}' marker in '{lakefile_path}'.",
             source=source_name,
         )
-    if begin_idxs and end_idxs and end_idxs[0] < begin_idxs[0]:
+    if begin_indices and end_indices and end_indices[0] < begin_indices[0]:
         raise CompileError(
             f"'{END_DEPS_MARKER}' appears before '{BEGIN_DEPS_MARKER}' in '{lakefile_path}'.",
             source=source_name,
         )
 
-    if not begin_idxs:
+    if not begin_indices:
         if not lean_imports:
             return existing_text, False
         block_lines = render_deps_block(lean_imports, source_name=source_name).splitlines()
         insert_at = next(
-            (i for i, ln in enumerate(lines) if ln.strip() in ("[[lean_lib]]", "[[lean_exe]]")),
+            (i for i, line in enumerate(lines) if line.strip() in ("[[lean_lib]]", "[[lean_exe]]")),
             len(lines),
         )
         before = lines[:insert_at]
@@ -139,9 +139,9 @@ def update_lakefile_text(
         return "\n".join(new_lines) + "\n", True
 
     block_lines = render_deps_block(lean_imports, source_name=source_name).splitlines()
-    new_lines = lines[: begin_idxs[0]] + block_lines + lines[end_idxs[0] + 1 :]
-    trailing_nl = "\n" if existing_text.endswith("\n") or not existing_text else ""
-    return "\n".join(new_lines) + trailing_nl, False
+    new_lines = lines[: begin_indices[0]] + block_lines + lines[end_indices[0] + 1 :]
+    trailing_newline = "\n" if existing_text.endswith("\n") or not existing_text else ""
+    return "\n".join(new_lines) + trailing_newline, False
 
 
 def _load_json_object(path: Path) -> dict[str, object] | None:
@@ -173,27 +173,27 @@ def _merged_lake_package_entries(
     entries: dict[str, dict[str, object]] = {}
     manifest_has_packages = False
     if manifest_obj is not None:
-        raw_pkgs = manifest_obj.get("packages")
-        if isinstance(raw_pkgs, list) and raw_pkgs:
+        raw_packages = manifest_obj.get("packages")
+        if isinstance(raw_packages, list) and raw_packages:
             manifest_has_packages = True
-            for item in raw_pkgs:
+            for item in raw_packages:
                 if isinstance(item, dict) and isinstance(item.get("name"), str):
                     entries[str(item["name"])] = {str(k): v for k, v in item.items()}
 
     overridden: set[str] = set()
     if overrides_obj is not None:
-        raw_ov = overrides_obj.get("packages")
-        if isinstance(raw_ov, list):
-            for item in raw_ov:
+        raw_overrides = overrides_obj.get("packages")
+        if isinstance(raw_overrides, list):
+            for item in raw_overrides:
                 if isinstance(item, dict) and isinstance(item.get("name"), str):
-                    nm = str(item["name"])
-                    entries[nm] = {str(k): v for k, v in item.items()}
-                    overridden.add(nm)
+                    name = str(item["name"])
+                    entries[name] = {str(k): v for k, v in item.items()}
+                    overridden.add(name)
 
     return packages_dir, entries, overridden, manifest_has_packages
 
 
-def _norm_git_url(url: str) -> str:
+def _normalize_git_url(url: str) -> str:
     s = url.strip().rstrip("/")
     if s.endswith(".git"):
         s = s[:-4]
@@ -217,71 +217,71 @@ def check_lake_manifest_coherence(
     entries_lower = {k.lower(): (k, v) for k, v in entries.items()}
     warnings: list[str] = []
 
-    for pkg, imp in _unique_lake_deps(lean_imports, source_name=source_name):
-        entry = entries.get(pkg)
-        matched_key = pkg
-        if entry is None and pkg.lower() in entries_lower:
-            matched_key, entry = entries_lower[pkg.lower()]
+    for package, lean_import in _unique_lake_deps(lean_imports, source_name=source_name):
+        entry = entries.get(package)
+        matched_key = package
+        if entry is None and package.lower() in entries_lower:
+            matched_key, entry = entries_lower[package.lower()]
         if entry is None:
             if manifest_has_packages:
                 warnings.append(
-                    f"Warning: '{pkg}' from Lean-Import is missing from '{lake_dir / 'lake-manifest.json'}' "
+                    f"Warning: '{package}' from Lean-Import is missing from '{lake_dir / 'lake-manifest.json'}' "
                     "and '.lake/package-overrides.json'."
                 )
             continue
         if matched_key in overridden:
             if entry.get("type") == "path" and isinstance(entry.get("dir"), str):
-                ov_dir = (lake_dir / str(entry["dir"])).resolve()
-                if not ov_dir.is_dir():
+                override_dir = (lake_dir / str(entry["dir"])).resolve()
+                if not override_dir.is_dir():
                     warnings.append(
-                        f"Warning: local package override for '{pkg}' points to missing directory '{ov_dir}'."
+                        f"Warning: local package override for '{package}' points to missing directory '{override_dir}'."
                     )
             continue
         if entry.get("type") == "git":
-            m_url = str(entry.get("url") or "")
-            raw_sub = entry.get("subDir")
-            m_sub = str(raw_sub) if isinstance(raw_sub, str) and raw_sub else None
-            if m_url and _norm_git_url(m_url) != _norm_git_url(imp.git):
+            manifest_url = str(entry.get("url") or "")
+            raw_sub_dir = entry.get("subDir")
+            manifest_sub_dir = str(raw_sub_dir) if isinstance(raw_sub_dir, str) and raw_sub_dir else None
+            if manifest_url and _normalize_git_url(manifest_url) != _normalize_git_url(lean_import.git):
                 warnings.append(
-                    f"Warning: lake-manifest.json URL for '{pkg}' ({m_url!r}) differs from Lean-Import ({imp.git!r}); "
+                    f"Warning: lake-manifest.json URL for '{package}' ({manifest_url!r}) differs from Lean-Import ({lean_import.git!r}); "
                     "run 'lake update' to refresh."
                 )
-            if m_sub != imp.subDir:
+            if manifest_sub_dir != lean_import.subDir:
                 warnings.append(
-                    f"Warning: lake-manifest.json subDir for '{pkg}' ({m_sub!r}) differs from Lean-Import ({imp.subDir!r}); "
+                    f"Warning: lake-manifest.json subDir for '{package}' ({manifest_sub_dir!r}) differs from Lean-Import ({lean_import.subDir!r}); "
                     "run 'lake update' to refresh."
                 )
     return warnings
 
 
-def _read_lakefile_package_name(pkg_dir: Path) -> str | None:
-    lf = pkg_dir / "lakefile.toml"
-    if not lf.is_file():
+def _read_lakefile_package_name(package_dir: Path) -> str | None:
+    lakefile = package_dir / "lakefile.toml"
+    if not lakefile.is_file():
         return None
     try:
-        data = tomllib.loads(lf.read_text(encoding="utf-8"))
+        data = tomllib.loads(lakefile.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return None
-    nm = data.get("name")
-    return str(nm) if isinstance(nm, str) and nm else None
+    name = data.get("name")
+    return str(name) if isinstance(name, str) and name else None
 
 
 def _manifest_matches_wanted(
     manifest_path: Path,
-    pkg_dir_name: str | None,
-    wanted_pkgs: set[str],
+    package_dir_name: str | None,
+    wanted_packages: set[str],
 ) -> bool:
-    wanted_lower = {w.lower() for w in wanted_pkgs}
-    if pkg_dir_name is not None and (pkg_dir_name in wanted_pkgs or pkg_dir_name.lower() in wanted_lower):
+    wanted_lower = {wanted.lower() for wanted in wanted_packages}
+    if package_dir_name is not None and (package_dir_name in wanted_packages or package_dir_name.lower() in wanted_lower):
         return True
-    obj = _load_json_object(manifest_path)
-    if obj is None:
+    manifest_obj = _load_json_object(manifest_path)
+    if manifest_obj is None:
         return False
     for key in ("namespace", "module"):
-        val = obj.get(key)
+        val = manifest_obj.get(key)
         if isinstance(val, str) and val:
-            top = val.split(".", 1)[0]
-            if top in wanted_pkgs or top.lower() in wanted_lower:
+            top_level = val.split(".", 1)[0]
+            if top_level in wanted_packages or top_level.lower() in wanted_lower:
                 return True
     return False
 
@@ -298,70 +298,70 @@ def discover_lake_manifests(
     if not lean_imports:
         return []
 
-    wanted_pkgs = {imp.module.split(".", 1)[0] for imp in lean_imports}
-    wanted_lower = {w.lower() for w in wanted_pkgs}
-    current_pkg_dir: Path | None = None
+    wanted_packages = {lean_import.module.split(".", 1)[0] for lean_import in lean_imports}
+    wanted_lower = {wanted.lower() for wanted in wanted_packages}
+    current_package_dir: Path | None = None
     if lakefile_path is not None:
-        current_pkg_dir = lakefile_path.resolve().parent
+        current_package_dir = lakefile_path.resolve().parent
     elif output_path is not None:
-        current_pkg_dir = output_path.resolve().parent.parent
+        current_package_dir = output_path.resolve().parent.parent
 
-    cand_dirs: list[Path] = []
+    candidate_dirs: list[Path] = []
     seen_dirs: set[Path] = set()
 
-    def add_dir(d: Path) -> None:
+    def add_dir(directory: Path) -> None:
         try:
-            rd = d.resolve()
+            resolved_dir = directory.resolve()
         except OSError:
             return
-        if rd == current_pkg_dir or rd in seen_dirs or not rd.is_dir():
+        if resolved_dir == current_package_dir or resolved_dir in seen_dirs or not resolved_dir.is_dir():
             return
-        seen_dirs.add(rd)
-        cand_dirs.append(rd)
+        seen_dirs.add(resolved_dir)
+        candidate_dirs.append(resolved_dir)
 
     # 1. Resolved package directories from `LEAN_SRC_PATH` (set by `lake --dir <root> env ...`).
     active_env = env if env is not None else os.environ
     raw_src_path = active_env.get("LEAN_SRC_PATH", "")
     if raw_src_path:
-        for entry_s in raw_src_path.split(os.pathsep):
-            if entry_s.strip():
-                add_dir(Path(entry_s))
+        for entry_str in raw_src_path.split(os.pathsep):
+            if entry_str.strip():
+                add_dir(Path(entry_str))
 
     # 2. Fallback / complement: resolve from `lake-manifest.json` + `.lake/package-overrides.json`.
     if lakefile_path is not None:
         lake_dir = lakefile_path.resolve().parent
         packages_dir, entries, _, _ = _merged_lake_package_entries(lake_dir)
         entries_lower = {k.lower(): v for k, v in entries.items()}
-        for pkg in wanted_pkgs:
-            entry = entries.get(pkg) or entries_lower.get(pkg.lower())
+        for package in wanted_packages:
+            entry = entries.get(package) or entries_lower.get(package.lower())
             if entry is None:
                 continue
-            etype = entry.get("type")
-            if etype == "path" and isinstance(entry.get("dir"), str):
+            entry_type = entry.get("type")
+            if entry_type == "path" and isinstance(entry.get("dir"), str):
                 # Verified empirically on Lake v5.0.0: `"dir"` resolves relative to the project dir (`lake_dir`).
                 add_dir(lake_dir / str(entry["dir"]))
-            elif etype == "git" and isinstance(entry.get("name"), str):
-                pkg_root = lake_dir / packages_dir / str(entry["name"])
-                sub = entry.get("subDir")
-                if isinstance(sub, str) and sub and sub != ".":
-                    pkg_root = pkg_root / sub
-                add_dir(pkg_root)
+            elif entry_type == "git" and isinstance(entry.get("name"), str):
+                package_root = lake_dir / packages_dir / str(entry["name"])
+                sub_dir = entry.get("subDir")
+                if isinstance(sub_dir, str) and sub_dir and sub_dir != ".":
+                    package_root = package_root / sub_dir
+                add_dir(package_root)
 
     found: list[Path] = []
     seen_manifests: set[Path] = set()
-    for pkg_dir in cand_dirs:
-        manifests = sorted(pkg_dir.glob("*.lean-manifest.json"))
+    for package_dir in candidate_dirs:
+        manifests = sorted(package_dir.glob("*.lean-manifest.json"))
         if not manifests:
             continue
-        pkg_name = _read_lakefile_package_name(pkg_dir)
-        for mpath in manifests:
-            rm = mpath.resolve()
-            if rm in seen_manifests:
+        package_name = _read_lakefile_package_name(package_dir)
+        for manifest_path in manifests:
+            resolved_manifest = manifest_path.resolve()
+            if resolved_manifest in seen_manifests:
                 continue
-            if _manifest_matches_wanted(rm, pkg_name, wanted_pkgs):
-                seen_manifests.add(rm)
-                found.append(rm)
-            elif pkg_dir.name.lower() in wanted_lower:
-                seen_manifests.add(rm)
-                found.append(rm)
+            if _manifest_matches_wanted(resolved_manifest, package_name, wanted_packages):
+                seen_manifests.add(resolved_manifest)
+                found.append(resolved_manifest)
+            elif package_dir.name.lower() in wanted_lower:
+                seen_manifests.add(resolved_manifest)
+                found.append(resolved_manifest)
     return found

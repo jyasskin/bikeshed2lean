@@ -35,7 +35,7 @@ def _env_has_patched_bikeshed() -> bool:
     return bool(
         spec is not None
         and spec.submodule_search_locations
-        and any((Path(loc) / "lean.py").is_file() for loc in spec.submodule_search_locations)
+        and any((Path(location) / "lean.py").is_file() for location in spec.submodule_search_locations)
     )
 
 
@@ -84,7 +84,7 @@ def discover_manual_tests(filters: list[str] | None = None) -> list[Path]:
             continue
         if filters:
             low_name = entry.name.lower()
-            if not any(f.lower() in low_name for f in filters):
+            if not any(filter_name.lower() in low_name for filter_name in filters):
                 continue
         found.append(bs_path)
     return found
@@ -92,39 +92,39 @@ def discover_manual_tests(filters: list[str] | None = None) -> list[Path]:
 
 def _topo_sort_support_modules(files_dir: Path, lean_files: list[Path]) -> list[Path]:
     """Order `<name>-files/**/*.lean` modules so local `import <Mod>` dependencies compile first."""
-    mod_to_path: dict[str, Path] = {}
-    for p in lean_files:
-        rel = p.relative_to(files_dir).with_suffix("")
-        mod_name = ".".join(rel.parts)
-        mod_to_path[mod_name] = p
+    module_to_path: dict[str, Path] = {}
+    for path in lean_files:
+        rel = path.relative_to(files_dir).with_suffix("")
+        module_name = ".".join(rel.parts)
+        module_to_path[module_name] = path
 
     deps: dict[str, list[str]] = {}
-    for mod_name, p in mod_to_path.items():
-        text = p.read_text(encoding="utf-8")
-        mod_deps: list[str] = []
-        for m in re.finditer(
+    for module_name, path in module_to_path.items():
+        text = path.read_text(encoding="utf-8")
+        module_deps: list[str] = []
+        for match in re.finditer(
             r"^\s*(?:(?:public|private)\s+)?(?:meta\s+)?import\s+(?:all\s+)?([A-Za-z_][A-Za-z0-9_.']*)",
             text,
             flags=re.M,
         ):
-            imp = m.group(1)
-            if imp in mod_to_path and imp != mod_name and imp not in mod_deps:
-                mod_deps.append(imp)
-        deps[mod_name] = mod_deps
+            imported_module = match.group(1)
+            if imported_module in module_to_path and imported_module != module_name and imported_module not in module_deps:
+                module_deps.append(imported_module)
+        deps[module_name] = module_deps
 
     ordered: list[Path] = []
     visited: set[str] = set()
 
-    def visit(mod: str) -> None:
-        if mod in visited:
+    def visit(module_name: str) -> None:
+        if module_name in visited:
             return
-        visited.add(mod)
-        for d in deps.get(mod, []):
-            visit(d)
-        ordered.append(mod_to_path[mod])
+        visited.add(module_name)
+        for dep in deps.get(module_name, []):
+            visit(dep)
+        ordered.append(module_to_path[module_name])
 
-    for mod in sorted(mod_to_path):
-        visit(mod)
+    for module_key in sorted(module_to_path):
+        visit(module_key)
     return ordered
 
 
@@ -134,15 +134,15 @@ def _typecheck_manual_lean(lean_code: str, *, test_dir: Path, name: str) -> None
     files_dir = test_dir / f"{name}-files"
     support_files = sorted(files_dir.rglob("*.lean")) if files_dir.is_dir() else []
 
-    with tempfile.TemporaryDirectory(prefix=f"b2l_manual_{name}_") as tmp:
-        tmp_path = Path(tmp)
+    with tempfile.TemporaryDirectory(prefix=f"b2l_manual_{name}_") as temp_dir:
+        temp_path = Path(temp_dir)
         env = dict(os.environ)
-        env["LEAN_PATH"] = f"{tmp_path}{os.pathsep}{base_lean_path}" if base_lean_path else str(tmp_path)
+        env["LEAN_PATH"] = f"{temp_path}{os.pathsep}{base_lean_path}" if base_lean_path else str(temp_path)
 
         if support_files:
             for src in _topo_sort_support_modules(files_dir, support_files):
                 rel = src.relative_to(files_dir)
-                olean_out = (tmp_path / rel).with_suffix(".olean")
+                olean_out = (temp_path / rel).with_suffix(".olean")
                 olean_out.parent.mkdir(parents=True, exist_ok=True)
                 res = subprocess.run(
                     [lean_bin, "-DwarningAsError=true", "-R", str(files_dir), "-o", str(olean_out), str(src)],
@@ -157,7 +157,7 @@ def _typecheck_manual_lean(lean_code: str, *, test_dir: Path, name: str) -> None
                         f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
                     )
 
-        target = tmp_path / f"{name}.lean"
+        target = temp_path / f"{name}.lean"
         target.write_text(lean_code, encoding="utf-8")
         res = subprocess.run(
             [lean_bin, "-DwarningAsError=true", str(target)],
@@ -207,23 +207,23 @@ def run_manual_test(bs_path: Path, *, rebase: bool = False, check_lean: bool = T
     content = bs_path.read_text(encoding="utf-8")
     source_name = f"{name}.bs"
     files_dir = test_dir / f"{name}-files"
-    m_ns = re.search(r"^\s*Lean-Namespace\s*:\s*([A-Za-z_][A-Za-z0-9_.']*)\s*$", content, flags=re.M | re.I)
-    ns = m_ns.group(1).strip() if m_ns else None
-    include_prelude = bool(ns and (files_dir / Path(*ns.split(".")) / "Prelude.lean").is_file())
+    namespace_match = re.search(r"^\s*Lean-Namespace\s*:\s*([A-Za-z_][A-Za-z0-9_.']*)\s*$", content, flags=re.M | re.I)
+    namespace = namespace_match.group(1).strip() if namespace_match else None
+    include_prelude = bool(namespace and (files_dir / Path(*namespace.split(".")) / "Prelude.lean").is_file())
     is_negative = error_golden.exists() or (rebase and name.startswith("error-") and not lean_golden.exists())
 
     if is_negative:
         try:
-            comp = SpecCompiler(
+            compiler = SpecCompiler(
                 content=content,
                 source_name=source_name,
                 import_manifests=import_manifests,
                 include_prelude_module=include_prelude,
             )
             try:
-                comp.compile()
+                compiler.compile()
             finally:
-                comp.close()
+                compiler.close()
         except CompileError as err:
             actual_err = f"{err}\n"
         else:
@@ -237,17 +237,17 @@ def run_manual_test(bs_path: Path, *, rebase: bool = False, check_lean: bool = T
             raise AssertionError(f"Error mismatch for `{name}`:\n{_format_diff(expected_err, actual_err, error_golden.name)}")
         return
 
-    comp = SpecCompiler(
+    compiler = SpecCompiler(
         content=content,
         source_name=source_name,
         import_manifests=import_manifests,
         include_prelude_module=include_prelude,
     )
     try:
-        lean_code, manifest = comp.compile()
-        html = comp.loaded.spec.serialize() or ""
+        lean_code, manifest = compiler.compile()
+        html = compiler.loaded.spec.serialize() or ""
     finally:
-        comp.close()
+        compiler.close()
 
     manifest_text = json.dumps(manifest, indent=2, sort_keys=False) + "\n"
     _check_html_reflection_parity(html, manifest, name=name)
@@ -285,9 +285,9 @@ def _register_unittest_methods() -> None:
         name = bs_path.parent.name
         safe = re.sub(r"[^A-Za-z0-9_]", "_", name)
 
-        def _make_test(p: Path) -> Callable[[unittest.TestCase], None]:
+        def _make_test(path: Path) -> Callable[[unittest.TestCase], None]:
             def _test(self: unittest.TestCase) -> None:
-                run_manual_test(p, rebase=False, check_lean=True)
+                run_manual_test(path, rebase=False, check_lean=True)
 
             _test.__name__ = f"test_manual_{safe}"
             return _test
@@ -299,11 +299,11 @@ _register_unittest_methods()
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Run or rebase `bikeshed2lean` golden manual tests (`tests/manual/`).")
-    ap.add_argument("--rebase", action="store_true", help="Regenerate golden files for matching tests.")
-    ap.add_argument("--filter", action="extend", nargs="+", default=None, metavar="PAT", help="Case-insensitive substring filter(s) on test folder names.")
-    ap.add_argument("--no-lean", action="store_true", help="Skip Lean 4 typechecking (check golden diffs & HTML parity only).")
-    args = ap.parse_args(argv)
+    parser = argparse.ArgumentParser(description="Run or rebase `bikeshed2lean` golden manual tests (`tests/manual/`).")
+    parser.add_argument("--rebase", action="store_true", help="Regenerate golden files for matching tests.")
+    parser.add_argument("--filter", action="extend", nargs="+", default=None, metavar="PAT", help="Case-insensitive substring filter(s) on test folder names.")
+    parser.add_argument("--no-lean", action="store_true", help="Skip Lean 4 typechecking (check golden diffs & HTML parity only).")
+    args = parser.parse_args(argv)
 
     tests = discover_manual_tests(args.filter)
     if not tests:

@@ -20,9 +20,9 @@ from .codegen import (
     AssertInfo,
     ImperativeCompiler,
     _infer_declarative_subject_type,
-    _infer_params_from_toks,
+    _infer_params_from_tokens,
     _resolve_plain_type_phrase,
-    _resolve_sym_as_lean_type,
+    _resolve_symbol_as_lean_type,
     _resolve_this_slot,
     compile_assert_prop,
     compile_declarative_definition,
@@ -36,7 +36,7 @@ from .dom import (
     ScopedUnit,
     Tok,
     check_html_reflection_parity,
-    clean_ws,
+    clean_whitespace,
     collect_opted_in_units,
     dfn_names,
     dfn_old_ids,
@@ -96,8 +96,8 @@ from .symbols import (
     SymbolRegistry,
     explicit_params,
     extract_text_typeclasses,
-    format_fn_type,
-    init_text_tc_env,
+    format_function_type,
+    init_text_typeclass_env,
     is_proof_param,
     make_symbol_from_dfn,
     parse_lean_params,
@@ -114,9 +114,9 @@ def _is_param_dfn(dfn: Element) -> bool:
 
 def _dfn_list(el: Element, ignored: frozenset[str]) -> list[Element]:
     return [
-        d
-        for d in find_all(el, "dfn", ignored, stop_tags=frozenset({"ol", "ul", "dl", "table"}))
-        if not _is_param_dfn(d)
+        dfn
+        for dfn in find_all(el, "dfn", ignored, stop_tags=frozenset({"ol", "ul", "dl", "table"}))
+        if not _is_param_dfn(dfn)
     ]
 
 
@@ -124,18 +124,18 @@ def _dfn_list(el: Element, ignored: frozenset[str]) -> list[Element]:
 class _AlgoEntry:
     """Pass-1 record for a non-manual algorithm, predicate, or state machine."""
 
-    sym: Symbol
+    symbol: Symbol
     header_p: Element
     dfn_el: Element
     container_el: Element
     ol_el: Element | None
-    inline_toks: list[Tok] | None
+    inline_tokens: list[Tok] | None
     unit: ScopedUnit
     line: int
     explicit_params: bool
     explicit_effect: bool
-    explicit_ret: bool
-    explicit_ctx_params: bool
+    explicit_return_type: bool
+    explicit_context_params: bool
     state_type: str | None
     parsed_stmts: list[Stmt] | None = None
 
@@ -191,7 +191,7 @@ class SpecCompiler:
             dict.fromkeys(
                 [
                     "Bikeshed2Lean",
-                    *(imp.module for imp in self.lean_imports),
+                    *(lean_import.module for lean_import in self.lean_imports),
                     *([f"{self.namespace}.Prelude"] if (self.namespace and has_prelude) else []),
                 ]
             )
@@ -210,19 +210,19 @@ class SpecCompiler:
             else []
         )
         merged_manifests: list[Path] = []
-        seen_mpaths: set[Path] = set()
-        for mp in [*(import_manifests or []), *discovered_manifests]:
-            rmp = mp.resolve()
-            if rmp not in seen_mpaths:
-                seen_mpaths.add(rmp)
-                merged_manifests.append(rmp)
+        seen_manifest_paths: set[Path] = set()
+        for manifest_path in [*(import_manifests or []), *discovered_manifests]:
+            resolved_manifest_path = manifest_path.resolve()
+            if resolved_manifest_path not in seen_manifest_paths:
+                seen_manifest_paths.add(resolved_manifest_path)
+                merged_manifests.append(resolved_manifest_path)
         self.import_manifests: list[Path] = merged_manifests
 
-        self.reg = SymbolRegistry(self.loaded.shortname, self.namespace, self.source_name)
-        self.reg.set_loaded_spec(self.loaded)
+        self.registry = SymbolRegistry(self.loaded.shortname, self.namespace, self.source_name)
+        self.registry.set_loaded_spec(self.loaded)
         self._loaded_manifests: list[dict[str, Any]] = []
-        for mp in self.import_manifests:
-            self._loaded_manifests.append(self.reg.load_manifest(mp))
+        for manifest_path in self.import_manifests:
+            self._loaded_manifests.append(self.registry.load_manifest(manifest_path))
 
         self.units: list[ScopedUnit] = collect_opted_in_units(
             self.loaded.root,
@@ -243,19 +243,19 @@ class SpecCompiler:
         self._set_families: dict[str, list[tuple[Symbol, str, str]]] = {}  # family -> [(sym, ctor, elem_ty)]
         self._set_family_decls: dict[str, Symbol] = {}  # family -> family-declaration <dfn> Symbol
         self._set_family_deriving: dict[str, str] = {}
-        self._grammar_comp = GrammarCompiler(self.reg, self.ignored, self.source_name)
+        self._grammar_comp = GrammarCompiler(self.registry, self.ignored, self.source_name)
         self._consumed_elements: set[int] = set()
         self._dfn_p_map: dict[str, Element] = {}
         self._lookup_tables: list[tuple[ScopedUnit, Element | None]] = []
         self._lookup_table_meta: dict[int, LookupTableMeta] = {}
         self._wrapper_type_els: list[tuple[Symbol, Element, Element]] = []
-        self._potential_measure_ps: list[tuple[Symbol, Element, Element]] = []
+        self._potential_measure_paragraphs: list[tuple[Symbol, Element, Element]] = []
         self._deferred_set_family_members: list[tuple[Symbol, Element, Element, ScopedUnit]] = []
         self._deferred_ctor_value_types: list[tuple[Symbol, Element, Element]] = []
         self._manual_slot_els: list[tuple[Symbol, Element, Element]] = []
         self._slot_inferred_types: dict[str, str] = {}
         self._inferred_state_types: dict[str, str] = {}
-        self._ctx_origin_lines: dict[str, int] = {}
+        self._context_origin_lines: dict[str, int] = {}
         self._algo_entries: list[_AlgoEntry] = []
         self._equality_algo_divs: dict[str, Element] = {}  # anon algo sym.id -> header <p>
         self._pred_dep_els: list[tuple[Symbol, Element]] = []
@@ -276,24 +276,24 @@ class SpecCompiler:
         """Replace heuristic HTML `pred_deps` with exact body-referenced `set`/`predicate`/`alias`/`lookup-table` deps."""
         def_re = re.compile(r"^(?:@\[[^\]]*\]\s*)*def\s+([A-Za-z_][A-Za-z0-9_'.]*)\b(.*)")
         known_preds: set[str] = set()
-        for sym in self.reg.local_symbols.values():
-            if sym.kind in ("set", "predicate", "alias", "lookup-table"):
-                known_preds.add(sym.local_name)
-        for sym in self.reg.by_lean_name.values():
-            if sym.kind in ("set", "predicate", "alias", "lookup-table"):
-                known_preds.add(self.reg.ref_for_lean(sym))
+        for symbol in self.registry.local_symbols.values():
+            if symbol.kind in ("set", "predicate", "alias", "lookup-table"):
+                known_preds.add(symbol.local_name)
+        for symbol in self.registry.by_lean_name.values():
+            if symbol.kind in ("set", "predicate", "alias", "lookup-table"):
+                known_preds.add(self.registry.ref_for_lean(symbol))
 
         idx = 0
         while idx < len(lines):
-            m = def_re.match(lines[idx].strip())
-            if not m:
+            match = def_re.match(lines[idx].strip())
+            if not match:
                 idx += 1
                 continue
-            nm = m.group(1)
-            lsym = self.reg.by_local_name.get(nm)
+            name = match.group(1)
+            local_symbol = self.registry.by_local_name.get(name)
             is_trackable = (
-                (lsym is not None and lsym.kind in ("set", "predicate", "alias", "lookup-table"))
-                or nm.endswith(".Invariant")
+                (local_symbol is not None and local_symbol.kind in ("set", "predicate", "alias", "lookup-table"))
+                or name.endswith(".Invariant")
             )
             if not is_trackable:
                 idx += 1
@@ -315,10 +315,10 @@ class SpecCompiler:
                 j += 1
             body_text = "\n".join(body_parts)
             exact_deps: list[str] = []
-            for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*", body_text):
-                if tok != nm and tok in known_preds and tok not in exact_deps:
-                    exact_deps.append(tok)
-            self.reg.pred_deps[nm] = exact_deps
+            for token in re.findall(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*", body_text):
+                if token != name and token in known_preds and token not in exact_deps:
+                    exact_deps.append(token)
+            self.registry.pred_deps[name] = exact_deps
             idx = j
 
     def _flush_blocks_topologically(self) -> None:
@@ -339,95 +339,95 @@ class SpecCompiler:
         beq_owner: dict[str, int] = {}
         block_idents: list[set[str]] = []
         block_has_beq_op: list[bool] = []
-        for i, blk in enumerate(self._blocks):
+        for i, block in enumerate(self._blocks):
             defs_i: set[str] = set()
             idents_i: set[str] = set()
             has_beq_i = False
-            for ln in blk:
-                s = ln.strip()
-                m = decl_re.match(s)
-                if m:
-                    nm = m.group(1)
-                    defs_i.add(nm)
-                    if nm not in name_to_owner:
-                        name_to_owner[nm] = i
+            for lean_line in block:
+                s = lean_line.strip()
+                match = decl_re.match(s)
+                if match:
+                    name = match.group(1)
+                    defs_i.add(name)
+                    if name not in name_to_owner:
+                        name_to_owner[name] = i
                     # Type/struct/inductive names may be referenced by bare head before `.`
-                    if "." not in nm and nm not in name_to_owner:
-                        name_to_owner[nm] = i
-                m_beq = beq_inst_re.match(s)
-                if m_beq:
-                    bt = m_beq.group(1)
-                    if self.namespace and bt.startswith(self.namespace + "."):
-                        bt = bt[len(self.namespace) + 1 :]
-                    beq_owner.setdefault(bt, i)
+                    if "." not in name and name not in name_to_owner:
+                        name_to_owner[name] = i
+                beq_match = beq_inst_re.match(s)
+                if beq_match:
+                    base_type = beq_match.group(1)
+                    if self.namespace and base_type.startswith(self.namespace + "."):
+                        base_type = base_type[len(self.namespace) + 1 :]
+                    beq_owner.setdefault(base_type, i)
                 if s and not s.startswith("/--") and not s.startswith("--"):
                     if "==" in s or "!=" in s or "BEq" in s:
                         has_beq_i = True
-                    for tok in ident_re.findall(s):
-                        idents_i.add(tok)
+                    for token in ident_re.findall(s):
+                        idents_i.add(token)
             block_defs.append(defs_i)
             block_idents.append(idents_i)
             block_has_beq_op.append(has_beq_i)
 
         # Build dependency edges `owner -> i` (owner must precede i)
-        adj: list[list[int]] = [[] for _ in range(n)]
+        adjacency: list[list[int]] = [[] for _ in range(n)]
         indeg: list[int] = [0] * n
         deps_per_block: list[set[int]] = [set() for _ in range(n)]
-        for i, blk in enumerate(self._blocks):
-            deps_i: set[int] = set()
-            for ln in blk:
-                s = ln.strip()
+        for i, block in enumerate(self._blocks):
+            block_deps: set[int] = set()
+            for lean_line in block:
+                s = lean_line.strip()
                 if not s or s.startswith("/--") or s.startswith("--"):
                     continue
                 # Check dotted identifiers first (`Foo.bar`) and bare identifiers (`foo`)
-                for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*", s):
+                for token in re.findall(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*", s):
                     # Strip leading `self.namespace.` if present
-                    cand = tok
-                    if self.namespace and cand.startswith(self.namespace + "."):
-                        cand = cand[len(self.namespace) + 1 :]
-                    owner = name_to_owner.get(cand)
-                    if owner is not None and owner != i and cand not in block_defs[i]:
-                        deps_i.add(owner)
-                    if "." in cand:
-                        head = cand.split(".", 1)[0]
+                    candidate = token
+                    if self.namespace and candidate.startswith(self.namespace + "."):
+                        candidate = candidate[len(self.namespace) + 1 :]
+                    owner = name_to_owner.get(candidate)
+                    if owner is not None and owner != i and candidate not in block_defs[i]:
+                        block_deps.add(owner)
+                    if "." in candidate:
+                        head = candidate.split(".", 1)[0]
                         h_owner = name_to_owner.get(head)
                         if h_owner is not None and h_owner != i and head not in block_defs[i]:
-                            deps_i.add(h_owner)
-                for tok in ident_re.findall(s):
-                    owner = name_to_owner.get(tok)
-                    if owner is not None and owner != i and tok not in block_defs[i]:
-                        deps_i.add(owner)
-            deps_per_block[i] = deps_i
+                            block_deps.add(h_owner)
+                for token in ident_re.findall(s):
+                    owner = name_to_owner.get(token)
+                    if owner is not None and owner != i and token not in block_defs[i]:
+                        block_deps.add(owner)
+            deps_per_block[i] = block_deps
 
         # Ensure `instance : BEq <T>` precedes any later block (outside its own dependencies) that uses `==`/`!=` on `<T>`
         # or defines `instance : BEq <Outer>` for a struct referencing `<T>`.
         if beq_owner:
             def _ancestors(node: int) -> set[int]:
-                seen_a: set[int] = set()
-                stack_a = list(deps_per_block[node])
-                while stack_a:
-                    cur_a = stack_a.pop()
-                    if cur_a not in seen_a:
-                        seen_a.add(cur_a)
-                        stack_a.extend(deps_per_block[cur_a])
-                return seen_a
+                seen_ancestors: set[int] = set()
+                ancestor_stack = list(deps_per_block[node])
+                while ancestor_stack:
+                    cur_ancestor = ancestor_stack.pop()
+                    if cur_ancestor not in seen_ancestors:
+                        seen_ancestors.add(cur_ancestor)
+                        ancestor_stack.extend(deps_per_block[cur_ancestor])
+                return seen_ancestors
 
-            for bt_name, beq_idx in beq_owner.items():
-                anc = _ancestors(beq_idx)
-                bt_owner = name_to_owner.get(bt_name)
+            for base_type_name, beq_idx in beq_owner.items():
+                ancestor = _ancestors(beq_idx)
+                base_type_owner = name_to_owner.get(base_type_name)
                 for j in range(n):
-                    if j == beq_idx or j in anc or beq_idx in deps_per_block[j]:
+                    if j == beq_idx or j in ancestor or beq_idx in deps_per_block[j]:
                         continue
                     if not block_has_beq_op[j]:
                         continue
                     # Direct mention of `bt_name` OR transitive type dependency (e.g. outer struct with field of type `bt_name`).
-                    mentions_bt = bt_name in block_idents[j] or (bt_owner is not None and bt_owner in _ancestors(j))
-                    if mentions_bt:
+                    mentions_base_type = base_type_name in block_idents[j] or (base_type_owner is not None and base_type_owner in _ancestors(j))
+                    if mentions_base_type:
                         deps_per_block[j].add(beq_idx)
 
         for i in range(n):
             for dep in sorted(deps_per_block[i]):
-                adj[dep].append(i)
+                adjacency[dep].append(i)
                 indeg[i] += 1
 
         # Kahn's algorithm with min-heap on original document index for stable document-order tie-breaking
@@ -437,24 +437,24 @@ class SpecCompiler:
         emitted = [False] * n
         while len(order) < n:
             if heap:
-                u = heapq.heappop(heap)
+                node_idx = heapq.heappop(heap)
             else:
                 # Cycle fallback: emit earliest remaining block in document order
-                u = next(i for i in range(n) if not emitted[i])
-            if emitted[u]:
+                node_idx = next(i for i in range(n) if not emitted[i])
+            if emitted[node_idx]:
                 continue
-            emitted[u] = True
-            order.append(u)
-            for v in adj[u]:
+            emitted[node_idx] = True
+            order.append(node_idx)
+            for v in adjacency[node_idx]:
                 indeg[v] -= 1
                 if indeg[v] == 0 and not emitted[v]:
                     heapq.heappush(heap, v)
 
         for idx in order:
-            blk = self._blocks[idx]
-            for ln in blk:
-                self.out_lines.append(ln)
-            if blk and blk[-1] != "":
+            block = self._blocks[idx]
+            for lean_line in block:
+                self.out_lines.append(lean_line)
+            if block and block[-1] != "":
                 self.out_lines.append("")
         self._blocks.clear()
 
@@ -476,25 +476,25 @@ class SpecCompiler:
                 if raw_url and raw_url.strip():
                     norm_urls.add(raw_url.strip().split("#", 1)[0].rstrip("/"))
 
-        for imp in self.lean_imports:
-            pkg = imp.module.split(".", 1)[0]
+        for lean_import in self.lean_imports:
+            package = lean_import.module.split(".", 1)[0]
             matched_manifests: list[dict[str, Any]] = []
             for mdata in self._loaded_manifests:
-                m_ns = str(mdata.get("namespace") or "")
-                m_mod = str(mdata.get("module") or "")
+                manifest_namespace = str(mdata.get("namespace") or "")
+                manifest_module = str(mdata.get("module") or "")
                 if (
-                    m_ns == imp.module
-                    or m_ns.split(".", 1)[0] == pkg
-                    or m_mod == imp.module
-                    or m_mod.split(".", 1)[0] == pkg
+                    manifest_namespace == lean_import.module
+                    or manifest_namespace.split(".", 1)[0] == package
+                    or manifest_module == lean_import.module
+                    or manifest_module.split(".", 1)[0] == package
                 ):
                     matched_manifests.append(mdata)
                     continue
-                syms = mdata.get("symbols") or {}
-                if isinstance(syms, dict) and any(
-                    str(sd.get("lean_name") or "").startswith((f"{imp.module}.", f"{pkg}."))
-                    for sd in syms.values()
-                    if isinstance(sd, dict)
+                symbols = mdata.get("symbols") or {}
+                if isinstance(symbols, dict) and any(
+                    str(symbol_data.get("lean_name") or "").startswith((f"{lean_import.module}.", f"{package}."))
+                    for symbol_data in symbols.values()
+                    if isinstance(symbol_data, dict)
                 ):
                     matched_manifests.append(mdata)
 
@@ -502,21 +502,21 @@ class SpecCompiler:
             cand_urls: set[str] = set()
             if matched_manifests:
                 for mdata in matched_manifests:
-                    sp = str(mdata.get("spec") or "").strip().lower()
-                    if sp:
-                        cand_specs.add(sp)
-                    for bu in mdata.get("base_urls") or []:
-                        if bu and str(bu).strip():
-                            cand_urls.add(str(bu).strip().split("#", 1)[0].rstrip("/"))
+                    spec_name = str(mdata.get("spec") or "").strip().lower()
+                    if spec_name:
+                        cand_specs.add(spec_name)
+                    for base_url in mdata.get("base_urls") or []:
+                        if base_url and str(base_url).strip():
+                            cand_urls.add(str(base_url).strip().split("#", 1)[0].rstrip("/"))
             else:
-                cand_specs.add(pkg.lower())
+                cand_specs.add(package.lower())
 
             if (cand_specs & norm_keys) or (cand_urls & norm_urls):
                 continue
 
-            spec_desc = ", ".join(sorted(cand_specs)) if cand_specs else pkg.lower()
+            spec_desc = ", ".join(sorted(cand_specs)) if cand_specs else package.lower()
             raise CompileError(
-                f"Lean-Import '{imp.module}' (spec '{spec_desc}') is not cited as a normative reference in '{self.source_name}'. "
+                f"Lean-Import '{lean_import.module}' (spec '{spec_desc}') is not cited as a normative reference in '{self.source_name}'. "
                 "Add a normative citation (e.g. `[[!...]]`) or a normative link to that specification.",
                 source=self.source_name,
             )
@@ -534,29 +534,29 @@ class SpecCompiler:
             ):
                 return True
             heading_stack: list[tuple[int, bool]] = []
-            for ch in container.children:
-                if not isinstance(ch, Element):
+            for child in container.children:
+                if not isinstance(child, Element):
                     continue
-                lvl = heading_levels.get(ch.tag)
-                if lvl is not None:
-                    while heading_stack and heading_stack[-1][0] >= lvl:
+                level = heading_levels.get(child.tag)
+                if level is not None:
+                    while heading_stack and heading_stack[-1][0] >= level:
                         heading_stack.pop()
                     base_ign = heading_stack[-1][1] if heading_stack else parent_ignored
-                    if el_has_attr(ch, "data-lean-ignore"):
-                        heading_stack.append((lvl, True))
-                    elif base_ign and el_has_lean_attr(ch):
-                        heading_stack.append((lvl, False))
+                    if el_has_attr(child, "data-lean-ignore"):
+                        heading_stack.append((level, True))
+                    elif base_ign and el_has_lean_attr(child):
+                        heading_stack.append((level, False))
                     cur_ign = heading_stack[-1][1] if heading_stack else parent_ignored
                     if (
                         not cur_ign
-                        and not is_ignored(ch, self.ignored)
-                        and el_has_attr(ch, "data-lean-aliasing-note")
-                        and el_text(ch, self.ignored).strip()
+                        and not is_ignored(child, self.ignored)
+                        and el_has_attr(child, "data-lean-aliasing-note")
+                        and el_text(child, self.ignored).strip()
                     ):
                         return True
                     continue
                 cur_ign = heading_stack[-1][1] if heading_stack else parent_ignored
-                if walk(ch, cur_ign):
+                if walk(child, cur_ign):
                     return True
             return False
 
@@ -589,10 +589,10 @@ class SpecCompiler:
                         "which cannot be imported into a 'Lean-Aliasing: no-aliasing' spec.",
                         source=self.source_name,
                     )
-                for sym_id, sym_dict in (mdata.get("symbols") or {}).items():
-                    if isinstance(sym_dict, dict) and sym_dict.get("aliasing") == "alias-via-store":
+                for symbol_id, symbol_dict in (mdata.get("symbols") or {}).items():
+                    if isinstance(symbol_dict, dict) and symbol_dict.get("aliasing") == "alias-via-store":
                         raise CompileError(
-                            f"Imported symbol '{mspec}#{sym_id}' declares 'aliasing: alias-via-store', "
+                            f"Imported symbol '{mspec}#{symbol_id}' declares 'aliasing: alias-via-store', "
                             "which cannot be imported into a 'Lean-Aliasing: no-aliasing' spec.",
                             source=self.source_name,
                         )
@@ -607,14 +607,14 @@ class SpecCompiler:
         self._emit_footer()
         self.compiled_theorems = compile_theorems(
             self.loaded.root,
-            self.reg,
+            self.registry,
             self.ignored,
             theorem_class=self.loaded.theorem_class,
             source_name=self.source_name,
             namespace=self.namespace,
         )
         lean_code = "\n".join(self.out_lines).rstrip() + "\n"
-        manifest = self.reg.build_manifest(
+        manifest = self.registry.build_manifest(
             base_urls=self.loaded.base_urls,
             module=self.module,
             imports=self.imports,
@@ -640,12 +640,12 @@ class SpecCompiler:
                 "`--output` is required when `Lean-Namespace` metadata is not set.",
                 source=self.source_name,
             )
-        ns_path = Path(*self.namespace.split("."))
+        namespace_path = Path(*self.namespace.split("."))
         shortname = self.loaded.shortname or self.source_path.stem
         return (
-            self.lean_root_dir / ns_path / "Generated.lean",
+            self.lean_root_dir / namespace_path / "Generated.lean",
             self.lean_root_dir / f"{shortname}.lean-manifest.json",
-            self.lean_root_dir / ns_path / "Challenge.lean",
+            self.lean_root_dir / namespace_path / "Challenge.lean",
             self.lean_root_dir / "comparator.json",
         )
 
@@ -675,8 +675,8 @@ class SpecCompiler:
     def _emit_header(self) -> None:
         self._emit("module")
         self._emit()
-        for imp in self.imports:
-            self._emit(f"public import {imp}")
+        for lean_import in self.imports:
+            self._emit(f"public import {lean_import}")
         if self.imports:
             self._emit()
         self._emit("/-!")
@@ -732,11 +732,11 @@ class SpecCompiler:
 
     def _pass1_discover(self) -> None:
         # Index all `<dfn id=...>` inside `<p>` blocks (including non-Lean intermediate union concepts)
-        for p_all in find_all(self.loaded.root, "p", self.ignored):
-            for d_all in _dfn_list(p_all, self.ignored):
-                fid = (d_all.get("id") or "").strip()
-                if fid and fid not in self._all_dfn_p_map:
-                    self._all_dfn_p_map[fid] = (d_all, p_all)
+        for all_paras in find_all(self.loaded.root, "p", self.ignored):
+            for all_dfns in _dfn_list(all_paras, self.ignored):
+                field_id = (all_dfns.get("id") or "").strip()
+                if field_id and field_id not in self._all_dfn_p_map:
+                    self._all_dfn_p_map[field_id] = (all_dfns, all_paras)
 
         prev_p: Element | None = None
         for unit in self.units:
@@ -758,20 +758,20 @@ class SpecCompiler:
                 continue
 
             # 1. Enum table / `<dl>` / `<ul>`
-            u_kind = self._container_kind(unit)
-            if tag in ("table", "dl", "ul") and u_kind == "enum":
+            unit_kind = self._container_kind(unit)
+            if tag in ("table", "dl", "ul") and unit_kind == "enum":
                 self._discover_enum(unit)
                 prev_p = None
                 continue
 
             # 1b. Struct `<dl lean-kind="struct" lean-name="...">`
-            if tag == "dl" and u_kind == "struct":
+            if tag == "dl" and unit_kind == "struct":
                 self._discover_struct_dl(unit)
                 prev_p = None
                 continue
 
             # 2. Lookup table (`<table>`)
-            if tag == "table" and u_kind == "lookup-table":
+            if tag == "table" and unit_kind == "lookup-table":
                 self._discover_lookup_table(unit, prev_p)
                 prev_p = None
                 continue
@@ -790,109 +790,109 @@ class SpecCompiler:
 
             # 5. Opted-in `<dfn>`s directly inside `<ul>` / `<dl>` in an opt-out section (e.g. manual object slots)
             if tag in ("ul", "dl"):
-                for d in find_all(el, "dfn", self.ignored, stop_tags=frozenset({"ol", "ul", "dl", "table"})):
-                    if el_has_lean_attr(d):
-                        host_p = d.parent if d.parent is not None else el
-                        self._register_dfn_symbol(d, host_p, unit, has_ol=False, container_el=el)
+                for dfn in find_all(el, "dfn", self.ignored, stop_tags=frozenset({"ol", "ul", "dl", "table"})):
+                    if el_has_lean_attr(dfn):
+                        host_param = dfn.parent if dfn.parent is not None else el
+                        self._register_dfn_symbol(dfn, host_param, unit, has_ol=False, container_el=el)
                 prev_p = None
                 continue
 
             prev_p = None
 
         # Pass 1a0: Infer wrapper-type `refined_base` and nominal `SeqLike` element types from prose
-        for wsym, wp_el, wd_el in self._wrapper_type_els:
-            self._infer_wrapper_refined_base(wsym, wp_el, wd_el)
-            self._infer_nominal_seq_elem_type(wsym, wp_el, wd_el)
+        for wrapper_symbol, wp_el, wd_el in self._wrapper_type_els:
+            self._infer_wrapper_refined_base(wrapper_symbol, wp_el, wd_el)
+            self._infer_nominal_seq_elem_type(wrapper_symbol, wp_el, wd_el)
 
         # Pass 1a0a: Infer constructors for manual sum types (`A <T> is a <V1>, ..., or a <Vk>.`)
         self._infer_manual_sum_ctors()
 
         # Pass 1a0b: Fallback set-family membership resolution (`is a(n) <set-family-ref>`) for forward/cross links
-        for msym, mp_el, md_el, munit in self._deferred_set_family_members:
-            if msym.member_of:
+        for member_symbol, member_p_el, md_el, munit in self._deferred_set_family_members:
+            if member_symbol.member_of:
                 continue
-            fam = self._infer_set_family_member_of(mp_el, md_el)
-            if fam:
-                msym.member_of = fam
-                ctor = msym.ctor or bs_lean.deriveLeanName(
-                    msym.link_texts[0] if msym.link_texts else msym.local_name, "const"
+            family_symbol = self._infer_set_family_member_of(member_p_el, md_el)
+            if family_symbol:
+                member_symbol.member_of = family_symbol
+                ctor = member_symbol.ctor or bs_lean.deriveLeanName(
+                    member_symbol.link_texts[0] if member_symbol.link_texts else member_symbol.local_name, "const"
                 )
-                elem_ty = el_attr(md_el, "data-lean-type") or el_attr(mp_el, "data-lean-type") or munit.scope.elem_type or "Char"
-                self._set_families.setdefault(fam, []).append((msym, ctor, elem_ty))
-                der = el_attr(md_el, "data-lean-deriving") or el_attr(mp_el, "data-lean-deriving")
-                if der:
-                    self._set_family_deriving[fam] = der
+                elem_type = el_attr(md_el, "data-lean-type") or el_attr(member_p_el, "data-lean-type") or munit.scope.elem_type or "Char"
+                self._set_families.setdefault(family_symbol, []).append((member_symbol, ctor, elem_type))
+                deriving_list = el_attr(md_el, "data-lean-deriving") or el_attr(member_p_el, "data-lean-deriving")
+                if deriving_list:
+                    self._set_family_deriving[family_symbol] = deriving_list
 
         # Pass 1a0c: Resolve lookup-table columns, symbols, types, and fallback values from `<th><a>`, prose, and cells
-        for t_unit, t_prev_p in self._lookup_tables:
-            t_el = t_unit.el
-            meta = infer_lookup_table_meta(t_el, self.reg, self.ignored, self.source_name, self._dfn_p_map, t_prev_p)
-            if meta.key_sym is not None:
-                meta.key_sym.kind = "lookup-table"
-                meta.key_sym.params = [ParamSpec(name="key", type=meta.key_type)]
-                meta.key_sym.return_type = "Bool"
-                meta.key_sym.type = f"{meta.key_type} → Bool"
-            if meta.val_sym is not None:
-                meta.val_sym.kind = "lookup-table"
-                meta.val_sym.params = [ParamSpec(name="key", type=meta.key_type)]
-                meta.val_sym.return_type = meta.val_type
-                meta.val_sym.type = f"{meta.key_type} → {meta.val_type}"
-            elif meta.key_sym is None:
-                tname = el_attr(t_el, "data-lean-name")
-                if tname:
-                    tid = (t_el.get("id") or f"lean-lookup-{tname.lower()}").strip()
-                    tsym = Symbol(
+        for table_unit, table_prev_p in self._lookup_tables:
+            table_el = table_unit.el
+            meta = infer_lookup_table_meta(table_el, self.registry, self.ignored, self.source_name, self._dfn_p_map, table_prev_p)
+            if meta.key_symbol is not None:
+                meta.key_symbol.kind = "lookup-table"
+                meta.key_symbol.params = [ParamSpec(name="key", type=meta.key_type)]
+                meta.key_symbol.return_type = "Bool"
+                meta.key_symbol.type = f"{meta.key_type} → Bool"
+            if meta.val_symbol is not None:
+                meta.val_symbol.kind = "lookup-table"
+                meta.val_symbol.params = [ParamSpec(name="key", type=meta.key_type)]
+                meta.val_symbol.return_type = meta.val_type
+                meta.val_symbol.type = f"{meta.key_type} → {meta.val_type}"
+            elif meta.key_symbol is None:
+                table_name = el_attr(table_el, "data-lean-name")
+                if table_name:
+                    table_id = (table_el.get("id") or f"lean-lookup-{table_name.lower()}").strip()
+                    target_symbol = Symbol(
                         spec=self.loaded.shortname,
-                        id=tid,
-                        lean_name=bs_lean.qualifyLeanName(tname, self.namespace),
-                        local_name=tname,
+                        id=table_id,
+                        lean_name=bs_lean.qualifyLeanName(table_name, self.namespace),
+                        local_name=table_name,
                         kind="lookup-table",
                         module=self.module,
-                        link_texts=[tname],
+                        link_texts=[table_name],
                         params=[ParamSpec(name="key", type=meta.key_type)],
                         return_type=meta.val_type,
                         type=f"{meta.key_type} → {meta.val_type}",
-                        data_lean_attrs=extract_data_lean_attrs(t_el),
+                        data_lean_attrs=extract_data_lean_attrs(table_el),
                     )
-                    self.reg.register(tsym, is_local=True)
-                    meta.val_sym = tsym
-            self._lookup_table_meta[id(t_el)] = meta
+                    self.registry.register(target_symbol, is_local=True)
+                    meta.val_symbol = target_symbol
+            self._lookup_table_meta[id(table_el)] = meta
 
         # Pass 1a0d: Auto-detect grammar piece-count measure paragraphs (`The <dfn>...</dfn> of a <rule> is the number of ...`)
         if self._grammar_comp.order_added:
-            for _, mp_el, md_el in self._potential_measure_ps:
-                if self._grammar_comp.is_measure_paragraph(mp_el, md_el):
-                    self._grammar_comp.register_measure_paragraph(mp_el, md_el)
+            for _, member_p_el, md_el in self._potential_measure_paragraphs:
+                if self._grammar_comp.is_measure_paragraph(member_p_el, md_el):
+                    self._grammar_comp.register_measure_paragraph(member_p_el, md_el)
 
         # Pass 1a: Parse prose sum-type alternatives now that all local & imported types are registered
-        for p_el, d_el, ssym in self._sum_els.values():
-            parse_sum_ctors(p_el, d_el, ssym, self.reg, self.ignored, self.source_name)
+        for p_el, dfn_el, struct_symbol in self._sum_els.values():
+            parse_sum_ctors(p_el, dfn_el, struct_symbol, self.registry, self.ignored, self.source_name)
 
         # Pass 1a2: Resolve `.invariant` blocks to their subject `struct` or `sum` (compiled or manual)
-        for inv_unit in self._invariant_units:
-            subj = find_invariant_subject(inv_unit.el, self.reg, self.ignored)
-            if subj is not None:
-                entry = self._type_invariants.get(subj.local_name)
+        for invariant_unit in self._invariant_units:
+            subject = find_invariant_subject(invariant_unit.el, self.registry, self.ignored)
+            if subject is not None:
+                entry = self._type_invariants.get(subject.local_name)
                 if entry is None:
-                    self._type_invariants[subj.local_name] = (subj, [inv_unit.el])
+                    self._type_invariants[subject.local_name] = (subject, [invariant_unit.el])
                 else:
-                    entry[1].append(inv_unit.el)
-                subj.invariant_fn = f"{subj.local_name}.Invariant"
-            elif inv_unit.scope.opted_in:
+                    entry[1].append(invariant_unit.el)
+                subject.invariant_fn = f"{subject.local_name}.Invariant"
+            elif invariant_unit.scope.opted_in:
                 raise CompileError(
                     f"Opted-in `.{self.loaded.invariant_class}` block does not reference a local `struct` or `sum` type: "
-                    f"{clean_ws(el_text(inv_unit.el, self.ignored))[:100]!r}",
+                    f"{clean_whitespace(el_text(invariant_unit.el, self.ignored))[:100]!r}",
                     source=self.source_name,
-                    line=el_line(inv_unit.el),
+                    line=el_line(invariant_unit.el),
                 )
 
         # Pass 1a8: Infer `value_type` for constructor `<dfn lean-ctor="...">` followed by `optionally with a(n) <type-ref>`
-        for csym, cp_el, cd_el in self._deferred_ctor_value_types:
-            if csym.value_type:
+        for ctor_symbol, container_p_el, cd_el in self._deferred_ctor_value_types:
+            if ctor_symbol.value_type:
                 continue
-            inferred_vt = self._infer_ctor_value_type(csym, cp_el, cd_el)
-            if inferred_vt:
-                csym.value_type = inferred_vt
+            inferred_value_type = self._infer_ctor_value_type(ctor_symbol, container_p_el, cd_el)
+            if inferred_value_type:
+                ctor_symbol.value_type = inferred_value_type
 
         # Pass 1a8b: Infer types for manual object-slot `const` definitions (e.g. `<li><dfn lean-manual="r0">record</dfn>: a <a>record</a>.`)
         self._infer_slot_types()
@@ -916,81 +916,81 @@ class SpecCompiler:
         self._propagate_all_context_params()
 
         # Pass 1b5: Pre-register leading `Assert:` proof parameters on regular `<ol>` algorithms so forward callers see them
-        for ent in self._algo_entries:
-            sym = ent.sym
-            if ent.ol_el is None or sym.kind == "state-machine" or sym.effect == "state-machine":
+        for algo_entry in self._algo_entries:
+            symbol = algo_entry.symbol
+            if algo_entry.ol_el is None or symbol.kind == "state-machine" or symbol.effect == "state-machine":
                 continue
-            if sym.kind not in ("algorithm", "predicate"):
+            if symbol.kind not in ("algorithm", "predicate"):
                 continue
-            imp_p = ImperativeParser(self.reg, self.ignored, self.source_name, active_error_type=sym.error_type)
+            imp_parser = ImperativeParser(self.registry, self.ignored, self.source_name, active_error_type=symbol.error_type)
             try:
-                ol_stmts = imp_p.parse_ol(ent.ol_el)
+                ol_stmts = imp_parser.parse_ol(algo_entry.ol_el)
             except CompileError:
                 continue
             lead_asserts = []
-            for st in ol_stmts:
-                if st.kind == "assert":
-                    lead_asserts.append(st)
+            for stmt in ol_stmts:
+                if stmt.kind == "assert":
+                    lead_asserts.append(stmt)
                 else:
                     break
             if not lead_asserts:
                 continue
-            a_env: dict[str, str] = {}
-            for p in sym.params:
-                if not p.implicit and not p.instance and not is_proof_param(p):
-                    a_env[p.name] = p.name
-                    a_env[f"_ty_{p.name}"] = p.type
-            ec_tmp = ExprCompiler(self.reg, self.source_name)
-            existing_val_ps = [p for p in sym.params if not is_proof_param(p)]
-            existing_proof_ps = [p for p in sym.params if is_proof_param(p)]
-            existing_proof_norm = {p.type.replace(" ", "") for p in existing_proof_ps}
-            new_proof_ps: list[ParamSpec] = []
-            used_pnames = {p.name for p in sym.params}
-            for idx_a, st_a in enumerate(lead_asserts):
-                info = compile_assert_prop(st_a.data["toks"], a_env, ec_tmp, self.reg, st_a.line, self.source_name)
+            arm_env: dict[str, str] = {}
+            for param in symbol.params:
+                if not param.implicit and not param.instance and not is_proof_param(param):
+                    arm_env[param.name] = param.name
+                    arm_env[f"_ty_{param.name}"] = param.type
+            temp_expr_compiler = ExprCompiler(self.registry, self.source_name)
+            existing_val_params = [param for param in symbol.params if not is_proof_param(param)]
+            existing_proof_params = [param for param in symbol.params if is_proof_param(param)]
+            existing_proof_norm = {param.type.replace(" ", "") for param in existing_proof_params}
+            new_proof_params: list[ParamSpec] = []
+            used_pnames = {param.name for param in symbol.params}
+            for idx_a, stmt_a in enumerate(lead_asserts):
+                info = compile_assert_prop(stmt_a.data["toks"], arm_env, temp_expr_compiler, self.registry, stmt_a.line, self.source_name)
                 if info.prop.replace(" ", "") not in existing_proof_norm:
-                    pnm = "precondition" if len(lead_asserts) == 1 else f"precondition{idx_a + 1}"
-                    if pnm in used_pnames:
-                        pnm = f"precondition{idx_a + 1}"
-                    used_pnames.add(pnm)
-                    new_proof_ps.append(ParamSpec(name=pnm, type=info.prop))
+                    pred_name = "precondition" if len(lead_asserts) == 1 else f"precondition{idx_a + 1}"
+                    if pred_name in used_pnames:
+                        pred_name = f"precondition{idx_a + 1}"
+                    used_pnames.add(pred_name)
+                    new_proof_params.append(ParamSpec(name=pred_name, type=info.prop))
                     existing_proof_norm.add(info.prop.replace(" ", ""))
-            sym.params = existing_val_ps + existing_proof_ps + new_proof_ps
+            symbol.params = existing_val_params + existing_proof_params + new_proof_params
 
         # Pass 1c: Initial set/predicate deps (later refined to exact Lean-body deps in `_update_pred_deps_from_emitted`)
-        for psym, pel in self._pred_dep_els:
+        for pred_symbol, para_el in self._pred_dep_els:
             deps: list[str] = []
-            for a_el in find_all(pel, "a", self.ignored):
-                href = a_el.get("href") or ""
-                rs = self.reg.resolve_href(href)
-                if rs is not None and rs.kind in ("set", "predicate") and not rs.refined_type:
-                    dep_nm = self.reg.ref_for_lean(rs)
-                    if dep_nm != psym.local_name and dep_nm not in deps:
-                        deps.append(dep_nm)
+            for algo_el in find_all(para_el, "a", self.ignored):
+                href = algo_el.get("href") or ""
+                resolved_symbol = self.registry.resolve_href(href)
+                if resolved_symbol is not None and resolved_symbol.kind in ("set", "predicate") and not resolved_symbol.refined_type:
+                    dep_name = self.registry.ref_for_lean(resolved_symbol)
+                    if dep_name != pred_symbol.local_name and dep_name not in deps:
+                        deps.append(dep_name)
             if deps:
-                self.reg.record_pred_deps(psym.local_name, deps)
+                self.registry.record_pred_deps(pred_symbol.local_name, deps)
 
     def _discover_heading_dfn(self, unit: ScopedUnit) -> None:
-        h_el = unit.el
-        if el_has_attr(h_el, "data-algorithm"):
+        heading_el = unit.el
+        if el_has_attr(heading_el, "data-algorithm"):
             header_p: Element | None = None
             ol_el: Element | None = None
-            for nxt in unit.following:
-                if nxt.tag == "ol":
-                    ol_el = nxt
+            for next_el in unit.following:
+                if next_el.tag == "ol":
+                    ol_el = next_el
                     break
-                if nxt.tag == "p":
-                    header_p = nxt
+                if next_el.tag == "p":
+                    header_p = next_el
             self._register_dfn_symbol(
-                h_el,
-                header_p if header_p is not None else h_el,
+                heading_el,
+                header_p if header_p is not None else heading_el,
                 unit,
                 has_ol=ol_el is not None,
-                container_el=h_el,
+                container_el=heading_el,
                 ol_el=ol_el,
             )
             return
-        self._register_dfn_symbol(h_el, h_el, unit, has_ol=False, container_el=h_el)
+        self._register_dfn_symbol(heading_el, heading_el, unit, has_ol=False, container_el=heading_el)
 
     def _discover_struct_dl(self, unit: ScopedUnit) -> None:
         dl = unit.el
@@ -999,7 +999,7 @@ class SpecCompiler:
         if not struct_name:
             raise CompileError('`lean-kind=struct` `<dl>` requires `lean-name="..."`.', source=self.source_name, line=line)
         struct_id = (dl.get("id") or f"lean-struct-{struct_name.lower()}").strip()
-        ssym = Symbol(
+        struct_symbol = Symbol(
             spec=self.loaded.shortname,
             id=struct_id,
             lean_name=bs_lean.qualifyLeanName(struct_name, self.namespace),
@@ -1010,40 +1010,40 @@ class SpecCompiler:
             type="Type",
             data_lean_attrs=extract_data_lean_attrs(dl),
         )
-        self.reg.register(ssym, is_local=True)
+        self.registry.register(struct_symbol, is_local=True)
 
         pending_dts: list[Element] = []
-        for ch in dl.children:
-            if not isinstance(ch, Element):
+        for child in dl.children:
+            if not isinstance(child, Element):
                 continue
-            if ch.tag == "dt":
-                pending_dts.append(ch)
-            elif ch.tag == "dd":
+            if child.tag == "dt":
+                pending_dts.append(child)
+            elif child.tag == "dd":
                 for dt in pending_dts:
-                    for d in find_all(dt, "dfn", self.ignored):
-                        if el_has_attr(d, "data-lean-ignore"):
+                    for dfn in find_all(dt, "dfn", self.ignored):
+                        if el_has_attr(dfn, "data-lean-ignore"):
                             continue
-                        names = dfn_names(d, self.ignored)
-                        primary = names[0] if names else clean_ws(el_text(d, self.ignored))
-                        field_nm = el_attr(d, "data-lean-field") or bs_lean.deriveLeanName(primary, "const")
-                        frag = (d.get("id") or "").strip()
-                        if frag:
-                            fsym = make_symbol_from_dfn(
-                                d,
+                        names = dfn_names(dfn, self.ignored)
+                        primary = names[0] if names else clean_whitespace(el_text(dfn, self.ignored))
+                        field_name = el_attr(dfn, "data-lean-field") or bs_lean.deriveLeanName(primary, "const")
+                        fragment = (dfn.get("id") or "").strip()
+                        if fragment:
+                            field_symbol = make_symbol_from_dfn(
+                                dfn,
                                 spec=self.loaded.shortname,
                                 namespace=self.namespace,
                                 module=self.module,
                                 kind="field",
-                                local_name=f"{struct_name}.{sanitize_ident(field_nm)}",
+                                local_name=f"{struct_name}.{sanitize_ident(field_name)}",
                                 link_texts=names,
-                                old_ids=dfn_old_ids(d),
-                                type=el_attr(d, "data-lean-type") or "",
-                                return_type=el_attr(d, "data-lean-type") or "",
+                                old_ids=dfn_old_ids(dfn),
+                                type=el_attr(dfn, "data-lean-type") or "",
+                                return_type=el_attr(dfn, "data-lean-type") or "",
                             )
-                            fsym.member_of = struct_name
-                            fsym.field_name = sanitize_ident(field_nm)
-                            self.reg.register(fsym, is_local=True)
-                        self._struct_fields.setdefault(struct_name, []).append((ch, d))
+                            field_symbol.member_of = struct_name
+                            field_symbol.field_name = sanitize_ident(field_name)
+                            self.registry.register(field_symbol, is_local=True)
+                        self._struct_fields.setdefault(struct_name, []).append((child, dfn))
                 pending_dts = []
 
     def _discover_enum(self, unit: ScopedUnit) -> None:
@@ -1054,30 +1054,30 @@ class SpecCompiler:
             raise CompileError("`lean-kind=enum` container requires `lean-name=\"...\"`.", source=self.source_name, line=line)
         dfns = find_all(el, "dfn", self.ignored)
         ctors: list[CtorSpec] = []
-        for d in dfns:
-            names = dfn_names(d, self.ignored)
-            primary = names[0] if names else clean_ws(el_text(d, self.ignored))
-            ctor = el_attr(d, "data-lean-ctor") or bs_lean.deriveLeanName(primary, "const")
-            frag = (d.get("id") or "").strip()
-            ctors.append(CtorSpec(spec_id=frag, text=primary, ctor=ctor, rank=None))
-            if frag:
-                csym = make_symbol_from_dfn(
-                    d,
+        for dfn in dfns:
+            names = dfn_names(dfn, self.ignored)
+            primary = names[0] if names else clean_whitespace(el_text(dfn, self.ignored))
+            ctor = el_attr(dfn, "data-lean-ctor") or bs_lean.deriveLeanName(primary, "const")
+            fragment = (dfn.get("id") or "").strip()
+            ctors.append(CtorSpec(spec_id=fragment, text=primary, ctor=ctor, rank=None))
+            if fragment:
+                ctor_symbol = make_symbol_from_dfn(
+                    dfn,
                     spec=self.loaded.shortname,
                     namespace=self.namespace,
                     module=self.module,
                     kind="enum",
                     local_name=f"{enum_name}.{ctor}",
                     link_texts=names,
-                    old_ids=dfn_old_ids(d),
+                    old_ids=dfn_old_ids(dfn),
                     return_type=enum_name,
                     type=enum_name,
                 )
-                csym.member_of = enum_name
-                csym.ctor = ctor
-                self.reg.register(csym, is_local=True)
+                ctor_symbol.member_of = enum_name
+                ctor_symbol.ctor = ctor
+                self.registry.register(ctor_symbol, is_local=True)
         enum_id = (el.get("id") or f"lean-enum-{enum_name.lower()}").strip()
-        esym = Symbol(
+        enum_symbol = Symbol(
             spec=self.loaded.shortname,
             id=enum_id,
             lean_name=bs_lean.qualifyLeanName(enum_name, self.namespace),
@@ -1089,7 +1089,7 @@ class SpecCompiler:
             type="Type",
             data_lean_attrs=extract_data_lean_attrs(el),
         )
-        self.reg.register(esym, is_local=True)
+        self.registry.register(enum_symbol, is_local=True)
 
     def _discover_lookup_table(self, unit: ScopedUnit, prev_p: Element | None) -> None:
         self._lookup_tables.append((unit, prev_p))
@@ -1097,29 +1097,29 @@ class SpecCompiler:
     def _discover_algo_div(self, unit: ScopedUnit) -> None:
         div = unit.el
         line = el_line(div)
-        header_ps: list[Element] = []
-        for ch in div.children:
-            if not isinstance(ch, Element):
+        header_paragraphs: list[Element] = []
+        for child in div.children:
+            if not isinstance(child, Element):
                 continue
-            if ch.tag == "p" and not (ch.classes and (ch.classes & self.ignored)):
-                header_ps.append(ch)
-            elif ch.tag in ("ol", "ul", "dl"):
+            if child.tag == "p" and not (child.classes and (child.classes & self.ignored)):
+                header_paragraphs.append(child)
+            elif child.tag in ("ol", "ul", "dl"):
                 break
         dfns: list[Element] = []
-        for hp in header_ps:
-            dfns.extend(_dfn_list(hp, self.ignored))
+        for header_p in header_paragraphs:
+            dfns.extend(_dfn_list(header_p, self.ignored))
 
         # Register state-machine `<dt><dfn>` state constructors in Pass 1 (named or anonymous) so transitions resolve anywhere.
         div_kind = self._container_kind(unit) or ""
-        div_eff = el_attr(div, "data-lean-effect") or unit.scope.effect or ""
-        if div_kind == "state-machine" or div_eff == "state-machine":
+        div_effect = el_attr(div, "data-lean-effect") or unit.scope.effect or ""
+        if div_kind == "state-machine" or div_effect == "state-machine":
             self._discover_state_machine_ctors(div)
 
         if not dfns:
             # Anonymous `<div algorithm="..." lean-name="...">`
             if not el_has_lean_attr(div):
                 return
-            frag = (div.get("id") or sanitize_ident(el_attr(div, "data-algorithm") or f"algo-{line}")).strip()
+            fragment = (div.get("id") or sanitize_ident(el_attr(div, "data-algorithm") or f"algo-{line}")).strip()
             manual = el_attr(div, "data-lean-manual")
             kind = div_kind or "algorithm"
             effect = el_attr(div, "data-lean-effect") or unit.scope.effect or "pure"
@@ -1128,103 +1128,103 @@ class SpecCompiler:
                 if kind in ("algorithm", "predicate", "alias", "state-machine")
                 else None
             )
-            qual = el_attr(div, "data-lean-name") or (manual if manual else bs_lean.qualifyLeanName(sanitize_ident(frag), self.namespace))
+            qual = el_attr(div, "data-lean-name") or (manual if manual else bs_lean.qualifyLeanName(sanitize_ident(fragment), self.namespace))
             loc = qual[len(self.namespace) + 1 :] if (self.namespace and manual is None and qual.startswith(self.namespace + ".")) else qual.split(".")[-1]
             params_str = el_attr(div, "data-lean-params")
-            ctx_str = el_attr(div, "data-lean-context-params") or unit.scope.context_params
+            context_str = el_attr(div, "data-lean-context-params") or unit.scope.context_params
             params = parse_lean_params(params_str) if params_str else []
-            ctx_params = parse_lean_params(ctx_str) if ctx_str else []
-            ret_ty = el_attr(div, "data-lean-ret") or ""
-            sym = Symbol(
+            context_params = parse_lean_params(context_str) if context_str else []
+            return_type = el_attr(div, "data-lean-ret") or ""
+            symbol = Symbol(
                 spec=self.loaded.shortname,
-                id=frag,
+                id=fragment,
                 lean_name=qual,
                 local_name=loc,
                 kind=kind,
                 module=None if manual else self.module,
-                link_texts=[el_attr(div, "data-algorithm") or frag],
+                link_texts=[el_attr(div, "data-algorithm") or fragment],
                 params=params,
-                context_params=ctx_params,
-                return_type=ret_ty,
+                context_params=context_params,
+                return_type=return_type,
                 effect=effect,
                 aliasing=aliasing,
                 error_type=None,
                 manual=manual,
                 data_lean_attrs=extract_data_lean_attrs(div),
             )
-            self.reg.register(sym, is_local=True)
-            for cp in ctx_params:
-                prev_ln = self._ctx_origin_lines.get(cp.name)
-                if prev_ln is None or line < prev_ln:
-                    self._ctx_origin_lines[cp.name] = line
-            div_ols = direct_children(div, "ol", self.ignored)
-            if manual is None and header_ps and self._looks_like_type_equality_header(header_ps[0]):
-                self._equality_algo_divs[sym.id] = header_ps[0]
-                if not sym.return_type:
-                    sym.return_type = "Bool"
+            self.registry.register(symbol, is_local=True)
+            for context_param in context_params:
+                prev_origin_line = self._context_origin_lines.get(context_param.name)
+                if prev_origin_line is None or line < prev_origin_line:
+                    self._context_origin_lines[context_param.name] = line
+            div_ol_els = direct_children(div, "ol", self.ignored)
+            if manual is None and header_paragraphs and self._looks_like_type_equality_header(header_paragraphs[0]):
+                self._equality_algo_divs[symbol.id] = header_paragraphs[0]
+                if not symbol.return_type:
+                    symbol.return_type = "Bool"
             if manual is None:
-                inline_toks: list[Tok] | None = None
-                if not div_ols and header_ps:
-                    p_toks = tokenize_inline(header_ps[0], self.ignored)
-                    p_txt = " ".join(t.val.lower() for t in p_toks if t.kind == "text")
-                    if "steps are to" in p_txt:
-                        inline_toks = ExprCompiler._toks_after_re(p_toks, r"\bsteps\s+are\s+to\b")
+                inline_tokens: list[Tok] | None = None
+                if not div_ol_els and header_paragraphs:
+                    p_tokens = tokenize_inline(header_paragraphs[0], self.ignored)
+                    p_text = " ".join(token.val.lower() for token in p_tokens if token.kind == "text")
+                    if "steps are to" in p_text:
+                        inline_tokens = ExprCompiler._tokens_after_regex(p_tokens, r"\bsteps\s+are\s+to\b")
                 self._algo_entries.append(
                     _AlgoEntry(
-                        sym=sym,
-                        header_p=header_ps[0] if header_ps else div,
+                        symbol=symbol,
+                        header_p=header_paragraphs[0] if header_paragraphs else div,
                         dfn_el=div,
                         container_el=div,
-                        ol_el=div_ols[0] if div_ols else None,
-                        inline_toks=inline_toks,
+                        ol_el=div_ol_els[0] if div_ol_els else None,
+                        inline_tokens=inline_tokens,
                         unit=unit,
                         line=line,
                         explicit_params=bool(params_str),
                         explicit_effect=bool(el_attr(div, "data-lean-effect") or unit.scope.effect),
-                        explicit_ret=bool(ret_ty),
-                        explicit_ctx_params=bool(ctx_params),
+                        explicit_return_type=bool(return_type),
+                        explicit_context_params=bool(context_params),
                         state_type=el_attr(div, "data-lean-state-type"),
                     )
                 )
             return
 
-        div_ols = direct_children(div, "ol", self.ignored)
-        for d in dfns:
-            self._register_dfn_symbol(d, header_ps[0] if header_ps else div, unit, has_ol=bool(div_ols), container_el=div, ol_el=div_ols[0] if div_ols else None)
+        div_ol_els = direct_children(div, "ol", self.ignored)
+        for dfn in dfns:
+            self._register_dfn_symbol(dfn, header_paragraphs[0] if header_paragraphs else div, unit, has_ol=bool(div_ol_els), container_el=div, ol_el=div_ol_els[0] if div_ol_els else None)
 
     def _discover_state_machine_ctors(self, div: Element) -> None:
         state_type = el_attr(div, "data-lean-state-type") or "MachineState"
         ctors: list[CtorSpec] = []
         for dl in find_all(div, "dl", self.ignored):
             for dt in direct_children(dl, "dt", self.ignored):
-                for d in find_all(dt, "dfn", self.ignored):
-                    names = dfn_names(d, self.ignored)
-                    primary = names[0] if names else clean_ws(el_text(d, self.ignored))
+                for dfn in find_all(dt, "dfn", self.ignored):
+                    names = dfn_names(dfn, self.ignored)
+                    primary = names[0] if names else clean_whitespace(el_text(dfn, self.ignored))
                     ctor = (
-                        el_attr(d, "data-lean-ctor")
+                        el_attr(dfn, "data-lean-ctor")
                         or bs_lean.deriveSumCtorName(primary, "state")
                         or bs_lean.deriveLeanName(primary, "const")
                     )
-                    frag = (d.get("id") or "").strip()
-                    ctors.append(CtorSpec(spec_id=frag, text=primary, ctor=ctor, rank=None))
-                    if frag:
-                        csym = make_symbol_from_dfn(
-                            d,
+                    fragment = (dfn.get("id") or "").strip()
+                    ctors.append(CtorSpec(spec_id=fragment, text=primary, ctor=ctor, rank=None))
+                    if fragment:
+                        ctor_symbol = make_symbol_from_dfn(
+                            dfn,
                             spec=self.loaded.shortname,
                             namespace=self.namespace,
                             module=self.module,
                             kind="enum",
                             local_name=f"{state_type}.{ctor}",
                             link_texts=names,
-                            old_ids=dfn_old_ids(d),
+                            old_ids=dfn_old_ids(dfn),
                             return_type=state_type,
                             type=state_type,
                         )
-                        csym.member_of = state_type
-                        csym.ctor = ctor
-                        self.reg.register(csym, is_local=True)
-        if ctors and self.reg.find_by_type_name(state_type) is None:
-            esym = Symbol(
+                        ctor_symbol.member_of = state_type
+                        ctor_symbol.ctor = ctor
+                        self.registry.register(ctor_symbol, is_local=True)
+        if ctors and self.registry.find_by_type_name(state_type) is None:
+            enum_symbol = Symbol(
                 spec=self.loaded.shortname,
                 id=f"sm-enum-{state_type.lower()}",
                 lean_name=bs_lean.qualifyLeanName(state_type, self.namespace),
@@ -1235,7 +1235,7 @@ class SpecCompiler:
                 ctors=ctors,
                 type="Type",
             )
-            self.reg.register(esym, is_local=True)
+            self.registry.register(enum_symbol, is_local=True)
 
     def _discover_paragraph(self, unit: ScopedUnit) -> None:
         p = unit.el
@@ -1243,12 +1243,12 @@ class SpecCompiler:
         if not dfns:
             return
         ol_el = unit.following[0] if (unit.following and unit.following[0].tag == "ol") else None
-        for d in dfns:
-            self._register_dfn_symbol(d, p, unit, has_ol=ol_el is not None, container_el=p, ol_el=ol_el)
+        for dfn in dfns:
+            self._register_dfn_symbol(dfn, p, unit, has_ol=ol_el is not None, container_el=p, ol_el=ol_el)
 
     def _register_dfn_symbol(
         self,
-        d: Element,
+        dfn: Element,
         p_el: Element,
         unit: ScopedUnit,
         *,
@@ -1256,50 +1256,50 @@ class SpecCompiler:
         container_el: Element,
         ol_el: Element | None = None,
     ) -> None:
-        if el_has_attr(d, "data-lean-ignore"):
+        if el_has_attr(dfn, "data-lean-ignore"):
             return
-        if not el_has_lean_attr(d):
+        if not el_has_lean_attr(dfn):
             return
 
-        kind = self._effective_kind(d, unit, has_ol=has_ol)
-        manual = el_attr(d, "data-lean-manual")
-        effect = el_attr(d, "data-lean-effect") or el_attr(container_el, "data-lean-effect") or unit.scope.effect or "pure"
+        kind = self._effective_kind(dfn, unit, has_ol=has_ol)
+        manual = el_attr(dfn, "data-lean-manual")
+        effect = el_attr(dfn, "data-lean-effect") or el_attr(container_el, "data-lean-effect") or unit.scope.effect or "pure"
         aliasing = (
-            el_attr(d, "data-lean-aliasing") or el_attr(container_el, "data-lean-aliasing") or unit.scope.aliasing
+            el_attr(dfn, "data-lean-aliasing") or el_attr(container_el, "data-lean-aliasing") or unit.scope.aliasing
             if kind in ("algorithm", "predicate", "alias", "state-machine")
             else None
         )
         params_str = (
-            el_attr(d, "data-lean-params")
+            el_attr(dfn, "data-lean-params")
             or el_attr(container_el, "data-lean-params")
             or (unit.scope.params if kind == unit.scope.kind else None)
         )
-        ctx_str = el_attr(d, "data-lean-context-params") or el_attr(container_el, "data-lean-context-params") or unit.scope.context_params
-        ret_ty = el_attr(d, "data-lean-ret") or el_attr(container_el, "data-lean-ret") or ""
-        if not ret_ty and kind == "predicate":
-            ret_ty = "Bool"
-        elem_fn = el_attr(d, "data-lean-elem-fn") or el_attr(container_el, "data-lean-elem-fn")
-        list_helper = el_attr(d, "data-lean-list-helper") or el_attr(container_el, "data-lean-list-helper")
+        context_str = el_attr(dfn, "data-lean-context-params") or el_attr(container_el, "data-lean-context-params") or unit.scope.context_params
+        return_type = el_attr(dfn, "data-lean-ret") or el_attr(container_el, "data-lean-ret") or ""
+        if not return_type and kind == "predicate":
+            return_type = "Bool"
+        elem_fn = el_attr(dfn, "data-lean-elem-fn") or el_attr(container_el, "data-lean-elem-fn")
+        list_helper = el_attr(dfn, "data-lean-list-helper") or el_attr(container_el, "data-lean-list-helper")
 
         params = parse_lean_params(params_str) if params_str else []
-        ctx_params = parse_lean_params(ctx_str) if ctx_str else []
+        context_params = parse_lean_params(context_str) if context_str else []
         fixed_len: int | None = None
         if kind == "type":
-            m_flen = re.search(r"\blist\s+of\s+(\d+)\b", clean_ws(el_text(p_el, self.ignored)), flags=re.I)
-            if m_flen:
-                fixed_len = int(m_flen.group(1))
+            fixed_len_match = re.search(r"\blist\s+of\s+(\d+)\b", clean_whitespace(el_text(p_el, self.ignored)), flags=re.I)
+            if fixed_len_match:
+                fixed_len = int(fixed_len_match.group(1))
 
-        sym = make_symbol_from_dfn(
-            d,
+        symbol = make_symbol_from_dfn(
+            dfn,
             spec=self.loaded.shortname,
             namespace=self.namespace,
             module=self.module,
             kind=kind,
-            link_texts=dfn_names(d, self.ignored),
-            old_ids=dfn_old_ids(d),
+            link_texts=dfn_names(dfn, self.ignored),
+            old_ids=dfn_old_ids(dfn),
             params=params,
-            context_params=ctx_params,
-            return_type=ret_ty,
+            context_params=context_params,
+            return_type=return_type,
             effect=effect,
             aliasing=aliasing,
             error_type=None,
@@ -1307,319 +1307,319 @@ class SpecCompiler:
             list_helper=bs_lean.qualifyLeanName(list_helper, self.namespace) if list_helper else None,
             fixed_len=fixed_len,
         )
-        if sym.id:
-            self._dfn_p_map[sym.id] = p_el
-        sym_line = el_line(d) or el_line(p_el)
-        for cp in ctx_params:
-            prev_ln = self._ctx_origin_lines.get(cp.name)
-            if prev_ln is None or sym_line < prev_ln:
-                self._ctx_origin_lines[cp.name] = sym_line
-        if sym.refined_type and not sym.value_type:
-            sym.value_type = bs_lean.qualifyLeanName(sym.refined_type, self.namespace)
-        if sym.ctor and not sym.value_type and p_el.tag == "p":
-            self._deferred_ctor_value_types.append((sym, p_el, d))
-        if manual is not None and kind == "const" and not sym.type:
-            self._manual_slot_els.append((sym, p_el, d))
-        if sym.refined_type and not sym.refined_base and params:
-            sl_m, _ = extract_text_typeclasses(params)
-            exp_p = explicit_params(params)
-            if exp_p and exp_p[-1].type in sl_m:
-                sym.refined_base = "String"
-            elif exp_p and exp_p[-1].type:
-                sym.refined_base = exp_p[-1].type
+        if symbol.id:
+            self._dfn_p_map[symbol.id] = p_el
+        sym_line = el_line(dfn) or el_line(p_el)
+        for context_param in context_params:
+            prev_origin_line = self._context_origin_lines.get(context_param.name)
+            if prev_origin_line is None or sym_line < prev_origin_line:
+                self._context_origin_lines[context_param.name] = sym_line
+        if symbol.refined_type and not symbol.value_type:
+            symbol.value_type = bs_lean.qualifyLeanName(symbol.refined_type, self.namespace)
+        if symbol.ctor and not symbol.value_type and p_el.tag == "p":
+            self._deferred_ctor_value_types.append((symbol, p_el, dfn))
+        if manual is not None and kind == "const" and not symbol.type:
+            self._manual_slot_els.append((symbol, p_el, dfn))
+        if symbol.refined_type and not symbol.refined_base and params:
+            string_like_map, _ = extract_text_typeclasses(params)
+            explicit_param = explicit_params(params)
+            if explicit_param and explicit_param[-1].type in string_like_map:
+                symbol.refined_base = "String"
+            elif explicit_param and explicit_param[-1].type:
+                symbol.refined_base = explicit_param[-1].type
             else:
-                sym.refined_base = "String"
-        if manual is not None and kind == "type" and sym.member_of and sym.member_of == self.namespace:
+                symbol.refined_base = "String"
+        if manual is not None and kind == "type" and symbol.member_of and symbol.member_of == self.namespace:
             # Bikeshed derives `data-lean-member-of` from `Ns.Type` when `lean-ctor` is set; drop namespace-only parent.
-            sym.member_of = None
-        if manual is not None and kind == "type" and not sym.refined_type:
-            self._wrapper_type_els.append((sym, p_el, d))
-        if manual is not None and kind in ("type", "sum") and not sym.refined_type and p_el.tag == "p":
-            self._manual_sum_candidates.append((sym, p_el, d))
+            symbol.member_of = None
+        if manual is not None and kind == "type" and not symbol.refined_type:
+            self._wrapper_type_els.append((symbol, p_el, dfn))
+        if manual is not None and kind in ("type", "sum") and not symbol.refined_type and p_el.tag == "p":
+            self._manual_sum_candidates.append((symbol, p_el, dfn))
         if manual is None and kind in ("set", "predicate"):
-            self._pred_dep_els.append((sym, p_el))
-        st_ty = (
-            el_attr(d, "data-lean-state-type")
+            self._pred_dep_els.append((symbol, p_el))
+        state_type = (
+            el_attr(dfn, "data-lean-state-type")
             or el_attr(container_el, "data-lean-state-type")
             or el_attr(unit.el, "data-lean-state-type")
         )
-        explicit_eff = bool(el_attr(d, "data-lean-effect") or el_attr(container_el, "data-lean-effect") or unit.scope.effect)
-        explicit_ret = bool(el_attr(d, "data-lean-ret") or el_attr(container_el, "data-lean-ret"))
+        explicit_effect = bool(el_attr(dfn, "data-lean-effect") or el_attr(container_el, "data-lean-effect") or unit.scope.effect)
+        explicit_ret = bool(el_attr(dfn, "data-lean-ret") or el_attr(container_el, "data-lean-ret"))
         if manual is None and kind in ("algorithm", "predicate", "state-machine"):
             self._algo_entries.append(
                 _AlgoEntry(
-                    sym=sym,
+                    symbol=symbol,
                     header_p=p_el,
-                    dfn_el=d,
+                    dfn_el=dfn,
                     container_el=container_el,
                     ol_el=ol_el,
-                    inline_toks=None,
+                    inline_tokens=None,
                     unit=unit,
                     line=sym_line,
                     explicit_params=bool(params_str),
-                    explicit_effect=explicit_eff,
-                    explicit_ret=explicit_ret,
-                    explicit_ctx_params=bool(ctx_params),
-                    state_type=st_ty,
+                    explicit_effect=explicit_effect,
+                    explicit_return_type=explicit_ret,
+                    explicit_context_params=bool(context_params),
+                    state_type=state_type,
                 )
             )
         if manual is None and p_el.tag == "p" and kind in ("predicate", "grammar"):
-            self._potential_measure_ps.append((sym, p_el, d))
+            self._potential_measure_paragraphs.append((symbol, p_el, dfn))
 
         # Sum type root registration (`lean-kind="sum"` without derived `member_of`)
-        if kind == "sum" and manual is None and not sym.member_of:
-            self._sum_els[sym.local_name] = (p_el, d, sym)
+        if kind == "sum" and manual is None and not symbol.member_of:
+            self._sum_els[symbol.local_name] = (p_el, dfn, symbol)
 
         # Struct field registration
-        if el_has_attr(d, "data-lean-field") or kind == "field":
-            member_of = sym.member_of
+        if el_has_attr(dfn, "data-lean-field") or kind == "field":
+            member_of = symbol.member_of
             if not member_of:
                 # Try matching `data-dfn-for` against registered local structs
-                for df in sym.dfn_for:
-                    cand = next((sname for sname, (_, _, ssym) in self._struct_els.items() if df.lower() in [lt.lower() for lt in ssym.link_texts] or df.lower() == sname.lower()), None)
-                    if cand:
-                        member_of = cand
+                for dfn_for_name in symbol.dfn_for:
+                    candidate = next((sname for sname, (_, _, struct_symbol) in self._struct_els.items() if dfn_for_name.lower() in [lt.lower() for lt in struct_symbol.link_texts] or dfn_for_name.lower() == sname.lower()), None)
+                    if candidate:
+                        member_of = candidate
                         break
             if not member_of:
                 raise CompileError(
-                    f"Struct field `<dfn id={sym.id}>` could not resolve its parent struct (use `for=\"<struct>\"`).",
+                    f"Struct field `<dfn id={symbol.id}>` could not resolve its parent struct (use `for=\"<struct>\"`).",
                     source=self.source_name,
-                    line=el_line(d),
+                    line=el_line(dfn),
                 )
-            sym.member_of = member_of
-            sym.field_name = sanitize_ident(
-                el_attr(d, "data-lean-field")
-                or bs_lean.deriveLeanName(sym.link_texts[0] if sym.link_texts else "field", "const")
+            symbol.member_of = member_of
+            symbol.field_name = sanitize_ident(
+                el_attr(dfn, "data-lean-field")
+                or bs_lean.deriveLeanName(symbol.link_texts[0] if symbol.link_texts else "field", "const")
             )
-            sym.kind = "struct"
-            self._struct_fields.setdefault(member_of, []).append((p_el, d))
-            self.reg.register(sym, is_local=True)
+            symbol.kind = "struct"
+            self._struct_fields.setdefault(member_of, []).append((p_el, dfn))
+            self.registry.register(symbol, is_local=True)
             return
 
         if kind == "struct" and manual is None:
-            self._struct_els[sym.local_name] = (p_el, d, sym)
-            self._struct_fields.setdefault(sym.local_name, [])
+            self._struct_els[symbol.local_name] = (p_el, dfn, symbol)
+            self._struct_fields.setdefault(symbol.local_name, [])
 
-        if kind == "set-family" and not sym.member_of and manual is None:
-            sym.type = "Type"
-            self._set_family_decls[sym.local_name] = sym
-            der = el_attr(d, "data-lean-deriving") or el_attr(p_el, "data-lean-deriving")
-            if der:
-                self._set_family_deriving[sym.local_name] = der
+        if kind == "set-family" and not symbol.member_of and manual is None:
+            symbol.type = "Type"
+            self._set_family_decls[symbol.local_name] = symbol
+            deriving_list = el_attr(dfn, "data-lean-deriving") or el_attr(p_el, "data-lean-deriving")
+            if deriving_list:
+                self._set_family_deriving[symbol.local_name] = deriving_list
 
-        if kind in ("set", "set-family") and sym.member_of and manual is None:
-            ctor = sym.ctor or bs_lean.deriveLeanName(sym.link_texts[0] if sym.link_texts else sym.local_name, "const")
-            elem_ty = el_attr(d, "data-lean-type") or el_attr(p_el, "data-lean-type") or unit.scope.elem_type or "Char"
-            self._set_families.setdefault(sym.member_of, []).append((sym, ctor, elem_ty))
-            der = el_attr(d, "data-lean-deriving") or el_attr(p_el, "data-lean-deriving")
-            if der:
-                self._set_family_deriving[sym.member_of] = der
-        elif kind == "set" and not sym.member_of and manual is None:
-            self._deferred_set_family_members.append((sym, p_el, d, unit))
+        if kind in ("set", "set-family") and symbol.member_of and manual is None:
+            ctor = symbol.ctor or bs_lean.deriveLeanName(symbol.link_texts[0] if symbol.link_texts else symbol.local_name, "const")
+            elem_type = el_attr(dfn, "data-lean-type") or el_attr(p_el, "data-lean-type") or unit.scope.elem_type or "Char"
+            self._set_families.setdefault(symbol.member_of, []).append((symbol, ctor, elem_type))
+            deriving_list = el_attr(dfn, "data-lean-deriving") or el_attr(p_el, "data-lean-deriving")
+            if deriving_list:
+                self._set_family_deriving[symbol.member_of] = deriving_list
+        elif kind == "set" and not symbol.member_of and manual is None:
+            self._deferred_set_family_members.append((symbol, p_el, dfn, unit))
 
         if kind == "grammar" and manual is None:
             # Collect following `<ul>` and trailing `any optionally...` `<p>` siblings
             tail: list[Element] = []
-            for nxt in unit.following:
-                if nxt.tag == "p" and _dfn_list(nxt, self.ignored):
+            for next_el in unit.following:
+                if next_el.tag == "p" and _dfn_list(next_el, self.ignored):
                     break
-                if nxt.tag in ("div", "ol", "table"):
+                if next_el.tag in ("div", "ol", "table"):
                     break
-                if nxt.tag == "p":
-                    ptxt = clean_ws(el_text(nxt, self.ignored)).lower()
-                    if ptxt.startswith("any optionally"):
-                        tail.append(nxt)
-                        self._consumed_elements.add(id(nxt))
+                if next_el.tag == "p":
+                    p_text = clean_whitespace(el_text(next_el, self.ignored)).lower()
+                    if p_text.startswith("any optionally"):
+                        tail.append(next_el)
+                        self._consumed_elements.add(id(next_el))
                     break
-                tail.append(nxt)
-                self._consumed_elements.add(id(nxt))
-            self._grammar_comp.add_rule(sym, p_el, d, tail, scope_ctx_params=unit.scope.context_params)
+                tail.append(next_el)
+                self._consumed_elements.add(id(next_el))
+            self._grammar_comp.add_rule(symbol, p_el, dfn, tail, scope_ctx_params=unit.scope.context_params)
 
-        self.reg.register(sym, is_local=True)
+        self.registry.register(symbol, is_local=True)
 
-    def _infer_ctor_value_type(self, sym: Symbol, p_el: Element, dfn_el: Element) -> str | None:
+    def _infer_ctor_value_type(self, symbol: Symbol, p_el: Element, dfn_el: Element) -> str | None:
         """Infer `Option <T>` `value_type` for a constructor `<dfn>` followed by `optionally with a(n) <type-ref>`."""
         line = el_line(dfn_el) or el_line(p_el)
-        toks = tokenize_inline(p_el, self.ignored)
-        dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == sym.id), -1)
+        tokens = tokenize_inline(p_el, self.ignored)
+        dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == symbol.id), -1)
         if dfn_idx < 0:
             return None
-        after = toks[dfn_idx + 1 :]
+        after = tokens[dfn_idx + 1 :]
         if (
             len(after) >= 2
             and after[0].kind == "text"
             and re.match(r"^optionally\s+with\s+an?$", after[0].val.strip(), flags=re.I)
             and after[1].kind == "ref"
         ):
-            rsym = self.reg.resolve_tok(after[1], line, required=False)
-            if rsym is not None:
-                if rsym.refined_type:
-                    return f"Option {self.reg.ref_for_lean_refined(rsym)}"
-                if rsym.value_type:
-                    return f"Option {rsym.value_type}"
-                if rsym.kind in ("type", "struct", "enum", "sum", "set-family"):
-                    return f"Option {self.reg.ref_for_lean(rsym)}"
+            ref_symbol = self.registry.resolve_token(after[1], line, required=False)
+            if ref_symbol is not None:
+                if ref_symbol.refined_type:
+                    return f"Option {self.registry.ref_for_lean_refined(ref_symbol)}"
+                if ref_symbol.value_type:
+                    return f"Option {ref_symbol.value_type}"
+                if ref_symbol.kind in ("type", "struct", "enum", "sum", "set-family"):
+                    return f"Option {self.registry.ref_for_lean(ref_symbol)}"
         return None
 
-    def _infer_wrapper_refined_base(self, sym: Symbol, p_el: Element, dfn_el: Element) -> None:
+    def _infer_wrapper_refined_base(self, symbol: Symbol, p_el: Element, dfn_el: Element) -> None:
         """Infer `sym.refined_base` for manual wrapper types from `is a(n) [non-empty] <refined-type-ref>` prose."""
-        if sym.refined_base:
+        if symbol.refined_base:
             return
         line = el_line(dfn_el) or el_line(p_el)
-        toks = tokenize_inline(p_el, self.ignored)
-        dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == sym.id), -1)
-        after = toks[dfn_idx + 1 :] if dfn_idx >= 0 else toks
+        tokens = tokenize_inline(p_el, self.ignored)
+        dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == symbol.id), -1)
+        after = tokens[dfn_idx + 1 :] if dfn_idx >= 0 else tokens
         # Slice to first sentence boundary
         sent1: list[Any] = []
-        for t in after:
-            if t.kind == "text" and re.search(r"\.(?:\s|$)", t.val):
-                pre = re.split(r"\.(?:\s+|$)", t.val, maxsplit=1)[0].strip()
+        for token in after:
+            if token.kind == "text" and re.search(r"\.(?:\s|$)", token.val):
+                pre = re.split(r"\.(?:\s+|$)", token.val, maxsplit=1)[0].strip()
                 if pre:
-                    sent1.append(t)
+                    sent1.append(token)
                 break
-            sent1.append(t)
+            sent1.append(token)
         seen_copula = False
-        for t in sent1:
-            if t.kind == "text":
-                if re.search(r"\bis\s+an?\b", t.val, flags=re.I):
+        for token in sent1:
+            if token.kind == "text":
+                if re.search(r"\bis\s+an?\b", token.val, flags=re.I):
                     seen_copula = True
-            elif seen_copula and t.kind == "ref":
-                rsym = self.reg.resolve_tok(t, line, required=False)
-                if rsym is None or rsym.id == sym.id:
+            elif seen_copula and token.kind == "ref":
+                ref_symbol = self.registry.resolve_token(token, line, required=False)
+                if ref_symbol is None or ref_symbol.id == symbol.id:
                     continue
-                cand_ty: str | None = None
-                if rsym.value_type and self.reg.find_refined_type(rsym.value_type) is not None:
-                    cand_ty = rsym.value_type
-                elif rsym.refined_type:
-                    ns = rsym.lean_name.rsplit(".", 1)[0] if "." in rsym.lean_name else self.namespace
-                    qual_rt = bs_lean.qualifyLeanName(rsym.refined_type, ns)
-                    if self.reg.find_refined_type(qual_rt) is not None:
-                        cand_ty = qual_rt
+                cand_type: str | None = None
+                if ref_symbol.value_type and self.registry.find_refined_type(ref_symbol.value_type) is not None:
+                    cand_type = ref_symbol.value_type
+                elif ref_symbol.refined_type:
+                    namespace = ref_symbol.lean_name.rsplit(".", 1)[0] if "." in ref_symbol.lean_name else self.namespace
+                    qualified_refined_type = bs_lean.qualifyLeanName(ref_symbol.refined_type, namespace)
+                    if self.registry.find_refined_type(qualified_refined_type) is not None:
+                        cand_type = qualified_refined_type
                 if (
-                    cand_ty
-                    and sym.manual
-                    and cand_ty != sym.manual
-                    and cand_ty.split(".")[-1] != sym.manual.split(".")[-1]
+                    cand_type
+                    and symbol.manual
+                    and cand_type != symbol.manual
+                    and cand_type.split(".")[-1] != symbol.manual.split(".")[-1]
                 ):
-                    sym.refined_base = cand_ty
-                    self.reg.register_wrapper_type(sym)
+                    symbol.refined_base = cand_type
+                    self.registry.register_wrapper_type(symbol)
                 break
 
-    def _infer_nominal_seq_elem_type(self, sym: Symbol, p_el: Element, dfn_el: Element) -> None:
+    def _infer_nominal_seq_elem_type(self, symbol: Symbol, p_el: Element, dfn_el: Element) -> None:
         """Infer `unit_meta['seq_elem_type']` for manual nominal sequence types (`is a sequence of <type-ref>`)."""
-        if not sym.manual or (sym.unit_meta and sym.unit_meta.get("seq_elem_type")):
+        if not symbol.manual or (symbol.unit_meta and symbol.unit_meta.get("seq_elem_type")):
             return
-        m = sym.manual.strip()
+        manual_str = symbol.manual.strip()
         if (
-            " " in m
-            or m in ("String", "Char", "Bool", "Nat", "Int", "List", "Array", "ByteArray", "Prod", "Type", "Unit")
-            or uint_bound(m) is not None
-            or m in ("Int8", "Int16", "Int32", "Int64")
+            " " in manual_str
+            or manual_str in ("String", "Char", "Bool", "Nat", "Int", "List", "Array", "ByteArray", "Prod", "Type", "Unit")
+            or uint_bound(manual_str) is not None
+            or manual_str in ("Int8", "Int16", "Int32", "Int64")
         ):
             return
         line = el_line(dfn_el) or el_line(p_el)
-        toks = tokenize_inline(p_el, self.ignored)
-        dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == sym.id), -1)
-        after = toks[dfn_idx + 1 :] if dfn_idx >= 0 else toks
+        tokens = tokenize_inline(p_el, self.ignored)
+        dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == symbol.id), -1)
+        after = tokens[dfn_idx + 1 :] if dfn_idx >= 0 else tokens
         # Slice to first sentence boundary
         sent1: list[Tok] = []
-        for t in after:
-            if t.kind == "text" and re.search(r"\.(?:\s|$)", t.val):
-                pre = re.split(r"\.(?:\s+|$)", t.val, maxsplit=1)[0].strip()
+        for token in after:
+            if token.kind == "text" and re.search(r"\.(?:\s|$)", token.val):
+                pre = re.split(r"\.(?:\s+|$)", token.val, maxsplit=1)[0].strip()
                 if pre:
                     sent1.append(Tok("text", pre))
                 break
-            sent1.append(t)
-        for idx, t in enumerate(sent1):
+            sent1.append(token)
+        for idx, token in enumerate(sent1):
             if (
-                t.kind == "text"
-                and re.search(r"\bis\s+an?\s+(?:finite\s+)?(?:ordered\s+)?sequence\s+of(?:\s+(?:the|a|an))?\s*$", t.val, flags=re.I)
+                token.kind == "text"
+                and re.search(r"\bis\s+an?\s+(?:finite\s+)?(?:ordered\s+)?sequence\s+of(?:\s+(?:the|a|an))?\s*$", token.val, flags=re.I)
                 and idx + 1 < len(sent1)
                 and sent1[idx + 1].kind == "ref"
             ):
-                rsym = self.reg.resolve_tok(sent1[idx + 1], line, required=False)
-                if rsym is not None and rsym.id != sym.id:
-                    elem_ty = _resolve_sym_as_lean_type(rsym, self.reg)
-                    if elem_ty and elem_ty != "Type":
-                        sym.unit_meta = dict(sym.unit_meta or {})
-                        sym.unit_meta["seq_elem_type"] = elem_ty
+                ref_symbol = self.registry.resolve_token(sent1[idx + 1], line, required=False)
+                if ref_symbol is not None and ref_symbol.id != symbol.id:
+                    elem_type = _resolve_symbol_as_lean_type(ref_symbol, self.registry)
+                    if elem_type and elem_type != "Type":
+                        symbol.unit_meta = dict(symbol.unit_meta or {})
+                        symbol.unit_meta["seq_elem_type"] = elem_type
                 break
 
     def _extract_union_refs(self, p_el: Element, dfn_id: str) -> list[Tok] | None:
         """Extract variant `<ref>` tokens from first-sentence disjoint-union prose `is [either] a(n) <R1>, ..., or a(n) <Rk>.`."""
-        toks = tokenize_inline(p_el, self.ignored)
-        dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == dfn_id), -1)
+        tokens = tokenize_inline(p_el, self.ignored)
+        dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == dfn_id), -1)
         if dfn_idx < 0:
             return None
-        after = toks[dfn_idx + 1 :]
+        after = tokens[dfn_idx + 1 :]
         # Slice to first sentence boundary
         sent1: list[Tok] = []
-        for t in after:
-            if t.kind == "text" and re.search(r"\.(?:\s|$)", t.val):
-                pre = re.split(r"\.(?:\s+|$)", t.val, maxsplit=1)[0].strip()
+        for token in after:
+            if token.kind == "text" and re.search(r"\.(?:\s|$)", token.val):
+                pre = re.split(r"\.(?:\s+|$)", token.val, maxsplit=1)[0].strip()
                 if pre:
                     sent1.append(Tok("text", pre))
                 break
-            sent1.append(t)
+            sent1.append(token)
         if not sent1:
             return None
         if not (sent1[0].kind == "text" and re.match(r"^is\b", sent1[0].val.strip(), flags=re.I)):
             return None
-        if any(t.kind in ("var", "code", "cp", "byte", "dfn") for t in sent1):
+        if any(token.kind in ("var", "code", "cp", "byte", "dfn") for token in sent1):
             return None
         refs: list[Tok] = []
-        for idx, t in enumerate(sent1):
-            if t.kind == "ref":
-                refs.append(t)
-            elif t.kind == "text":
+        for idx, token in enumerate(sent1):
+            if token.kind == "ref":
+                refs.append(token)
+            elif token.kind == "text":
                 # Allow only copula/articles/disjunction punctuation between variant refs
                 pat = r"^(?:is|either|an?|or|,|\s)*$" if idx == 0 else r"^(?:either|an?|or|,|\s)*$"
-                if not re.match(pat, t.val.strip(), flags=re.I):
+                if not re.match(pat, token.val.strip(), flags=re.I):
                     return None
         # Must contain `or` and at least 2 variant refs
-        has_or = any(t.kind == "text" and re.search(r"\bor\b", t.val, flags=re.I) for t in sent1)
+        has_or = any(token.kind == "text" and re.search(r"\bor\b", token.val, flags=re.I) for token in sent1)
         if len(refs) < 2 or not has_or:
             return None
         return refs
 
     def _infer_manual_sum_ctors(self) -> None:
         """Infer `CtorSpec` list and variant mapping for manual sum types defined by disjoint-union prose."""
-        for msym, mp_el, _ in self._manual_sum_candidates:
-            if msym.ctors:
+        for member_symbol, member_p_el, _ in self._manual_sum_candidates:
+            if member_symbol.ctors:
                 continue
-            top_refs = self._extract_union_refs(mp_el, msym.id)
+            top_refs = self._extract_union_refs(member_p_el, member_symbol.id)
             if not top_refs:
                 continue
-            parent_primary = msym.link_texts[0] if msym.link_texts else msym.local_name
-            line = el_line(mp_el)
+            parent_primary = member_symbol.link_texts[0] if member_symbol.link_texts else member_symbol.local_name
+            line = el_line(member_p_el)
 
             leaves: list[tuple[Symbol, str]] = []
-            visited: set[str] = {msym.id}
+            visited: set[str] = {member_symbol.id}
             ok = True
 
-            def expand(ref_toks: list[Tok], cur_parent_primary: str) -> None:
+            def expand(ref_tokens: list[Tok], cur_parent_primary: str) -> None:
                 nonlocal ok
-                for rt in ref_toks:
+                for ref_token in ref_tokens:
                     if not ok:
                         return
-                    rsym = self.reg.resolve_tok(rt, line, required=False)
-                    if rsym is not None and rsym.id != msym.id and rsym.kind in ("type", "const", "struct", "sum", "enum"):
-                        leaves.append((rsym, cur_parent_primary))
+                    ref_symbol = self.registry.resolve_token(ref_token, line, required=False)
+                    if ref_symbol is not None and ref_symbol.id != member_symbol.id and ref_symbol.kind in ("type", "const", "struct", "sum", "enum"):
+                        leaves.append((ref_symbol, cur_parent_primary))
                         continue
-                    href = str(rt.meta.get("href") or "").strip()
+                    href = str(ref_token.meta.get("href") or "").strip()
                     if href.startswith("#"):
-                        tid = href[1:]
-                        if tid in visited:
+                        target_id = href[1:]
+                        if target_id in visited:
                             ok = False
                             return
-                        hit = self._all_dfn_p_map.get(tid)
+                        hit = self._all_dfn_p_map.get(target_id)
                         if hit is not None:
-                            sub_d, sub_p = hit
-                            sub_refs = self._extract_union_refs(sub_p, tid)
+                            sub_dfn, sub_para = hit
+                            sub_refs = self._extract_union_refs(sub_para, target_id)
                             if sub_refs:
-                                visited.add(tid)
-                                sub_names = dfn_names(sub_d, self.ignored)
-                                sub_primary = sub_names[0] if sub_names else clean_ws(el_text(sub_d, self.ignored))
+                                visited.add(target_id)
+                                sub_names = dfn_names(sub_dfn, self.ignored)
+                                sub_primary = sub_names[0] if sub_names else clean_whitespace(el_text(sub_dfn, self.ignored))
                                 expand(sub_refs, sub_primary)
                                 continue
                     ok = False
@@ -1630,43 +1630,43 @@ class SpecCompiler:
                 continue
 
             ctors: list[CtorSpec] = []
-            for vsym, par_primary in leaves:
-                leaf_primary = vsym.link_texts[0] if vsym.link_texts else vsym.local_name
-                if vsym.ctor:
-                    ctor_nm = vsym.ctor
+            for variant_symbol, parent_primary_name in leaves:
+                leaf_primary = variant_symbol.link_texts[0] if variant_symbol.link_texts else variant_symbol.local_name
+                if variant_symbol.ctor:
+                    ctor_name = variant_symbol.ctor
                 elif (
-                    vsym.kind == "const"
-                    and vsym.manual
-                    and "." in vsym.manual
-                    and vsym.manual.rsplit(".", 1)[0].split(".")[-1] == msym.local_name
+                    variant_symbol.kind == "const"
+                    and variant_symbol.manual
+                    and "." in variant_symbol.manual
+                    and variant_symbol.manual.rsplit(".", 1)[0].split(".")[-1] == member_symbol.local_name
                 ):
-                    ctor_nm = vsym.manual.rsplit(".", 1)[1]
+                    ctor_name = variant_symbol.manual.rsplit(".", 1)[1]
                 else:
-                    ctor_nm = bs_lean.deriveSumCtorName(leaf_primary, par_primary)
-                payload_ty: str | None = None if vsym.kind == "const" else self.reg.ref_for_lean(vsym)
-                cspec = CtorSpec(spec_id=vsym.id, text=leaf_primary, ctor=ctor_nm, payload_type=payload_ty)
+                    ctor_name = bs_lean.deriveSumCtorName(leaf_primary, parent_primary_name)
+                payload_type: str | None = None if variant_symbol.kind == "const" else self.registry.ref_for_lean(variant_symbol)
+                cspec = CtorSpec(spec_id=variant_symbol.id, text=leaf_primary, ctor=ctor_name, payload_type=payload_type)
                 ctors.append(cspec)
-                self.reg.manual_sum_variants[vsym.id] = (msym, cspec)
-            msym.ctors = ctors
+                self.registry.manual_sum_variants[variant_symbol.id] = (member_symbol, cspec)
+            member_symbol.ctors = ctors
 
     def _infer_set_family_member_of(self, p_el: Element, dfn_el: Element) -> str | None:
         """Infer set-family parent local name from `is a(n) <set-family-ref>` prose."""
         line = el_line(dfn_el) or el_line(p_el)
-        toks = tokenize_inline(p_el, self.ignored)
-        frag = (dfn_el.get("id") or "").strip()
-        dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and (not frag or t.meta.get("id") == frag)), -1)
-        after = toks[dfn_idx + 1 :] if dfn_idx >= 0 else toks
+        tokens = tokenize_inline(p_el, self.ignored)
+        fragment = (dfn_el.get("id") or "").strip()
+        dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and (not fragment or token.meta.get("id") == fragment)), -1)
+        after = tokens[dfn_idx + 1 :] if dfn_idx >= 0 else tokens
         seen_copula = False
-        for t in after:
-            if t.kind == "text":
-                if re.search(r"\bis\s+an?\b", t.val, flags=re.I):
+        for token in after:
+            if token.kind == "text":
+                if re.search(r"\bis\s+an?\b", token.val, flags=re.I):
                     seen_copula = True
-                elif seen_copula and t.val.strip():
+                elif seen_copula and token.val.strip():
                     break
-            elif seen_copula and t.kind == "ref":
-                rsym = self.reg.resolve_tok(t, line, required=False)
-                if rsym is not None and rsym.kind == "set-family" and not rsym.member_of:
-                    return rsym.local_name
+            elif seen_copula and token.kind == "ref":
+                ref_symbol = self.registry.resolve_token(token, line, required=False)
+                if ref_symbol is not None and ref_symbol.kind == "set-family" and not ref_symbol.member_of:
+                    return ref_symbol.local_name
                 break
         return None
 
@@ -1680,169 +1680,169 @@ class SpecCompiler:
         callees: list[Symbol] = []
         seen_callee_ids: set[str] = set()
 
-        def scan_toks(toks: list[Any]) -> None:
-            for t in toks:
-                if getattr(t, "kind", None) == "ref":
-                    rs = self.reg.resolve_tok(t, line, required=False)
-                    if rs is not None and (rs.kind == "state-machine" or rs.effect in ("parse", "state-machine")):
-                        if rs.id not in seen_callee_ids:
-                            seen_callee_ids.add(rs.id)
-                            callees.append(rs)
+        def scan_tokens(tokens: list[Any]) -> None:
+            for token in tokens:
+                if getattr(token, "kind", None) == "ref":
+                    resolved_symbol = self.registry.resolve_token(token, line, required=False)
+                    if resolved_symbol is not None and (resolved_symbol.kind == "state-machine" or resolved_symbol.effect in ("parse", "state-machine")):
+                        if resolved_symbol.id not in seen_callee_ids:
+                            seen_callee_ids.add(resolved_symbol.id)
+                            callees.append(resolved_symbol)
 
         def scan_cond(cond: Any) -> None:
             if not isinstance(cond, tuple) or len(cond) != 2:
                 return
-            tag_c, payload = cond
-            if tag_c == "raw" and isinstance(payload, list):
-                scan_toks(payload)
-            elif tag_c in ("and", "or") and isinstance(payload, list):
+            tag_ctor, payload = cond
+            if tag_ctor == "raw" and isinstance(payload, list):
+                scan_tokens(payload)
+            elif tag_ctor in ("and", "or") and isinstance(payload, list):
                 for sub in payload:
                     scan_cond(sub)
 
-        def walk(ss: list[Stmt]) -> None:
-            for st in ss:
-                if st.kind == "record_error":
-                    esym: Symbol | None = st.data.get("sym")
-                    if esym is not None and esym.member_of:
-                        parent = self.reg.find_by_type_name(esym.member_of)
-                        err_types.add(self.reg.ref_for_lean(parent) if parent is not None else esym.member_of)
-                elif st.kind == "call_stmt":
-                    csym: Symbol | None = st.data.get("sym")
-                    if csym is not None and (csym.kind == "state-machine" or csym.effect in ("parse", "state-machine")):
-                        if csym.id not in seen_callee_ids:
-                            seen_callee_ids.add(csym.id)
-                            callees.append(csym)
-                    scan_toks(st.data.get("toks", []))
-                elif st.kind == "if":
-                    scan_cond(st.data.get("cond"))
-                    walk(st.data["then"])
-                    walk(st.data["else"])
-                elif st.kind in ("while", "foreach", "foreach_map"):
-                    walk(st.data["body"])
-                elif st.kind == "switch":
-                    scan_toks(st.data.get("target", []))
-                    for arm in st.data.get("arms", []):
+        def walk(stmts: list[Stmt]) -> None:
+            for stmt in stmts:
+                if stmt.kind == "record_error":
+                    enum_symbol: Symbol | None = stmt.data.get("sym")
+                    if enum_symbol is not None and enum_symbol.member_of:
+                        parent = self.registry.find_by_type_name(enum_symbol.member_of)
+                        err_types.add(self.registry.ref_for_lean(parent) if parent is not None else enum_symbol.member_of)
+                elif stmt.kind == "call_stmt":
+                    called_symbol: Symbol | None = stmt.data.get("sym")
+                    if called_symbol is not None and (called_symbol.kind == "state-machine" or called_symbol.effect in ("parse", "state-machine")):
+                        if called_symbol.id not in seen_callee_ids:
+                            seen_callee_ids.add(called_symbol.id)
+                            callees.append(called_symbol)
+                    scan_tokens(stmt.data.get("toks", []))
+                elif stmt.kind == "if":
+                    scan_cond(stmt.data.get("cond"))
+                    walk(stmt.data["then"])
+                    walk(stmt.data["else"])
+                elif stmt.kind in ("while", "foreach", "foreach_map"):
+                    walk(stmt.data["body"])
+                elif stmt.kind == "switch":
+                    scan_tokens(stmt.data.get("target", []))
+                    for arm in stmt.data.get("arms", []):
                         walk(arm["body"])
-                elif st.kind == "state_machine":
-                    for case in st.data.get("cases", []):
+                elif stmt.kind == "state_machine":
+                    for case in stmt.data.get("cases", []):
                         walk(case["body"])
                 else:
-                    for v in st.data.values():
+                    for v in stmt.data.values():
                         if isinstance(v, list):
-                            scan_toks(v)
+                            scan_tokens(v)
 
         walk(stmts)
         return err_types, callees
 
     def _infer_slot_types(self) -> None:
         """Infer struct/type targets for manual `const` object-slot definitions (e.g. `<dfn lean-manual="r0">record</dfn>: a <a>record</a>.`)."""
-        for ssym, sp_el, sd_el in self._manual_slot_els:
-            if ssym.id in self._slot_inferred_types:
+        for struct_symbol, span_el, sd_el in self._manual_slot_els:
+            if struct_symbol.id in self._slot_inferred_types:
                 continue
-            line = el_line(sd_el) or el_line(sp_el)
-            toks = tokenize_inline(sp_el, self.ignored)
-            dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == ssym.id), -1)
+            line = el_line(sd_el) or el_line(span_el)
+            tokens = tokenize_inline(span_el, self.ignored)
+            dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == struct_symbol.id), -1)
             if dfn_idx < 0:
                 continue
-            after = toks[dfn_idx + 1 :]
+            after = tokens[dfn_idx + 1 :]
             if (
                 len(after) >= 2
                 and after[0].kind == "text"
                 and re.match(r"^:?\s*(?:is\s+)?an?$", after[0].val.strip(), flags=re.I)
                 and after[1].kind == "ref"
             ):
-                rsym = self.reg.resolve_tok(after[1], line, required=False)
-                if rsym is not None:
-                    ty = _resolve_sym_as_lean_type(rsym, self.reg)
-                    if ty:
-                        self._slot_inferred_types[ssym.id] = ty
+                ref_symbol = self.registry.resolve_token(after[1], line, required=False)
+                if ref_symbol is not None:
+                    lean_type = _resolve_symbol_as_lean_type(ref_symbol, self.registry)
+                    if lean_type:
+                        self._slot_inferred_types[struct_symbol.id] = lean_type
 
     def _infer_state_types(self) -> None:
         """Infer `state_type` for algorithms associated with a local `<dl>` struct or bare local struct fields."""
-        for ent in self._algo_entries:
-            if ent.state_type or ent.sym.kind == "state-machine":
+        for entry in self._algo_entries:
+            if entry.state_type or entry.symbol.kind == "state-machine":
                 continue
             # 1. Heading-hosted `<hN dfn algorithm>` followed by a local struct `<dl>` before `<ol>`
-            if ent.dfn_el.tag in ("h2", "h3", "h4", "h5", "h6"):
-                for nxt in ent.unit.following:
-                    if nxt is ent.ol_el or nxt.tag == "ol":
+            if entry.dfn_el.tag in ("h2", "h3", "h4", "h5", "h6"):
+                for next_el in entry.unit.following:
+                    if next_el is entry.ol_el or next_el.tag == "ol":
                         break
-                    if nxt.tag == "dl":
-                        dl_kind = el_attr(nxt, "data-lean-kind") or bs_lean.inferContainerKind(nxt, self.ignored)
-                        dl_name = el_attr(nxt, "data-lean-name")
+                    if next_el.tag == "dl":
+                        dl_kind = el_attr(next_el, "data-lean-kind") or bs_lean.inferContainerKind(next_el, self.ignored)
+                        dl_name = el_attr(next_el, "data-lean-name")
                         if dl_kind == "struct" and dl_name and dl_name in self._struct_fields:
-                            ent.state_type = dl_name
-                            self._inferred_state_types[ent.sym.id] = dl_name
+                            entry.state_type = dl_name
+                            self._inferred_state_types[entry.symbol.id] = dl_name
                             break
-                if ent.state_type:
+                if entry.state_type:
                     continue
 
             # 2. Regular `<ol>` referencing bare fields of a unique local struct (not prefixed by `<obj>'s`)
-            if ent.ol_el is not None and self._struct_fields:
+            if entry.ol_el is not None and self._struct_fields:
                 bare_structs: set[str] = set()
-                for li in find_all(ent.ol_el, "li", self.ignored):
-                    ps = direct_children(li, "p", self.ignored)
-                    for item_el in (ps or [li]):
-                        ptoks = tokenize_inline(item_el, self.ignored)
-                        for idx_t, t in enumerate(ptoks):
-                            if t.kind != "ref":
+                for li in find_all(entry.ol_el, "li", self.ignored):
+                    param_specs = direct_children(li, "p", self.ignored)
+                    for item_el in (param_specs or [li]):
+                        part_tokens = tokenize_inline(item_el, self.ignored)
+                        for index_token, token in enumerate(part_tokens):
+                            if token.kind != "ref":
                                 continue
                             prev_poss = (
-                                idx_t > 0
-                                and ptoks[idx_t - 1].kind == "text"
-                                and ptoks[idx_t - 1].val.rstrip().endswith("'s")
+                                index_token > 0
+                                and part_tokens[index_token - 1].kind == "text"
+                                and part_tokens[index_token - 1].val.rstrip().endswith("'s")
                             )
                             if prev_poss:
                                 continue
-                            rsym = self.reg.resolve_tok(t, ent.line, required=False)
+                            ref_symbol = self.registry.resolve_token(token, entry.line, required=False)
                             if (
-                                rsym is not None
-                                and rsym.field_name is not None
-                                and rsym.member_of
-                                and rsym.member_of in self._struct_fields
+                                ref_symbol is not None
+                                and ref_symbol.field_name is not None
+                                and ref_symbol.member_of
+                                and ref_symbol.member_of in self._struct_fields
                             ):
-                                bare_structs.add(rsym.member_of)
+                                bare_structs.add(ref_symbol.member_of)
                 if len(bare_structs) == 1:
                     sname = next(iter(bare_structs))
-                    ent.state_type = sname
-                    self._inferred_state_types[ent.sym.id] = sname
+                    entry.state_type = sname
+                    self._inferred_state_types[entry.symbol.id] = sname
 
-    def _infer_setter_params(self, ent: _AlgoEntry) -> list[ParamSpec]:
+    def _infer_setter_params(self, entry: _AlgoEntry) -> list[ParamSpec]:
         """Infer `(slotVar : SlotType)` and `(newValue : String)` for `<var>`-less Web IDL setter algorithms."""
-        tok_lists: list[list[Tok]] = []
-        if ent.ol_el is not None:
-            for li in find_all(ent.ol_el, "li", self.ignored):
-                ps = direct_children(li, "p", self.ignored)
-                for item_el in (ps or [li]):
-                    tok_lists.append(tokenize_inline(item_el, self.ignored))
-        elif ent.inline_toks is not None:
-            tok_lists.append(ent.inline_toks)
-        if not tok_lists:
+        token_lists: list[list[Tok]] = []
+        if entry.ol_el is not None:
+            for li in find_all(entry.ol_el, "li", self.ignored):
+                param_specs = direct_children(li, "p", self.ignored)
+                for item_el in (param_specs or [li]):
+                    token_lists.append(tokenize_inline(item_el, self.ignored))
+        elif entry.inline_tokens is not None:
+            token_lists.append(entry.inline_tokens)
+        if not token_lists:
             return []
 
         slot_params: list[ParamSpec] = []
         seen_slots: set[str] = set()
         uses_given_value = False
-        for toks in tok_lists:
-            for i_t, t in enumerate(toks):
-                if t.kind == "text" and re.search(r"\bthe\s+given\s+value\b|\bgiven\s+value\b", t.val, flags=re.I):
+        for tokens in token_lists:
+            for token_idx, token in enumerate(tokens):
+                if token.kind == "text" and re.search(r"\bthe\s+given\s+value\b|\bgiven\s+value\b", token.val, flags=re.I):
                     uses_given_value = True
-                sh = _resolve_this_slot(toks[i_t:], self.reg, ent.line)
-                if sh is not None:
-                    slot_var = sh[0]
+                slot_hit = _resolve_this_slot(tokens[token_idx:], self.registry, entry.line)
+                if slot_hit is not None:
+                    slot_var = slot_hit[0]
                     if slot_var not in seen_slots:
                         seen_slots.add(slot_var)
-                        slot_sym = self.reg.resolve_tok(toks[i_t + 2], ent.line, required=False)
-                        slot_ty = ""
-                        if slot_sym is not None:
-                            slot_ty = (
-                                self._slot_inferred_types.get(slot_sym.id)
-                                or slot_sym.type
-                                or slot_sym.return_type
+                        slot_symbol = self.registry.resolve_token(tokens[token_idx + 2], entry.line, required=False)
+                        slot_type = ""
+                        if slot_symbol is not None:
+                            slot_type = (
+                                self._slot_inferred_types.get(slot_symbol.id)
+                                or slot_symbol.type
+                                or slot_symbol.return_type
                                 or ""
                             )
-                        if slot_ty:
-                            slot_params.append(ParamSpec(name=slot_var, type=slot_ty))
+                        if slot_type:
+                            slot_params.append(ParamSpec(name=slot_var, type=slot_type))
         if not slot_params and not uses_given_value:
             return []
         if uses_given_value:
@@ -1851,146 +1851,146 @@ class SpecCompiler:
 
     def _infer_algo_params(self) -> None:
         """Pass 1b0: Infer `params` for forward-referenced algorithms, predicates, state machines, and setters."""
-        for ent in self._algo_entries:
-            sym = ent.sym
-            if ent.explicit_params or sym.params:
+        for entry in self._algo_entries:
+            symbol = entry.symbol
+            if entry.explicit_params or symbol.params:
                 continue
-            if sym.id in self._equality_algo_divs:
-                eq_parsed = self._parse_type_equality_header(ent.header_p)
+            if symbol.id in self._equality_algo_divs:
+                eq_parsed = self._parse_type_equality_header(entry.header_p)
                 if eq_parsed is not None:
-                    eq_type_sym, _, eq_tail = eq_parsed
-                    va, vb = self._extract_equality_vars(eq_tail)
-                    sym.params = list(sym.context_params) + [
-                        ParamSpec(name=sanitize_ident(va), type=eq_type_sym.local_name),
-                        ParamSpec(name=sanitize_ident(vb), type=eq_type_sym.local_name),
+                    eq_type_symbol, _, eq_tail = eq_parsed
+                    var_a, var_b = self._extract_equality_vars(eq_tail)
+                    symbol.params = list(symbol.context_params) + [
+                        ParamSpec(name=sanitize_ident(var_a), type=eq_type_symbol.local_name),
+                        ParamSpec(name=sanitize_ident(var_b), type=eq_type_symbol.local_name),
                     ]
-                    if not sym.return_type:
-                        sym.return_type = "Bool"
+                    if not symbol.return_type:
+                        symbol.return_type = "Bool"
                     continue
-            toks = tokenize_inline(ent.header_p, self.ignored)
-            inferred = _infer_params_from_toks(
-                toks,
-                self.reg,
-                ent.line,
-                state_type=ent.state_type,
-                header_el=ent.header_p,
+            tokens = tokenize_inline(entry.header_p, self.ignored)
+            inferred = _infer_params_from_tokens(
+                tokens,
+                self.registry,
+                entry.line,
+                state_type=entry.state_type,
+                header_el=entry.header_p,
                 ignored_classes=self.ignored,
             )
-            if not inferred and (ent.ol_el is not None or ent.inline_toks is not None):
-                inferred = self._infer_setter_params(ent)
+            if not inferred and (entry.ol_el is not None or entry.inline_tokens is not None):
+                inferred = self._infer_setter_params(entry)
             if inferred:
-                sym.params = list(sym.context_params) + inferred
-            elif sym.kind == "predicate":
-                subj_ty = _infer_declarative_subject_type(toks, sym.id, self.reg, ent.line)
-                if not subj_ty:
+                symbol.params = list(symbol.context_params) + inferred
+            elif symbol.kind == "predicate":
+                subj_type = _infer_declarative_subject_type(tokens, symbol.id, self.registry, entry.line)
+                if not subj_type:
                     # Disjunctive predicate over typed constants (`<dfn>X</dfn> is <a>A</a> or <a>B</a>`)
-                    dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == sym.id), -1)
+                    dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == symbol.id), -1)
                     if dfn_idx >= 0:
-                        for t in toks[dfn_idx + 1 :]:
-                            if t.kind == "ref":
-                                rs = self.reg.resolve_tok(t, ent.line, required=False)
-                                if rs is not None and (rs.type or rs.return_type or rs.member_of):
-                                    subj_ty = rs.type or rs.return_type or rs.member_of
+                        for token in tokens[dfn_idx + 1 :]:
+                            if token.kind == "ref":
+                                resolved_symbol = self.registry.resolve_token(token, entry.line, required=False)
+                                if resolved_symbol is not None and (resolved_symbol.type or resolved_symbol.return_type or resolved_symbol.member_of):
+                                    subj_type = resolved_symbol.type or resolved_symbol.return_type or resolved_symbol.member_of
                                     break
-                sym.params = list(sym.context_params) + [ParamSpec(name="value", type=subj_ty or "String")]
-            elif sym.kind == "algorithm" and ent.ol_el is None and ent.inline_toks is None:
-                subj_ty = _infer_declarative_subject_type(toks, sym.id, self.reg, ent.line)
-                if subj_ty:
-                    sym.params = list(sym.context_params) + [ParamSpec(name="input", type=subj_ty)]
+                symbol.params = list(symbol.context_params) + [ParamSpec(name="value", type=subj_type or "String")]
+            elif symbol.kind == "algorithm" and entry.ol_el is None and entry.inline_tokens is None:
+                subj_type = _infer_declarative_subject_type(tokens, symbol.id, self.registry, entry.line)
+                if subj_type:
+                    symbol.params = list(symbol.context_params) + [ParamSpec(name="input", type=subj_type)]
 
-    def _collect_all_called_syms(self, stmts: list[Stmt], line: int) -> list[Symbol]:
+    def _collect_all_called_symbols(self, stmts: list[Stmt], line: int) -> list[Symbol]:
         """Collect all algorithm/predicate/state-machine symbols referenced across `stmts`."""
         out: list[Symbol] = []
         seen: set[str] = set()
 
-        def add_sym(rs: Symbol | None) -> None:
-            if rs is not None and rs.id not in seen:
-                seen.add(rs.id)
-                out.append(rs)
+        def add_symbol(resolved_symbol: Symbol | None) -> None:
+            if resolved_symbol is not None and resolved_symbol.id not in seen:
+                seen.add(resolved_symbol.id)
+                out.append(resolved_symbol)
 
-        def scan_toks(toks: list[Any]) -> None:
-            for t in toks:
-                if getattr(t, "kind", None) == "ref":
-                    rs = self.reg.resolve_tok(t, line, required=False)
-                    if rs is not None and rs.kind in ("algorithm", "predicate", "state-machine", "alias"):
-                        add_sym(rs)
+        def scan_tokens(tokens: list[Any]) -> None:
+            for token in tokens:
+                if getattr(token, "kind", None) == "ref":
+                    resolved_symbol = self.registry.resolve_token(token, line, required=False)
+                    if resolved_symbol is not None and resolved_symbol.kind in ("algorithm", "predicate", "state-machine", "alias"):
+                        add_symbol(resolved_symbol)
 
         def scan_cond(cond: Any) -> None:
             if not isinstance(cond, tuple) or len(cond) != 2:
                 return
-            tag_c, payload = cond
-            if tag_c == "raw" and isinstance(payload, list):
-                scan_toks(payload)
-            elif tag_c in ("and", "or") and isinstance(payload, list):
+            tag_ctor, payload = cond
+            if tag_ctor == "raw" and isinstance(payload, list):
+                scan_tokens(payload)
+            elif tag_ctor in ("and", "or") and isinstance(payload, list):
                 for sub in payload:
                     scan_cond(sub)
 
-        def walk(ss: list[Stmt]) -> None:
-            for st in ss:
-                if st.kind == "call_stmt":
-                    add_sym(st.data.get("sym"))
-                    scan_toks(st.data.get("toks", []))
-                elif st.kind == "if":
-                    scan_cond(st.data.get("cond"))
-                    walk(st.data["then"])
-                    walk(st.data["else"])
-                elif st.kind in ("while", "foreach", "foreach_map"):
-                    walk(st.data["body"])
-                elif st.kind == "switch":
-                    scan_toks(st.data.get("target", []))
-                    for arm in st.data.get("arms", []):
+        def walk(stmts: list[Stmt]) -> None:
+            for stmt in stmts:
+                if stmt.kind == "call_stmt":
+                    add_symbol(stmt.data.get("sym"))
+                    scan_tokens(stmt.data.get("toks", []))
+                elif stmt.kind == "if":
+                    scan_cond(stmt.data.get("cond"))
+                    walk(stmt.data["then"])
+                    walk(stmt.data["else"])
+                elif stmt.kind in ("while", "foreach", "foreach_map"):
+                    walk(stmt.data["body"])
+                elif stmt.kind == "switch":
+                    scan_tokens(stmt.data.get("target", []))
+                    for arm in stmt.data.get("arms", []):
                         walk(arm["body"])
-                elif st.kind == "state_machine":
-                    for case in st.data.get("cases", []):
+                elif stmt.kind == "state_machine":
+                    for case in stmt.data.get("cases", []):
                         walk(case["body"])
                 else:
-                    for v in st.data.values():
+                    for v in stmt.data.values():
                         if isinstance(v, list):
-                            scan_toks(v)
+                            scan_tokens(v)
 
         walk(stmts)
         return out
 
-    def _parse_single_sentence_action(self, ent: _AlgoEntry) -> list[Stmt] | None:
+    def _parse_single_sentence_action(self, entry: _AlgoEntry) -> list[Stmt] | None:
         """If a `<p>`-only imperative algorithm has a single-sentence action clause (`To <dfn> ..., <stmt>.`), parse it."""
-        if ent.ol_el is not None or ent.inline_toks is not None or ent.sym.kind != "algorithm":
+        if entry.ol_el is not None or entry.inline_tokens is not None or entry.symbol.kind != "algorithm":
             return None
-        toks = tokenize_inline(ent.header_p, self.ignored)
-        text_only = " ".join(t.val.lower() for t in toks if t.kind == "text")
+        tokens = tokenize_inline(entry.header_p, self.ignored)
+        text_only = " ".join(token.val.lower() for token in tokens if token.kind == "text")
         if not re.match(r"^to\b", text_only.strip()):
             return None
         if re.search(r"\b(?:return|replace|remove|increase|subtract|for\s+each)\b", text_only):
             return None
-        dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == ent.sym.id), -1)
+        dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == entry.symbol.id), -1)
         if dfn_idx < 0:
             return None
-        after_comma = ExprCompiler._toks_after_re(toks[dfn_idx + 1 :], r",")
+        after_comma = ExprCompiler._tokens_after_regex(tokens[dfn_idx + 1 :], r",")
         if not after_comma:
             return None
         sent1: list[Tok] = []
-        for t in after_comma:
-            if t.kind == "text" and "." in t.val:
-                pre_dot = t.val.split(".", 1)[0].strip()
+        for token in after_comma:
+            if token.kind == "text" and "." in token.val:
+                pre_dot = token.val.split(".", 1)[0].strip()
                 if pre_dot:
                     sent1.append(Tok("text", pre_dot))
                 break
-            sent1.append(t)
+            sent1.append(token)
         if not sent1:
             return None
-        imp_p = ImperativeParser(self.reg, self.ignored, self.source_name, active_state_type=ent.state_type, infer_error_enum=True)
+        imp_parser = ImperativeParser(self.registry, self.ignored, self.source_name, active_state_type=entry.state_type, infer_error_enum=True)
         try:
-            return imp_p._parse_flat_toks(sent1, ent.line)
+            return imp_parser._parse_flat_tokens(sent1, entry.line)
         except CompileError:
             return None
 
-    def _analyze_effect_facts(self, ent: _AlgoEntry, stmts: list[Stmt]) -> dict[str, Any]:
+    def _analyze_effect_facts(self, entry: _AlgoEntry, stmts: list[Stmt]) -> dict[str, Any]:
         """Collect structural facts from `stmts` for Pass 1b1 `lean-effect` inference."""
-        ctx_names = {p.name for p in ent.sym.context_params}
+        context_names = {param.name for param in entry.symbol.context_params}
         exp_params = [
-            p for p in ent.sym.params if not (p.implicit or p.instance) and not is_proof_param(p) and p.name not in ctx_names
+            param for param in entry.symbol.params if not (param.implicit or param.instance) and not is_proof_param(param) and param.name not in context_names
         ]
-        param_names = {p.name for p in exp_params}
-        param_types = {p.name: p.type for p in exp_params}
+        param_names = {param.name for param in exp_params}
+        param_types = {param.name: param.type for param in exp_params}
         first_param = exp_params[0].name if exp_params else None
         last_param = exp_params[-1].name if len(exp_params) >= 2 else None
 
@@ -2002,94 +2002,94 @@ class SpecCompiler:
         mutates_first_param = False
         local_let_vars: set[str] = set()
         aliases_of_first: set[str] = {first_param} if first_param else set()
-        return_call_syms: list[Symbol] = []
+        return_call_symbols: list[Symbol] = []
         call_sites: list[tuple[Symbol, list[Tok]]] = []
 
-        def tokens_mention_first(toks: list[Any]) -> bool:
+        def tokens_mention_first(tokens: list[Any]) -> bool:
             if not first_param:
                 return False
-            for i_t, t in enumerate(toks):
-                if getattr(t, "kind", None) == "var" and sanitize_ident(t.val) in aliases_of_first:
+            for token_idx, token in enumerate(tokens):
+                if getattr(token, "kind", None) == "var" and sanitize_ident(token.val) in aliases_of_first:
                     return True
-                sh = _resolve_this_slot(toks[i_t:], self.reg, ent.line)
-                if sh is not None and sh[0] in aliases_of_first:
+                slot_hit = _resolve_this_slot(tokens[token_idx:], self.registry, entry.line)
+                if slot_hit is not None and slot_hit[0] in aliases_of_first:
                     return True
             return False
 
-        def call_passes_param_pos(toks: list[Any]) -> bool:
-            vars_in_call = [sanitize_ident(t.val) for t in toks if getattr(t, "kind", None) == "var"]
+        def call_passes_param_pos(tokens: list[Any]) -> bool:
+            vars_in_call = [sanitize_ident(token.val) for token in tokens if getattr(token, "kind", None) == "var"]
             if not vars_in_call:
                 return False
             pos_v = vars_in_call[-1]
             return pos_v in param_names and pos_v not in local_let_vars and param_types.get(pos_v) == "Nat"
 
-        def walk(ss: list[Stmt]) -> None:
+        def walk(stmts: list[Stmt]) -> None:
             nonlocal has_throw, has_record_error, has_return_failure, has_value_return
             nonlocal advances_param_pos, mutates_first_param
-            for st in ss:
-                if st.kind == "throw":
+            for stmt in stmts:
+                if stmt.kind == "throw":
                     has_throw = True
-                elif st.kind == "record_error":
+                elif stmt.kind == "record_error":
                     has_record_error = True
-                elif st.kind == "return_failure":
+                elif stmt.kind == "return_failure":
                     has_return_failure = True
-                elif st.kind == "return":
-                    expr_toks = st.data.get("expr") or []
-                    if expr_toks:
+                elif stmt.kind == "return":
+                    expr_tokens = stmt.data.get("expr") or []
+                    if expr_tokens:
                         has_value_return = True
-                    for t in expr_toks:
-                        if getattr(t, "kind", None) == "ref":
-                            rs = self.reg.resolve_tok(t, ent.line, required=False)
-                            if rs is not None and rs.kind in ("algorithm", "predicate", "state-machine"):
-                                return_call_syms.append(rs)
-                elif st.kind == "inc":
-                    t_toks = st.data.get("target") or []
-                    if len(t_toks) == 1 and getattr(t_toks[0], "kind", None) == "var":
-                        v = sanitize_ident(t_toks[0].val)
+                    for token in expr_tokens:
+                        if getattr(token, "kind", None) == "ref":
+                            resolved_symbol = self.registry.resolve_token(token, entry.line, required=False)
+                            if resolved_symbol is not None and resolved_symbol.kind in ("algorithm", "predicate", "state-machine"):
+                                return_call_symbols.append(resolved_symbol)
+                elif stmt.kind == "inc":
+                    target_tokens = stmt.data.get("target") or []
+                    if len(target_tokens) == 1 and getattr(target_tokens[0], "kind", None) == "var":
+                        v = sanitize_ident(target_tokens[0].val)
                         if v == last_param and v not in local_let_vars and param_types.get(v) == "Nat":
                             advances_param_pos = True
-                elif st.kind == "let":
-                    lvars = st.data.get("vars") or []
-                    etoks = st.data.get("expr") or []
-                    for lv in lvars:
-                        local_let_vars.add(sanitize_ident(lv))
-                    lead_etoks = " ".join(
-                        t.val.lower() for t in etoks if getattr(t, "kind", None) in ("text", "ref")
+                elif stmt.kind == "let":
+                    lvars = stmt.data.get("vars") or []
+                    stmt_expr_tokens = stmt.data.get("expr") or []
+                    for lean_var in lvars:
+                        local_let_vars.add(sanitize_ident(lean_var))
+                    leading_expr_text = " ".join(
+                        token.val.lower() for token in stmt_expr_tokens if getattr(token, "kind", None) in ("text", "ref")
                     ).strip()
                     allocates_fresh = bool(
-                        re.match(r"^(?:a\s+new|an\s+empty|a\s+clone\s+of|a\s+copy\s+of)\b", lead_etoks)
+                        re.match(r"^(?:a\s+new|an\s+empty|a\s+clone\s+of|a\s+copy\s+of)\b", leading_expr_text)
                     )
-                    if len(lvars) == 1 and not allocates_fresh and tokens_mention_first(etoks):
+                    if len(lvars) == 1 and not allocates_fresh and tokens_mention_first(stmt_expr_tokens):
                         aliases_of_first.add(sanitize_ident(lvars[0]))
-                    for t in etoks:
-                        if getattr(t, "kind", None) == "ref":
-                            rs = self.reg.resolve_tok(t, ent.line, required=False)
-                            if rs is not None and rs.kind in ("algorithm", "predicate", "state-machine"):
-                                call_sites.append((rs, etoks))
-                elif st.kind in ("set", "append", "prepend", "empty_list"):
-                    if tokens_mention_first(st.data.get("target") or []):
+                    for token in stmt_expr_tokens:
+                        if getattr(token, "kind", None) == "ref":
+                            resolved_symbol = self.registry.resolve_token(token, entry.line, required=False)
+                            if resolved_symbol is not None and resolved_symbol.kind in ("algorithm", "predicate", "state-machine"):
+                                call_sites.append((resolved_symbol, stmt_expr_tokens))
+                elif stmt.kind in ("set", "append", "prepend", "empty_list"):
+                    if tokens_mention_first(stmt.data.get("target") or []):
                         mutates_first_param = True
-                elif st.kind in ("remove_first", "remove_last", "remove_trim", "remove_all", "replace_at"):
-                    tgt_raw = st.data.get("target")
-                    if isinstance(tgt_raw, str) and sanitize_ident(tgt_raw) in aliases_of_first:
+                elif stmt.kind in ("remove_first", "remove_last", "remove_trim", "remove_all", "replace_at"):
+                    target_raw = stmt.data.get("target")
+                    if isinstance(target_raw, str) and sanitize_ident(target_raw) in aliases_of_first:
                         mutates_first_param = True
-                    elif isinstance(tgt_raw, list) and tokens_mention_first(tgt_raw):
+                    elif isinstance(target_raw, list) and tokens_mention_first(target_raw):
                         mutates_first_param = True
-                elif st.kind == "call_stmt":
-                    csym: Symbol | None = st.data.get("sym")
-                    ctoks = st.data.get("toks") or []
-                    if csym is not None:
-                        call_sites.append((csym, ctoks))
-                elif st.kind == "if":
-                    walk(st.data["then"])
-                    walk(st.data["else"])
-                elif st.kind in ("while", "foreach", "foreach_map"):
-                    walk(st.data["body"])
-                elif st.kind == "switch":
-                    for arm in st.data.get("arms", []):
+                elif stmt.kind == "call_stmt":
+                    called_symbol: Symbol | None = stmt.data.get("sym")
+                    call_tokens = stmt.data.get("toks") or []
+                    if called_symbol is not None:
+                        call_sites.append((called_symbol, call_tokens))
+                elif stmt.kind == "if":
+                    walk(stmt.data["then"])
+                    walk(stmt.data["else"])
+                elif stmt.kind in ("while", "foreach", "foreach_map"):
+                    walk(stmt.data["body"])
+                elif stmt.kind == "switch":
+                    for arm in stmt.data.get("arms", []):
                         walk(arm["body"])
-                elif st.kind == "state_machine":
-                    for case in st.data.get("cases", []):
+                elif stmt.kind == "state_machine":
+                    for case in stmt.data.get("cases", []):
                         walk(case["body"])
 
         walk(stmts)
@@ -2101,9 +2101,9 @@ class SpecCompiler:
             "advances_param_pos": advances_param_pos,
             "mutates_first_param": mutates_first_param,
             "aliases_of_first": aliases_of_first,
-            "return_call_syms": return_call_syms,
+            "return_call_syms": return_call_symbols,
             "call_sites": call_sites,
-            "all_callees": self._collect_all_called_syms(stmts, ent.line),
+            "all_callees": self._collect_all_called_symbols(stmts, entry.line),
             "param_names": param_names,
             "tokens_mention_first": tokens_mention_first,
             "call_passes_param_pos": call_passes_param_pos,
@@ -2112,105 +2112,105 @@ class SpecCompiler:
     def _infer_effects(self) -> None:
         """Pass 1b1: Parse algorithm bodies and infer `lean-effect` via call-graph fixpoint."""
         facts_by_id: dict[str, dict[str, Any]] = {}
-        for ent in self._algo_entries:
+        for entry in self._algo_entries:
             stmts: list[Stmt] | None = None
-            if ent.ol_el is not None:
-                imp_p = ImperativeParser(
-                    self.reg,
+            if entry.ol_el is not None:
+                imp_parser = ImperativeParser(
+                    self.registry,
                     self.ignored,
                     self.source_name,
                     active_error_type=None,
-                    active_state_type=ent.state_type,
+                    active_state_type=entry.state_type,
                     infer_error_enum=True,
                 )
                 try:
-                    stmts = imp_p.parse_ol(ent.ol_el)
+                    stmts = imp_parser.parse_ol(entry.ol_el)
                 except CompileError:
                     stmts = None
-            elif ent.inline_toks is not None:
-                imp_p = ImperativeParser(
-                    self.reg,
+            elif entry.inline_tokens is not None:
+                imp_parser = ImperativeParser(
+                    self.registry,
                     self.ignored,
                     self.source_name,
                     active_error_type=None,
-                    active_state_type=ent.state_type,
+                    active_state_type=entry.state_type,
                     infer_error_enum=True,
                 )
                 try:
-                    stmts = imp_p._parse_flat_toks(ent.inline_toks, ent.line)
+                    stmts = imp_parser._parse_flat_tokens(entry.inline_tokens, entry.line)
                 except CompileError:
                     stmts = None
-            elif not ent.explicit_effect:
-                stmts = self._parse_single_sentence_action(ent)
-            ent.parsed_stmts = stmts
+            elif not entry.explicit_effect:
+                stmts = self._parse_single_sentence_action(entry)
+            entry.parsed_stmts = stmts
             if stmts is not None:
-                facts_by_id[ent.sym.id] = self._analyze_effect_facts(ent, stmts)
+                facts_by_id[entry.symbol.id] = self._analyze_effect_facts(entry, stmts)
 
         changed = True
         while changed:
             changed = False
-            for ent in self._algo_entries:
-                if ent.explicit_effect or ent.sym.kind == "state-machine":
+            for entry in self._algo_entries:
+                if entry.explicit_effect or entry.symbol.kind == "state-machine":
                     continue
-                facts = facts_by_id.get(ent.sym.id)
+                facts = facts_by_id.get(entry.symbol.id)
                 if facts is None:
                     continue
                 all_callees: list[Symbol] = facts["all_callees"]
-                calls_parse = any(c.effect == "parse" for c in all_callees)
-                calls_sm = any(c.kind == "state-machine" or c.effect == "state-machine" for c in all_callees)
-                returns_parse = any(c.effect == "parse" for c in facts["return_call_syms"])
+                calls_parse = any(callee.effect == "parse" for callee in all_callees)
+                calls_sm = any(callee.kind == "state-machine" or callee.effect == "state-machine" for callee in all_callees)
+                returns_parse = any(callee.effect == "parse" for callee in facts["return_call_syms"])
                 calls_mut_pos_on_param = any(
-                    c.effect == "mut-pos" and facts["call_passes_param_pos"](ctoks)
-                    for c, ctoks in facts["call_sites"]
+                    callee.effect == "mut-pos" and facts["call_passes_param_pos"](call_tokens)
+                    for callee, call_tokens in facts["call_sites"]
                 )
                 calls_mut_self_on_first = any(
-                    c.effect == "mut-self" and facts["tokens_mention_first"](ctoks)
-                    for c, ctoks in facts["call_sites"]
+                    callee.effect == "mut-self" and facts["tokens_mention_first"](call_tokens)
+                    for callee, call_tokens in facts["call_sites"]
                 )
 
                 if facts["has_throw"]:
-                    new_eff = "except"
+                    new_effect = "except"
                 elif facts["has_record_error"] or (calls_parse and (facts["has_return_failure"] or returns_parse)):
-                    new_eff = "parse"
+                    new_effect = "parse"
                 elif facts["has_return_failure"]:
-                    new_eff = "option"
+                    new_effect = "option"
                 elif facts["advances_param_pos"] or calls_mut_pos_on_param:
-                    new_eff = "mut-pos"
+                    new_effect = "mut-pos"
                 elif (
                     not facts["has_value_return"]
-                    and not ent.state_type
+                    and not entry.state_type
                     and not calls_sm
                     and (facts["mutates_first_param"] or calls_mut_self_on_first)
                 ):
-                    new_eff = "mut-self"
+                    new_effect = "mut-self"
                 else:
-                    new_eff = "pure"
+                    new_effect = "pure"
 
-                if new_eff != ent.sym.effect:
-                    ent.sym.effect = new_eff
+                if new_effect != entry.symbol.effect:
+                    entry.symbol.effect = new_effect
                     changed = True
 
-        for sym in self.reg.local_symbols.values():
-            if sym.aliasing == "alias-via-store":
+        for symbol in self.registry.local_symbols.values():
+            if symbol.aliasing == "alias-via-store":
                 raise CompileError(
                     "Lean-Aliasing: alias-via-store is not yet implemented (see ADR 0012).",
                     source=self.source_name,
-                    line=el_line(self._dfn_p_map.get(sym.id)),
+                    line=el_line(self._dfn_p_map.get(symbol.id)),
                 )
         if self.aliasing == "explicit-in-place-algorithms":
-            for ent in self._algo_entries:
-                if ent.explicit_effect or ent.sym.kind == "state-machine":
+            for entry in self._algo_entries:
+                if entry.explicit_effect or entry.symbol.kind == "state-machine":
                     continue
-                facts = facts_by_id.get(ent.sym.id)
+                facts = facts_by_id.get(entry.symbol.id)
                 if facts is None:
                     continue
                 calls_mut_pos_on_param = any(
-                    c.effect == "mut-pos" and facts["call_passes_param_pos"](ctoks)
-                    for c, ctoks in facts["call_sites"]
+                    callee.effect == "mut-pos" and facts["call_passes_param_pos"](call_tokens)
+                    for callee, call_tokens in facts["call_sites"]
                 )
                 calls_mut_self_on_first = any(
-                    c.effect == "mut-self" and facts["tokens_mention_first"](ctoks)
-                    for c, ctoks in facts["call_sites"]
+                    callee.effect == "mut-self" and facts["tokens_mention_first"](call_tokens)
+                    for callee, call_tokens in facts["call_sites"]
                 )
                 if (
                     facts["mutates_first_param"]
@@ -2219,64 +2219,64 @@ class SpecCompiler:
                     or calls_mut_pos_on_param
                 ):
                     raise CompileError(
-                        f"Algorithm '{ent.sym.local_name}' mutates a parameter in place under "
+                        f"Algorithm '{entry.symbol.local_name}' mutates a parameter in place under "
                         "'Lean-Aliasing: explicit-in-place-algorithms'; declare an explicit 'lean-effect'.",
                         source=self.source_name,
-                        line=ent.line,
+                        line=entry.line,
                     )
-            for sym in self.reg.local_symbols.values():
-                if sym.kind == "algorithm" and sym.effect == "mut-self" and sym.aliasing != "both":
+            for symbol in self.registry.local_symbols.values():
+                if symbol.kind == "algorithm" and symbol.effect == "mut-self" and symbol.aliasing != "both":
                     raise CompileError(
-                        f"Algorithm '{sym.local_name}' has effect 'mut-self' under "
+                        f"Algorithm '{symbol.local_name}' has effect 'mut-self' under "
                         "'Lean-Aliasing: explicit-in-place-algorithms' and must declare or inherit 'lean-aliasing=\"both\"'.",
                         source=self.source_name,
-                        line=el_line(self._dfn_p_map.get(sym.id)),
+                        line=el_line(self._dfn_p_map.get(symbol.id)),
                     )
 
     def _infer_error_types(self) -> None:
         """Pass 1b2: Infer `error_type` for `parse`, `state-machine`, and `except` algorithms, propagating across call edges."""
         call_edges: dict[str, tuple[Symbol, list[Symbol], int]] = {}
-        for ent in self._algo_entries:
-            sym = ent.sym
-            is_parse_like = sym.kind == "state-machine" or sym.effect in ("parse", "state-machine")
-            if not is_parse_like and sym.effect != "except":
+        for entry in self._algo_entries:
+            symbol = entry.symbol
+            is_parse_like = symbol.kind == "state-machine" or symbol.effect in ("parse", "state-machine")
+            if not is_parse_like and symbol.effect != "except":
                 continue
-            stmts = ent.parsed_stmts
+            stmts = entry.parsed_stmts
             if stmts is None:
                 continue
-            line = ent.line
-            if sym.effect == "except":
-                thrown_ty = self._find_thrown_type(stmts, line)
-                if thrown_ty:
-                    sym.error_type = thrown_ty
+            line = entry.line
+            if symbol.effect == "except":
+                thrown_type = self._find_thrown_type(stmts, line)
+                if thrown_type:
+                    symbol.error_type = thrown_type
                 continue
             direct_errs, callees = self._collect_error_and_callees(stmts, line)
             if len(direct_errs) > 1:
                 raise CompileError(
-                    f"Algorithm '{sym.local_name}' references multiple distinct error enum types: {sorted(direct_errs)}.",
+                    f"Algorithm '{symbol.local_name}' references multiple distinct error enum types: {sorted(direct_errs)}.",
                     source=self.source_name,
                     line=line,
                 )
             if len(direct_errs) == 1:
-                sym.error_type = next(iter(direct_errs))
+                symbol.error_type = next(iter(direct_errs))
             elif callees:
-                call_edges[sym.id] = (sym, callees, line)
+                call_edges[symbol.id] = (symbol, callees, line)
 
         changed = True
         while changed:
             changed = False
-            for sid, (sym, callees, line) in list(call_edges.items()):
-                if sym.error_type is not None:
+            for section_id, (symbol, callees, line) in list(call_edges.items()):
+                if symbol.error_type is not None:
                     continue
-                callee_errs = {c.error_type for c in callees if c.error_type is not None}
+                callee_errs = {callee.error_type for callee in callees if callee.error_type is not None}
                 if len(callee_errs) > 1:
                     raise CompileError(
-                        f"Algorithm '{sym.local_name}' calls parsers with conflicting error types: {sorted(callee_errs)}.",
+                        f"Algorithm '{symbol.local_name}' calls parsers with conflicting error types: {sorted(callee_errs)}.",
                         source=self.source_name,
                         line=line,
                     )
                 if len(callee_errs) == 1:
-                    sym.error_type = next(iter(callee_errs))
+                    symbol.error_type = next(iter(callee_errs))
                     changed = True
 
     def _callee_ret_safe_for_caller(self, callee: Symbol, caller: Symbol) -> str | None:
@@ -2284,223 +2284,223 @@ class SpecCompiler:
         ret = callee.return_type
         if not ret:
             return None
-        caller_impl = {p.name for p in caller.params if p.implicit and p.name}
-        for ip in callee.params:
-            if ip.implicit and ip.name and ip.name not in caller_impl:
-                if re.search(rf"\b{re.escape(ip.name)}\b", ret):
+        caller_impl = {param.name for param in caller.params if param.implicit and param.name}
+        for callee_param in callee.params:
+            if callee_param.implicit and callee_param.name and callee_param.name not in caller_impl:
+                if re.search(rf"\b{re.escape(callee_param.name)}\b", ret):
                     return None
         return ret
 
-    def _infer_ret_from_header_phrase(self, toks: list[Tok], ent: _AlgoEntry) -> str | None:
+    def _infer_ret_from_header_phrase(self, tokens: list[Tok], entry: _AlgoEntry) -> str | None:
         """Parse return type from `They return [failure or] <type>` / `if these steps return true` / declarative `return ...`."""
-        text_only = " ".join(t.val.lower() for t in toks if t.kind == "text")
+        text_only = " ".join(token.val.lower() for token in tokens if token.kind == "text")
         if re.search(r"\bif\s+(?:the|these)(?:\s+following)?\s+steps\s+return\s+true\b", text_only):
             return "Bool"
         if re.match(r"^to\s+check\s+if\b", text_only.strip()):
             return "Bool"
 
         # Declarative `To <dfn> ... into a(n) <type-ref>, ...`
-        dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == ent.sym.id), -1)
-        if dfn_idx >= 0 and ent.ol_el is None and ent.inline_toks is None:
-            after_dfn = toks[dfn_idx + 1 :]
-            after_into = ExprCompiler._toks_after_re(after_dfn, r"\binto\s+an?\b")
+        dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == entry.symbol.id), -1)
+        if dfn_idx >= 0 and entry.ol_el is None and entry.inline_tokens is None:
+            after_dfn = tokens[dfn_idx + 1 :]
+            after_into = ExprCompiler._tokens_after_regex(after_dfn, r"\binto\s+an?\b")
             if after_into and after_into[0].kind == "ref":
-                rs = self.reg.resolve_tok(after_into[0], ent.line, required=False)
-                if rs is not None:
-                    ty = _resolve_sym_as_lean_type(rs, self.reg)
-                    if ty:
-                        return ty
+                resolved_symbol = self.registry.resolve_token(after_into[0], entry.line, required=False)
+                if resolved_symbol is not None:
+                    lean_type = _resolve_symbol_as_lean_type(resolved_symbol, self.registry)
+                    if lean_type:
+                        return lean_type
 
         # Sentence-level `They return ...` / `returns ...` / declarative `return ...`
-        after_ret = ExprCompiler._toks_after_re(toks, r"\b(?:they\s+return|returns|return)\b")
+        after_ret = ExprCompiler._tokens_after_regex(tokens, r"\b(?:they\s+return|returns|return)\b")
         if not after_ret:
             return None
         # Slice to end of sentence
-        sent: list[Tok] = []
-        for t in after_ret:
-            if t.kind == "text" and "." in t.val:
-                pre_dot = t.val.split(".", 1)[0].strip()
+        sentence: list[Tok] = []
+        for token in after_ret:
+            if token.kind == "text" and "." in token.val:
+                pre_dot = token.val.split(".", 1)[0].strip()
                 if pre_dot:
-                    sent.append(Tok("text", pre_dot))
+                    sentence.append(Tok("text", pre_dot))
                 break
-            sent.append(t)
-        if not sent:
+            sentence.append(token)
+        if not sentence:
             return None
 
-        sent_txt = " ".join(t.val.lower() for t in sent if t.kind == "text").strip()
-        sent_full = " ".join(t.val.lower() for t in sent if t.kind in ("text", "ref")).strip()
+        sent_text = " ".join(token.val.lower() for token in sentence if token.kind == "text").strip()
+        sent_full = " ".join(token.val.lower() for token in sentence if token.kind in ("text", "ref")).strip()
 
         # Single-sentence `return [the result of [running]] <callee-ref>` (for `<p>`-only algorithms).
         # Stop before clause heads or type-denoting refs (including refined-type/value-type predicates)
         # so `return a(n) <type-ref> whose/consisting ...` resolves via `_resolve_ret_type_slice` below.
-        if ent.ol_el is None and ent.inline_toks is None:
-            for t in sent:
-                if t.kind == "text" and re.search(r"\b(?:whose|representing|consisting|that|which)\b", t.val, flags=re.I):
+        if entry.ol_el is None and entry.inline_tokens is None:
+            for token in sentence:
+                if token.kind == "text" and re.search(r"\b(?:whose|representing|consisting|that|which)\b", token.val, flags=re.I):
                     break
-                if t.kind == "ref":
-                    rs = self.reg.resolve_tok(t, ent.line, required=False)
-                    if rs is None:
+                if token.kind == "ref":
+                    resolved_symbol = self.registry.resolve_token(token, entry.line, required=False)
+                    if resolved_symbol is None:
                         continue
-                    if rs.refined_type or rs.value_type or rs.kind in ("type", "struct", "enum", "sum", "set-family"):
+                    if resolved_symbol.refined_type or resolved_symbol.value_type or resolved_symbol.kind in ("type", "struct", "enum", "sum", "set-family"):
                         break
-                    if rs.kind in ("algorithm", "predicate"):
-                        safe_ret = self._callee_ret_safe_for_caller(rs, ent.sym)
+                    if resolved_symbol.kind in ("algorithm", "predicate"):
+                        safe_ret = self._callee_ret_safe_for_caller(resolved_symbol, entry.symbol)
                         if safe_ret:
                             return safe_ret
                         break
 
         # Strip leading `failure or` / `failure,`
-        is_opt_null = bool(re.match(r"^null\s+or\b", sent_txt))
-        cleaned_sent = list(sent)
+        is_opt_null = bool(re.match(r"^null\s+or\b", sent_text))
+        cleaned_sent = list(sentence)
         if cleaned_sent and cleaned_sent[0].kind == "text":
-            v0 = re.sub(r"^(?:failure(?:\s*,\s*|\s+or\s+)|null\s+or\s+)", "", cleaned_sent[0].val.strip(), flags=re.I).strip()
-            if v0:
-                cleaned_sent[0] = Tok("text", v0)
+            var0 = re.sub(r"^(?:failure(?:\s*,\s*|\s+or\s+)|null\s+or\s+)", "", cleaned_sent[0].val.strip(), flags=re.I).strip()
+            if var0:
+                cleaned_sent[0] = Tok("text", var0)
             else:
                 cleaned_sent.pop(0)
 
-        cleaned_txt = " ".join(t.val.lower() for t in cleaned_sent if t.kind == "text").strip()
-        cleaned_full = " ".join(t.val.lower() for t in cleaned_sent if t.kind in ("text", "ref")).strip()
+        cleaned_text = " ".join(token.val.lower() for token in cleaned_sent if token.kind == "text").strip()
+        cleaned_full = " ".join(token.val.lower() for token in cleaned_sent if token.kind in ("text", "ref")).strip()
 
         # `a [<a>tuple</a>|tuple] of <T1> and <T2>`
         if re.match(r"^an?\s+tuple\s+of\b", cleaned_full):
-            after_of = ExprCompiler._toks_after_re(cleaned_sent, r"\bof\b")
-            and_idx = next((i for i, t in enumerate(after_of) if t.kind == "text" and re.search(r"\band\b", t.val, flags=re.I)), -1)
+            after_of = ExprCompiler._tokens_after_regex(cleaned_sent, r"\bof\b")
+            and_idx = next((i for i, token in enumerate(after_of) if token.kind == "text" and re.search(r"\band\b", token.val, flags=re.I)), -1)
             if and_idx >= 0:
-                t_and = after_of[and_idx]
-                m_and = re.search(r"\band\b", t_and.val, flags=re.I)
-                assert m_and is not None
-                lhs_t = after_of[:and_idx] + ([Tok("text", t_and.val[: m_and.start()].strip())] if t_and.val[: m_and.start()].strip() else [])
-                rhs_t = ([Tok("text", t_and.val[m_and.end() :].strip())] if t_and.val[m_and.end() :].strip() else []) + after_of[and_idx + 1 :]
-                ty1 = self._resolve_ret_type_slice(lhs_t, ent.line)
-                ty2 = self._resolve_ret_type_slice(rhs_t, ent.line)
-                if ty1 and ty2:
-                    base = f"{ty1} × {ty2}"
+                and_token = after_of[and_idx]
+                and_match = re.search(r"\band\b", and_token.val, flags=re.I)
+                assert and_match is not None
+                lhs_token = after_of[:and_idx] + ([Tok("text", and_token.val[: and_match.start()].strip())] if and_token.val[: and_match.start()].strip() else [])
+                rhs_token = ([Tok("text", and_token.val[and_match.end() :].strip())] if and_token.val[and_match.end() :].strip() else []) + after_of[and_idx + 1 :]
+                type1 = self._resolve_ret_type_slice(lhs_token, entry.line)
+                type2 = self._resolve_ret_type_slice(rhs_token, entry.line)
+                if type1 and type2:
+                    base = f"{type1} × {type2}"
                     return f"Option ({base})" if is_opt_null else base
 
         # Disjunctive return types (`an <a>opaque payload</a>, or an <a>empty payload</a>`)
-        refs_in_ret = [t for t in cleaned_sent if t.kind == "ref"]
-        if len(refs_in_ret) >= 2 and re.search(r"\bor\b", cleaned_txt):
-            resolved_refs = [self.reg.resolve_tok(r, ent.line, required=False) for r in refs_in_ret]
-            for rs in resolved_refs:
-                if rs is not None and rs.member_of:
-                    parent = self.reg.find_by_type_name(rs.member_of)
-                    base = self.reg.ref_for_lean(parent) if parent is not None else rs.member_of
+        refs_in_ret = [token for token in cleaned_sent if token.kind == "ref"]
+        if len(refs_in_ret) >= 2 and re.search(r"\bor\b", cleaned_text):
+            resolved_refs = [self.registry.resolve_token(ref_token, entry.line, required=False) for ref_token in refs_in_ret]
+            for resolved_symbol in resolved_refs:
+                if resolved_symbol is not None and resolved_symbol.member_of:
+                    parent = self.registry.find_by_type_name(resolved_symbol.member_of)
+                    base = self.registry.ref_for_lean(parent) if parent is not None else resolved_symbol.member_of
                     return f"Option {base}" if is_opt_null else base
-            for rs in resolved_refs:
-                if rs is not None and rs.kind == "const" and "." in rs.lean_name:
-                    prefix = rs.lean_name.rsplit(".", 1)[0]
-                    parent = self.reg.find_by_type_name(prefix)
+            for resolved_symbol in resolved_refs:
+                if resolved_symbol is not None and resolved_symbol.kind == "const" and "." in resolved_symbol.lean_name:
+                    prefix = resolved_symbol.lean_name.rsplit(".", 1)[0]
+                    parent = self.registry.find_by_type_name(prefix)
                     if parent is not None and parent.kind in ("type", "struct", "sum", "enum"):
-                        base = _resolve_sym_as_lean_type(parent, self.reg) or self.reg.ref_for_lean(parent)
+                        base = _resolve_symbol_as_lean_type(parent, self.registry) or self.registry.ref_for_lean(parent)
                         return f"Option {base}" if is_opt_null else base
 
         # Stop before `whose` / `representing` / `consisting` to extract the head return type
-        head_toks: list[Tok] = []
-        for t in cleaned_sent:
-            if t.kind == "text" and re.search(r"\b(?:whose|representing|consisting|that|which)\b", t.val, flags=re.I):
-                pre = re.split(r"\b(?:whose|representing|consisting|that|which)\b", t.val, maxsplit=1, flags=re.I)[0].strip()
+        head_tokens: list[Tok] = []
+        for token in cleaned_sent:
+            if token.kind == "text" and re.search(r"\b(?:whose|representing|consisting|that|which)\b", token.val, flags=re.I):
+                pre = re.split(r"\b(?:whose|representing|consisting|that|which)\b", token.val, maxsplit=1, flags=re.I)[0].strip()
                 if pre:
-                    head_toks.append(Tok("text", pre))
+                    head_tokens.append(Tok("text", pre))
                 break
-            head_toks.append(t)
+            head_tokens.append(token)
 
         # Only resolve head type for explicit `They return ...` / `returns ...` or `return a(n) <type>` (avoid false positives on prose)
-        if re.search(r"\b(?:they\s+return|returns)\b", text_only) or re.match(r"^an?\b", cleaned_txt):
-            ty = self._resolve_ret_type_slice(head_toks, ent.line)
-            if ty:
-                return f"Option {ty}" if is_opt_null else ty
+        if re.search(r"\b(?:they\s+return|returns)\b", text_only) or re.match(r"^an?\b", cleaned_text):
+            lean_type = self._resolve_ret_type_slice(head_tokens, entry.line)
+            if lean_type:
+                return f"Option {lean_type}" if is_opt_null else lean_type
         return None
 
-    def _resolve_ret_type_slice(self, toks: list[Tok], line: int) -> str | None:
-        for t in toks:
-            if t.kind == "ref":
-                rs = self.reg.resolve_tok(t, line, required=False)
-                if rs is not None:
-                    ty = _resolve_sym_as_lean_type(rs, self.reg)
-                    if ty:
-                        return ty
-        plain = " ".join(t.val for t in toks if t.kind == "text").strip()
+    def _resolve_ret_type_slice(self, tokens: list[Tok], line: int) -> str | None:
+        for token in tokens:
+            if token.kind == "ref":
+                resolved_symbol = self.registry.resolve_token(token, line, required=False)
+                if resolved_symbol is not None:
+                    lean_type = _resolve_symbol_as_lean_type(resolved_symbol, self.registry)
+                    if lean_type:
+                        return lean_type
+        plain = " ".join(token.val for token in tokens if token.kind == "text").strip()
         if plain:
-            ty, _ = _resolve_plain_type_phrase(plain, self.reg, allow_parameterized=False)
-            if ty:
-                return ty
+            lean_type, _ = _resolve_plain_type_phrase(plain, self.registry, allow_parameterized=False)
+            if lean_type:
+                return lean_type
         return None
 
-    def _infer_ret_from_stmts(self, ent: _AlgoEntry, stmts: list[Stmt]) -> str | None:
+    def _infer_return_type_from_stmts(self, entry: _AlgoEntry, stmts: list[Stmt]) -> str | None:
         """Infer return type from `<ol>` / inline `Return` statements when all returns agree on one concrete type."""
         local_tys: dict[str, str] = {}
-        for p in ent.sym.params:
-            if not (p.implicit or p.instance) and not is_proof_param(p) and p.type:
-                local_tys[p.name] = p.type
+        for param in entry.symbol.params:
+            if not (param.implicit or param.instance) and not is_proof_param(param) and param.type:
+                local_tys[param.name] = param.type
 
         ret_types: list[str] = []
         has_any_return = False
 
-        def infer_expr_ty(etoks: list[Tok]) -> str | None:
-            if not etoks:
+        def infer_expr_type(expr_tokens: list[Tok]) -> str | None:
+            if not expr_tokens:
                 return None
-            txt_low = " ".join(t.val.lower() for t in etoks if t.kind == "text").strip(" .")
-            if txt_low in ("true", "false") or re.match(r"^true\s+if\b.*\botherwise\s+false$", txt_low):
+            text_lower = " ".join(token.val.lower() for token in expr_tokens if token.kind == "text").strip(" .")
+            if text_lower in ("true", "false") or re.match(r"^true\s+if\b.*\botherwise\s+false$", text_lower):
                 return "Bool"
-            if txt_low in ("the empty string", "an empty string"):
+            if text_lower in ("the empty string", "an empty string"):
                 return "String"
-            if len(etoks) == 1:
-                t0 = etoks[0]
-                if t0.kind == "var":
-                    return local_tys.get(sanitize_ident(t0.val))
-                if t0.kind == "ref":
-                    rs = self.reg.resolve_tok(t0, ent.line, required=False)
-                    if rs is not None:
-                        if rs.kind == "const" and (rs.type or rs.return_type):
-                            return rs.type or rs.return_type
-                        if rs.kind == "enum" and rs.member_of:
-                            parent = self.reg.find_by_type_name(rs.member_of)
-                            return self.reg.ref_for_lean(parent) if parent is not None else rs.member_of
+            if len(expr_tokens) == 1:
+                first_token = expr_tokens[0]
+                if first_token.kind == "var":
+                    return local_tys.get(sanitize_ident(first_token.val))
+                if first_token.kind == "ref":
+                    resolved_symbol = self.registry.resolve_token(first_token, entry.line, required=False)
+                    if resolved_symbol is not None:
+                        if resolved_symbol.kind == "const" and (resolved_symbol.type or resolved_symbol.return_type):
+                            return resolved_symbol.type or resolved_symbol.return_type
+                        if resolved_symbol.kind == "enum" and resolved_symbol.member_of:
+                            parent = self.registry.find_by_type_name(resolved_symbol.member_of)
+                            return self.registry.ref_for_lean(parent) if parent is not None else resolved_symbol.member_of
                 return None
             # `an empty <type-ref>` / `a new <type-ref>`
-            if re.match(r"^an?\s+(?:empty|new)\b", txt_low):
-                for t in etoks:
-                    if t.kind == "ref":
-                        rs = self.reg.resolve_tok(t, ent.line, required=False)
-                        if rs is not None:
-                            ty = _resolve_sym_as_lean_type(rs, self.reg)
-                            if ty:
-                                return ty
+            if re.match(r"^an?\s+(?:empty|new)\b", text_lower):
+                for token in expr_tokens:
+                    if token.kind == "ref":
+                        resolved_symbol = self.registry.resolve_token(token, entry.line, required=False)
+                        if resolved_symbol is not None:
+                            lean_type = _resolve_symbol_as_lean_type(resolved_symbol, self.registry)
+                            if lean_type:
+                                return lean_type
             # `the result of <callee>` / `the <callee> of ...` / `an instance of <var>'s <callee>`
-            for t in etoks:
-                if t.kind == "ref":
-                    rs = self.reg.resolve_tok(t, ent.line, required=False)
-                    if rs is not None and rs.kind in ("algorithm", "predicate"):
-                        safe_ret = self._callee_ret_safe_for_caller(rs, ent.sym)
+            for token in expr_tokens:
+                if token.kind == "ref":
+                    resolved_symbol = self.registry.resolve_token(token, entry.line, required=False)
+                    if resolved_symbol is not None and resolved_symbol.kind in ("algorithm", "predicate"):
+                        safe_ret = self._callee_ret_safe_for_caller(resolved_symbol, entry.symbol)
                         if safe_ret:
                             return safe_ret
             return None
 
-        def walk(ss: list[Stmt]) -> None:
+        def walk(stmts: list[Stmt]) -> None:
             nonlocal has_any_return
-            for st in ss:
-                if st.kind == "let":
-                    lvars = st.data.get("vars", [])
+            for stmt in stmts:
+                if stmt.kind == "let":
+                    lvars = stmt.data.get("vars", [])
                     if len(lvars) == 1:
-                        lty = infer_expr_ty(st.data.get("expr", []))
-                        if lty:
-                            local_tys[sanitize_ident(lvars[0])] = lty
-                elif st.kind == "return":
+                        list_type = infer_expr_type(stmt.data.get("expr", []))
+                        if list_type:
+                            local_tys[sanitize_ident(lvars[0])] = list_type
+                elif stmt.kind == "return":
                     has_any_return = True
-                    rty = infer_expr_ty(st.data.get("expr", []))
-                    ret_types.append(rty or "")
-                elif st.kind == "if":
-                    walk(st.data["then"])
-                    walk(st.data["else"])
-                elif st.kind in ("while", "foreach", "foreach_map"):
-                    walk(st.data["body"])
-                elif st.kind == "switch":
-                    for arm in st.data.get("arms", []):
+                    branch_return_type = infer_expr_type(stmt.data.get("expr", []))
+                    ret_types.append(branch_return_type or "")
+                elif stmt.kind == "if":
+                    walk(stmt.data["then"])
+                    walk(stmt.data["else"])
+                elif stmt.kind in ("while", "foreach", "foreach_map"):
+                    walk(stmt.data["body"])
+                elif stmt.kind == "switch":
+                    for arm in stmt.data.get("arms", []):
                         walk(arm["body"])
 
         walk(stmts)
-        if has_any_return and ret_types and all(rt for rt in ret_types) and len(set(ret_types)) == 1:
+        if has_any_return and ret_types and all(inferred_return_type for inferred_return_type in ret_types) and len(set(ret_types)) == 1:
             return ret_types[0]
         return None
 
@@ -2509,155 +2509,155 @@ class SpecCompiler:
         changed = True
         while changed:
             changed = False
-            for ent in self._algo_entries:
-                sym = ent.sym
-                if ent.explicit_ret or sym.return_type or sym.kind not in ("algorithm", "predicate"):
+            for entry in self._algo_entries:
+                symbol = entry.symbol
+                if entry.explicit_return_type or symbol.return_type or symbol.kind not in ("algorithm", "predicate"):
                     continue
-                if sym.kind == "predicate":
-                    sym.return_type = "Bool"
+                if symbol.kind == "predicate":
+                    symbol.return_type = "Bool"
                     changed = True
                     continue
 
-                toks = tokenize_inline(ent.header_p, self.ignored)
-                inferred = self._infer_ret_from_header_phrase(toks, ent)
+                tokens = tokenize_inline(entry.header_p, self.ignored)
+                inferred = self._infer_ret_from_header_phrase(tokens, entry)
 
-                if not inferred and ent.parsed_stmts is not None:
+                if not inferred and entry.parsed_stmts is not None:
                     # Check if this algorithm calls a `state-machine` (e.g. Web IDL setters returning `Struct × List Err`)
-                    callees = self._collect_all_called_syms(ent.parsed_stmts, ent.line)
+                    callees = self._collect_all_called_symbols(entry.parsed_stmts, entry.line)
                     sm_callee = next(
-                        (c for c in callees if (c.kind == "state-machine" or c.effect == "state-machine") and c.error_type),
+                        (callee for callee in callees if (callee.kind == "state-machine" or callee.effect == "state-machine") and callee.error_type),
                         None,
                     )
-                    ctx_names = {p.name for p in sym.context_params}
-                    non_ctx = [
-                        p for p in sym.params if not (p.implicit or p.instance) and not is_proof_param(p) and p.name not in ctx_names
+                    context_names = {param.name for param in symbol.context_params}
+                    non_context_params = [
+                        param for param in symbol.params if not (param.implicit or param.instance) and not is_proof_param(param) and param.name not in context_names
                     ]
-                    if sm_callee is not None and non_ctx:
-                        p0_struct = self.reg.find_by_type_name(non_ctx[0].type)
-                        if p0_struct is not None and p0_struct.kind == "struct":
-                            inferred = f"{non_ctx[0].type} × List {sm_callee.error_type}"
+                    if sm_callee is not None and non_context_params:
+                        param0_struct = self.registry.find_by_type_name(non_context_params[0].type)
+                        if param0_struct is not None and param0_struct.kind == "struct":
+                            inferred = f"{non_context_params[0].type} × List {sm_callee.error_type}"
 
-                if not inferred and ent.parsed_stmts is not None:
-                    inferred = self._infer_ret_from_stmts(ent, ent.parsed_stmts)
+                if not inferred and entry.parsed_stmts is not None:
+                    inferred = self._infer_return_type_from_stmts(entry, entry.parsed_stmts)
 
                 if not inferred:
-                    ctx_names = {p.name for p in sym.context_params}
-                    non_ctx = [
-                        p for p in sym.params if not (p.implicit or p.instance) and not is_proof_param(p) and p.name not in ctx_names
+                    context_names = {param.name for param in symbol.context_params}
+                    non_context_params = [
+                        param for param in symbol.params if not (param.implicit or param.instance) and not is_proof_param(param) and param.name not in context_names
                     ]
-                    if sym.effect == "mut-self" and non_ctx:
-                        inferred = non_ctx[0].type
-                    elif sym.effect == "except" and non_ctx and ent.parsed_stmts is not None:
-                        efacts = self._analyze_effect_facts(ent, ent.parsed_stmts)
+                    if symbol.effect == "mut-self" and non_context_params:
+                        inferred = non_context_params[0].type
+                    elif symbol.effect == "except" and non_context_params and entry.parsed_stmts is not None:
+                        efacts = self._analyze_effect_facts(entry, entry.parsed_stmts)
                         if efacts["mutates_first_param"] and not efacts["has_value_return"]:
-                            inferred = non_ctx[0].type
-                    elif sym.effect == "mut-pos" and (ent.parsed_stmts is None or not any(st.kind == "return" for st in ent.parsed_stmts)):
+                            inferred = non_context_params[0].type
+                    elif symbol.effect == "mut-pos" and (entry.parsed_stmts is None or not any(stmt.kind == "return" for stmt in entry.parsed_stmts)):
                         inferred = "Unit"
 
                 if inferred:
-                    sym.return_type = inferred
+                    symbol.return_type = inferred
                     changed = True
 
     def _propagate_all_context_params(self) -> None:
         """Pass 1b4: Propagate `context_params` across ALL algorithms, state machines, setters, and grammar rules."""
-        self._grammar_comp.discover_implicit_ctx_params()
-        for pname, ln in self._grammar_comp.ctx_origin_lines.items():
-            prev_ln = self._ctx_origin_lines.get(pname)
-            if prev_ln is None or ln < prev_ln:
-                self._ctx_origin_lines[pname] = ln
+        self._grammar_comp.discover_implicit_context_params()
+        for pname, origin_line in self._grammar_comp.context_origin_lines.items():
+            prev_origin_line = self._context_origin_lines.get(pname)
+            if prev_origin_line is None or origin_line < prev_origin_line:
+                self._context_origin_lines[pname] = origin_line
 
         # Build dependency graph from symbols/grammar rules -> referenced symbols
         algo_callees: dict[str, list[Symbol]] = {}
-        for ent in self._algo_entries:
+        for entry in self._algo_entries:
             deps: list[Symbol] = []
             seen_ids: set[str] = set()
-            if ent.parsed_stmts is not None:
-                for cs in self._collect_all_called_syms(ent.parsed_stmts, ent.line):
-                    if cs.id not in seen_ids:
-                        seen_ids.add(cs.id)
-                        deps.append(cs)
+            if entry.parsed_stmts is not None:
+                for called_symbol in self._collect_all_called_symbols(entry.parsed_stmts, entry.line):
+                    if called_symbol.id not in seen_ids:
+                        seen_ids.add(called_symbol.id)
+                        deps.append(called_symbol)
             else:
-                toks = tokenize_inline(ent.header_p, self.ignored)
-                dfn_idx = next((i for i, t in enumerate(toks) if t.kind == "dfn" and t.meta.get("id") == ent.sym.id), -1)
-                for t in toks[dfn_idx + 1 :] if dfn_idx >= 0 else toks:
-                    if t.kind == "ref":
-                        rs = self.reg.resolve_tok(t, ent.line, required=False)
-                        if rs is not None and rs.kind in ("algorithm", "predicate", "state-machine", "grammar") and rs.id not in seen_ids:
-                            seen_ids.add(rs.id)
-                            deps.append(rs)
-            algo_callees[ent.sym.id] = deps
+                tokens = tokenize_inline(entry.header_p, self.ignored)
+                dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == entry.symbol.id), -1)
+                for token in tokens[dfn_idx + 1 :] if dfn_idx >= 0 else tokens:
+                    if token.kind == "ref":
+                        resolved_symbol = self.registry.resolve_token(token, entry.line, required=False)
+                        if resolved_symbol is not None and resolved_symbol.kind in ("algorithm", "predicate", "state-machine", "grammar") and resolved_symbol.id not in seen_ids:
+                            seen_ids.add(resolved_symbol.id)
+                            deps.append(resolved_symbol)
+            algo_callees[entry.symbol.id] = deps
 
         gram_deps: dict[str, list[Symbol]] = {}
-        for sid in self._grammar_comp.order_added:
-            g_ent = self._grammar_comp.entries[sid]
+        for section_id in self._grammar_comp.order_added:
+            grammar_entry = self._grammar_comp.entries[section_id]
             # Seed grammar symbol's `context_params` from its `direct_ctx_params` (including auto-discovered `Option <Struct>`)
-            seen_g = {p.name for p in g_ent.sym.context_params}
-            for p in g_ent.direct_ctx_params:
-                if p.name not in seen_g:
-                    g_ent.sym.context_params.append(p)
-                    seen_g.add(p.name)
+            seen_grammar_params = {param.name for param in grammar_entry.symbol.context_params}
+            for param in grammar_entry.direct_context_params:
+                if param.name not in seen_grammar_params:
+                    grammar_entry.symbol.context_params.append(param)
+                    seen_grammar_params.add(param.name)
             deps = []
             seen_ids = set()
-            for container in [g_ent.p_el, *g_ent.tail]:
-                for a_el in find_all(container, "a", self.ignored):
-                    href = a_el.get("href") or ""
-                    rs = self.reg.resolve_href(href)
-                    if rs is not None and rs.id != sid and rs.kind in ("grammar", "algorithm", "predicate", "state-machine") and rs.id not in seen_ids:
-                        seen_ids.add(rs.id)
-                        deps.append(rs)
-            gram_deps[sid] = deps
+            for container in [grammar_entry.p_el, *grammar_entry.tail]:
+                for algo_el in find_all(container, "a", self.ignored):
+                    href = algo_el.get("href") or ""
+                    resolved_symbol = self.registry.resolve_href(href)
+                    if resolved_symbol is not None and resolved_symbol.id != section_id and resolved_symbol.kind in ("grammar", "algorithm", "predicate", "state-machine") and resolved_symbol.id not in seen_ids:
+                        seen_ids.add(resolved_symbol.id)
+                        deps.append(resolved_symbol)
+            gram_deps[section_id] = deps
 
         changed = True
         while changed:
             changed = False
-            for ent in self._algo_entries:
-                sym = ent.sym
-                existing = {p.name for p in sym.context_params}
-                for dep in algo_callees.get(sym.id, ()):
-                    for cp in dep.context_params:
-                        if cp.name not in existing:
-                            sym.context_params.append(cp)
-                            existing.add(cp.name)
+            for entry in self._algo_entries:
+                symbol = entry.symbol
+                existing = {param.name for param in symbol.context_params}
+                for dep in algo_callees.get(symbol.id, ()):
+                    for context_param in dep.context_params:
+                        if context_param.name not in existing:
+                            symbol.context_params.append(context_param)
+                            existing.add(context_param.name)
                             changed = True
-            for sid in self._grammar_comp.order_added:
-                g_ent = self._grammar_comp.entries[sid]
-                sym = g_ent.sym
-                existing = {p.name for p in sym.context_params}
-                for dep in gram_deps.get(sid, ()):
-                    for cp in dep.context_params:
-                        if cp.name not in existing:
-                            sym.context_params.append(cp)
-                            existing.add(cp.name)
+            for section_id in self._grammar_comp.order_added:
+                grammar_entry = self._grammar_comp.entries[section_id]
+                symbol = grammar_entry.symbol
+                existing = {param.name for param in symbol.context_params}
+                for dep in gram_deps.get(section_id, ()):
+                    for context_param in dep.context_params:
+                        if context_param.name not in existing:
+                            symbol.context_params.append(context_param)
+                            existing.add(context_param.name)
                             changed = True
 
         # Deterministically order non-explicit propagated context params by first-introduction source line
-        for ent in self._algo_entries:
-            sym = ent.sym
-            if not ent.explicit_ctx_params and len(sym.context_params) > 1:
-                sym.context_params = [
-                    p
-                    for _, p in sorted(
-                        enumerate(sym.context_params),
-                        key=lambda pair: (self._ctx_origin_lines.get(pair[1].name, 10**9), pair[0]),
+        for entry in self._algo_entries:
+            symbol = entry.symbol
+            if not entry.explicit_context_params and len(symbol.context_params) > 1:
+                symbol.context_params = [
+                    param
+                    for _, param in sorted(
+                        enumerate(symbol.context_params),
+                        key=lambda pair: (self._context_origin_lines.get(pair[1].name, 10**9), pair[0]),
                     )
                 ]
-            if sym.context_params:
-                existing_pnames = {p.name for p in sym.params}
-                missing_ctx = [cp for cp in sym.context_params if cp.name not in existing_pnames]
-                if missing_ctx:
-                    sym.params = missing_ctx + list(sym.params)
+            if symbol.context_params:
+                existing_pnames = {param.name for param in symbol.params}
+                missing_context = [context_param for context_param in symbol.context_params if context_param.name not in existing_pnames]
+                if missing_context:
+                    symbol.params = missing_context + list(symbol.params)
 
-        for sid in self._grammar_comp.order_added:
-            g_ent = self._grammar_comp.entries[sid]
-            if not g_ent.explicit_ctx_params and len(g_ent.sym.context_params) > 1:
-                g_ent.sym.context_params = [
-                    p
-                    for _, p in sorted(
-                        enumerate(g_ent.sym.context_params),
-                        key=lambda pair: (self._ctx_origin_lines.get(pair[1].name, 10**9), pair[0]),
+        for section_id in self._grammar_comp.order_added:
+            grammar_entry = self._grammar_comp.entries[section_id]
+            if not grammar_entry.explicit_context_params and len(grammar_entry.symbol.context_params) > 1:
+                grammar_entry.symbol.context_params = [
+                    param
+                    for _, param in sorted(
+                        enumerate(grammar_entry.symbol.context_params),
+                        key=lambda pair: (self._context_origin_lines.get(pair[1].name, 10**9), pair[0]),
                     )
                 ]
-        self._grammar_comp.ctx_origin_lines.update(self._ctx_origin_lines)
+        self._grammar_comp.context_origin_lines.update(self._context_origin_lines)
 
     # --- Pass 2: Emit Lean 4 definitions in document order ---
 
@@ -2669,19 +2669,19 @@ class SpecCompiler:
         # Pre-populate struct field specs so algorithms appearing before their associated `<dl lean-kind="struct">`
         # (e.g. heading-hosted `<hN dfn algorithm>`) already know every field's exact Lean type.
         struct_field_specs: dict[str, list[FieldSpec]] = {}
-        for sname, fpairs in self._struct_fields.items():
-            fspecs: list[FieldSpec] = []
-            for fp, fd in fpairs:
-                fs = infer_field_spec(fp, fd, sname, self.reg, self.ignored, self.source_name)
-                fspecs.append(fs)
-                fsym = self.reg.local_symbols.get(fs.spec_id)
-                if fsym is not None:
-                    fsym.type = fs.type
-                    fsym.return_type = fs.type
-            struct_field_specs[sname] = fspecs
-            ssym_pre = self.reg.find_by_type_name(sname)
-            if ssym_pre is not None:
-                ssym_pre.fields = fspecs
+        for sname, field_pairs in self._struct_fields.items():
+            inferred_field_specs: list[FieldSpec] = []
+            for field_p, field_dfn in field_pairs:
+                field_spec = infer_field_spec(field_p, field_dfn, sname, self.registry, self.ignored, self.source_name)
+                inferred_field_specs.append(field_spec)
+                field_symbol = self.registry.local_symbols.get(field_spec.spec_id)
+                if field_symbol is not None:
+                    field_symbol.type = field_spec.type
+                    field_symbol.return_type = field_spec.type
+            struct_field_specs[sname] = inferred_field_specs
+            struct_symbol_pre = self.registry.find_by_type_name(sname)
+            if struct_symbol_pre is not None:
+                struct_symbol_pre.fields = inferred_field_specs
 
         # Compile and queue all `<Type>.Invariant` blocks (both `sum` and `struct`) up front so
         # `reg.pred_deps` / `reg.inv_clause_deps` are populated before state machines and algorithms compile;
@@ -2691,12 +2691,12 @@ class SpecCompiler:
             self._type_invariants.values(),
             key=lambda pair: (0 if pair[0].kind != "struct" else 1),
         )
-        for inv_sym, inv_els in ordered_invs:
+        for invariant_symbol, invariant_els in ordered_invs:
             self._emit_block(
                 compile_type_invariant(
-                    inv_els,
-                    inv_sym,
-                    self.reg,
+                    invariant_els,
+                    invariant_symbol,
+                    self.registry,
                     self.ignored,
                     self.source_name,
                 )
@@ -2709,7 +2709,7 @@ class SpecCompiler:
             if self._is_invariant_el(el):
                 continue
             tag = el.tag
-            u_kind = self._container_kind(unit)
+            unit_kind = self._container_kind(unit)
 
             # 0b. Heading-hosted `<hN dfn>` / `<hN dfn algorithm>`
             if tag in ("h2", "h3", "h4", "h5", "h6") and el_has_attr(el, "data-dfn-type"):
@@ -2717,33 +2717,33 @@ class SpecCompiler:
                 continue
 
             # 1. Enum container (`<table>`, `<dl>`, `<ul>`)
-            if tag in ("table", "dl", "ul") and u_kind == "enum":
+            if tag in ("table", "dl", "ul") and unit_kind == "enum":
                 enum_name = el_attr(el, "data-lean-name")
                 assert enum_name is not None
-                esym = self.reg.find_by_type_name(enum_name)
-                assert esym is not None and esym.ctors is not None
+                enum_symbol = self.registry.find_by_type_name(enum_name)
+                assert enum_symbol is not None and enum_symbol.ctors is not None
                 spec_name_fn = el_attr(el, "data-lean-spec-name-fn")
                 deriving = el_attr(el, "data-lean-deriving") or "DecidableEq, Repr"
-                self._emit_block(compile_enum(el, enum_name, esym.ctors, spec_name_fn, deriving, self.source_name))
+                self._emit_block(compile_enum(el, enum_name, enum_symbol.ctors, spec_name_fn, deriving, self.source_name))
                 continue
 
             # 1b. Struct `<dl lean-kind="struct" lean-name="...">`
-            if tag == "dl" and u_kind == "struct":
+            if tag == "dl" and unit_kind == "struct":
                 struct_name = el_attr(el, "data-lean-name")
                 assert struct_name is not None
                 if struct_name not in emitted_structs:
                     emitted_structs.add(struct_name)
                     field_specs = struct_field_specs.get(struct_name, [])
-                    all_have_defaults = all(f.default is not None for f in field_specs)
-                    default_der = "Repr, Inhabited" if all_have_defaults else "Repr"
-                    der = el_attr(el, "data-lean-deriving") or default_der
-                    self._emit_block(compile_struct(el, struct_name, field_specs, der, self.source_name))
+                    all_have_defaults = all(field_spec.default is not None for field_spec in field_specs)
+                    default_deriving = "Repr, Inhabited" if all_have_defaults else "Repr"
+                    deriving_list = el_attr(el, "data-lean-deriving") or default_deriving
+                    self._emit_block(compile_struct(el, struct_name, field_specs, deriving_list, self.source_name))
                 continue
 
             # 2. Lookup table (`<table>`)
-            if tag == "table" and u_kind == "lookup-table":
+            if tag == "table" and unit_kind == "lookup-table":
                 meta = self._lookup_table_meta[id(el)]
-                self._emit_block(compile_lookup_table(el, meta, self.ignored, self.source_name, reg=self.reg))
+                self._emit_block(compile_lookup_table(el, meta, self.ignored, self.source_name, registry=self.registry))
                 continue
 
             # 3. `<div algorithm>`
@@ -2759,109 +2759,109 @@ class SpecCompiler:
                         self._try_emit_p_type_equality(el, unit)
                     continue
 
-                for d in dfns:
-                    if el_has_attr(d, "data-lean-ignore"):
+                for dfn in dfns:
+                    if el_has_attr(dfn, "data-lean-ignore"):
                         continue
-                    if not el_has_lean_attr(d):
+                    if not el_has_lean_attr(dfn):
                         continue
-                    frag = (d.get("id") or "").strip()
-                    sym = self.reg.local_symbols.get(frag)
-                    if sym is None:
+                    fragment = (dfn.get("id") or "").strip()
+                    symbol = self.registry.local_symbols.get(fragment)
+                    if symbol is None:
                         continue
-                    if sym.manual is not None:
+                    if symbol.manual is not None:
                         continue
-                    if sym.kind == "type":
+                    if symbol.kind == "type":
                         continue
-                    if sym.kind == "lookup-table":
+                    if symbol.kind == "lookup-table":
                         # Emitted when the accompanying `<table>` is processed
                         continue
-                    if sym.field_name is not None:
+                    if symbol.field_name is not None:
                         # Emitted as part of its parent `struct`
                         continue
-                    if sym.id in self._grammar_comp.measure_dfn_ids:
+                    if symbol.id in self._grammar_comp.measure_dfn_ids:
                         continue
 
-                    if sym.kind == "const":
-                        lines, _ = compile_const(el, d, sym, self.ignored, self.source_name)
+                    if symbol.kind == "const":
+                        lines, _ = compile_const(el, dfn, symbol, self.ignored, self.source_name)
                         self._emit_block(lines)
-                    elif sym.kind == "set-family" and not sym.member_of:
+                    elif symbol.kind == "set-family" and not symbol.member_of:
                         # Family-type declaration `<dfn>`; `inductive` + `.contains` is emitted after its last member.
                         continue
-                    elif sym.kind in ("set", "set-family"):
+                    elif symbol.kind in ("set", "set-family"):
                         lines = compile_set(
                             el,
-                            d,
-                            sym,
-                            self.reg,
+                            dfn,
+                            symbol,
+                            self.registry,
                             self.ignored,
                             self.source_name,
                             scope_elem_type=unit.scope.elem_type,
                             scope_params=(unit.scope.params if unit.scope.kind == "set" else None),
                         )
-                        if sym.refined_type:
-                            lines.extend(emit_refinement_struct(sym, self.source_name, el_line(d) or el_line(el), reg=self.reg))
+                        if symbol.refined_type:
+                            lines.extend(emit_refinement_struct(symbol, self.source_name, el_line(dfn) or el_line(el), registry=self.registry))
                         self._emit_block(lines)
                         # If this is the last member of a set-family, emit the `inductive` + `.contains` right after!
-                        if sym.member_of and sym.member_of not in emitted_families:
-                            members = self._set_families.get(sym.member_of, [])
-                            if members and members[-1][0].id == sym.id:
-                                emitted_families.add(sym.member_of)
-                                fam_ty = members[0][2]
-                                fam_der = self._set_family_deriving.get(sym.member_of, "DecidableEq, Repr")
-                                fam_ctors = [CtorSpec(spec_id=ms.id, text=ms.link_texts[0] if ms.link_texts else mc, ctor=mc, pred=ms.lean_name) for ms, mc, _ in members]
-                                decl_sym = self._set_family_decls.get(sym.member_of)
-                                if decl_sym is not None:
-                                    decl_sym.ctors = fam_ctors
-                                    decl_sym.type = "Type"
+                        if symbol.member_of and symbol.member_of not in emitted_families:
+                            members = self._set_families.get(symbol.member_of, [])
+                            if members and members[-1][0].id == symbol.id:
+                                emitted_families.add(symbol.member_of)
+                                fam_type = members[0][2]
+                                family_deriving = self._set_family_deriving.get(symbol.member_of, "DecidableEq, Repr")
+                                fam_ctors = [CtorSpec(spec_id=member_symbol.id, text=member_symbol.link_texts[0] if member_symbol.link_texts else member_ctor, ctor=member_ctor, pred=member_symbol.lean_name) for member_symbol, member_ctor, _ in members]
+                                decl_symbol = self._set_family_decls.get(symbol.member_of)
+                                if decl_symbol is not None:
+                                    decl_symbol.ctors = fam_ctors
+                                    decl_symbol.type = "Type"
                                 else:
-                                    fam_sym = Symbol(
+                                    fam_symbol = Symbol(
                                         spec=self.loaded.shortname,
-                                        id=f"lean-set-family-{sym.member_of.lower()}",
-                                        lean_name=bs_lean.qualifyLeanName(sym.member_of, self.namespace),
-                                        local_name=sym.member_of,
+                                        id=f"lean-set-family-{symbol.member_of.lower()}",
+                                        lean_name=bs_lean.qualifyLeanName(symbol.member_of, self.namespace),
+                                        local_name=symbol.member_of,
                                         kind="set-family",
                                         module=self.module,
-                                        link_texts=[sym.member_of],
+                                        link_texts=[symbol.member_of],
                                         ctors=fam_ctors,
                                         type="Type",
                                     )
-                                    self.reg.register(fam_sym, is_local=True)
-                                self._emit_block(compile_set_family(sym.member_of, [(ms, mc) for ms, mc, _ in members], fam_ty, fam_der, self.source_name))
-                    elif sym.kind == "sum":
-                        if sym.member_of:
+                                    self.registry.register(fam_symbol, is_local=True)
+                                self._emit_block(compile_set_family(symbol.member_of, [(member_symbol, member_ctor) for member_symbol, member_ctor, _ in members], fam_type, family_deriving, self.source_name))
+                    elif symbol.kind == "sum":
+                        if symbol.member_of:
                             # Variant constructor `<dfn>`; emitted as part of its parent sum root
                             continue
-                        self._emit_block(compile_sum(el, d, sym, self.reg, self.ignored, self.source_name))
-                    elif sym.kind == "struct":
-                        if sym.local_name not in emitted_structs:
-                            emitted_structs.add(sym.local_name)
-                            field_specs = struct_field_specs.get(sym.local_name, [])
-                            sym.fields = field_specs
-                            all_have_defaults = all(f.default is not None for f in field_specs)
-                            default_der = "Repr, Inhabited" if all_have_defaults else "Repr"
-                            der = el_attr(d, "data-lean-deriving") or el_attr(el, "data-lean-deriving") or default_der
-                            self._emit_block(compile_struct(d, sym.local_name, field_specs, der, self.source_name))
-                    elif sym.kind == "unit":
-                        self._emit_block(compile_unit(el, d, sym, self.reg, self.ignored, self.source_name))
-                    elif sym.kind == "alias":
-                        self._emit_block(compile_alias(el, d, sym, self.reg, self.ignored, self.source_name))
-                    elif sym.kind == "grammar":
+                        self._emit_block(compile_sum(el, dfn, symbol, self.registry, self.ignored, self.source_name))
+                    elif symbol.kind == "struct":
+                        if symbol.local_name not in emitted_structs:
+                            emitted_structs.add(symbol.local_name)
+                            field_specs = struct_field_specs.get(symbol.local_name, [])
+                            symbol.fields = field_specs
+                            all_have_defaults = all(field_spec.default is not None for field_spec in field_specs)
+                            default_deriving = "Repr, Inhabited" if all_have_defaults else "Repr"
+                            deriving_list = el_attr(dfn, "data-lean-deriving") or el_attr(el, "data-lean-deriving") or default_deriving
+                            self._emit_block(compile_struct(dfn, symbol.local_name, field_specs, deriving_list, self.source_name))
+                    elif symbol.kind == "unit":
+                        self._emit_block(compile_unit(el, dfn, symbol, self.registry, self.ignored, self.source_name))
+                    elif symbol.kind == "alias":
+                        self._emit_block(compile_alias(el, dfn, symbol, self.registry, self.ignored, self.source_name))
+                    elif symbol.kind == "grammar":
                         emitted_grammar = True
-                    elif sym.kind in ("predicate", "algorithm"):
+                    elif symbol.kind in ("predicate", "algorithm"):
                         if unit.following and unit.following[0].tag == "ol":
                             ol = unit.following[0]
                             self._consumed_elements.add(id(ol))
-                            self._emit_imperative_fn(el, d, ol, sym, unit)
+                            self._emit_imperative_function(el, dfn, ol, symbol, unit)
                         else:
                             tail = [x for x in unit.following if x.tag == "ul"][:1]
-                            for t_el in tail:
-                                self._consumed_elements.add(id(t_el))
-                            lines = compile_declarative_definition(el, d, sym, tail, self.reg, self.ignored, self.source_name)
-                            if sym.refined_type:
-                                lines.extend(emit_refinement_struct(sym, self.source_name, el_line(d) or el_line(el), reg=self.reg))
+                            for table_el in tail:
+                                self._consumed_elements.add(id(table_el))
+                            lines = compile_declarative_definition(el, dfn, symbol, tail, self.registry, self.ignored, self.source_name)
+                            if symbol.refined_type:
+                                lines.extend(emit_refinement_struct(symbol, self.source_name, el_line(dfn) or el_line(el), registry=self.registry))
                             self._emit_block(lines)
                     else:
-                        raise CompileError(f"Unsupported lean-kind '{sym.kind}' for '{sym.local_name}'.", source=self.source_name, line=el_line(d))
+                        raise CompileError(f"Unsupported lean-kind '{symbol.kind}' for '{symbol.local_name}'.", source=self.source_name, line=el_line(dfn))
                 continue
 
             # Fail-closed on unhandled top-level opted-in elements (e.g. stray `<ol>`, `<ul>`, `<table>`, `<dl>`)
@@ -2880,63 +2880,63 @@ class SpecCompiler:
                 self._emit_block(gblock)
 
     def _emit_heading_dfn(self, unit: ScopedUnit) -> None:
-        h_el = unit.el
-        frag = (h_el.get("id") or "").strip()
-        sym = self.reg.local_symbols.get(frag)
-        if sym is None or sym.manual is not None:
+        heading_el = unit.el
+        fragment = (heading_el.get("id") or "").strip()
+        symbol = self.registry.local_symbols.get(fragment)
+        if symbol is None or symbol.manual is not None:
             return
-        if el_has_attr(h_el, "data-algorithm"):
+        if el_has_attr(heading_el, "data-algorithm"):
             header_p: Element | None = None
             ol_el: Element | None = None
-            for nxt in unit.following:
-                if nxt.tag == "ol":
-                    ol_el = nxt
-                    self._consumed_elements.add(id(nxt))
+            for next_el in unit.following:
+                if next_el.tag == "ol":
+                    ol_el = next_el
+                    self._consumed_elements.add(id(next_el))
                     break
-                if nxt.tag == "p":
-                    header_p = nxt
+                if next_el.tag == "p":
+                    header_p = next_el
             if ol_el is not None:
                 if header_p is not None:
                     self._consumed_elements.add(id(header_p))
-                self._emit_imperative_fn(header_p if header_p is not None else h_el, h_el, ol_el, sym, unit, container_el=h_el)
+                self._emit_imperative_function(header_p if header_p is not None else heading_el, heading_el, ol_el, symbol, unit, container_el=heading_el)
             elif header_p is not None:
                 self._consumed_elements.add(id(header_p))
-                self._emit_block(compile_declarative_definition(header_p, h_el, sym, [], self.reg, self.ignored, self.source_name))
+                self._emit_block(compile_declarative_definition(header_p, heading_el, symbol, [], self.registry, self.ignored, self.source_name))
             else:
-                raise CompileError(f"Heading algorithm `{sym.local_name}` has no `<ol>` or `<p>` body.", source=self.source_name, line=el_line(h_el))
+                raise CompileError(f"Heading algorithm `{symbol.local_name}` has no `<ol>` or `<p>` body.", source=self.source_name, line=el_line(heading_el))
             return
-        if sym.kind == "const":
-            lines, _ = compile_const(h_el, h_el, sym, self.ignored, self.source_name)
+        if symbol.kind == "const":
+            lines, _ = compile_const(heading_el, heading_el, symbol, self.ignored, self.source_name)
             self._emit_block(lines)
 
     def _extract_type_equality_header_parts(self, p_el: Element) -> tuple[Tok, list[Tok], list[Tok]] | None:
         """If `p_el` begins with `A[n] <TypeRef>'s [<a>]equality[</a>] ...`, return `(type_ref, toks, tail_toks)`."""
-        toks = tokenize_inline(p_el, self.ignored)
+        tokens = tokenize_inline(p_el, self.ignored)
         idx = 0
-        if idx < len(toks) and toks[idx].kind == "text" and re.fullmatch(r"(?:a|an|the)", toks[idx].val.strip(), flags=re.I):
+        if idx < len(tokens) and tokens[idx].kind == "text" and re.fullmatch(r"(?:a|an|the)", tokens[idx].val.strip(), flags=re.I):
             idx += 1
-        if idx + 1 >= len(toks) or toks[idx].kind != "ref" or toks[idx + 1].kind != "text":
+        if idx + 1 >= len(tokens) or tokens[idx].kind != "ref" or tokens[idx + 1].kind != "text":
             return None
-        type_ref = toks[idx]
-        poss_txt = toks[idx + 1].val.lstrip()
-        if not poss_txt.startswith("'s"):
+        type_ref = tokens[idx]
+        poss_text = tokens[idx + 1].val.lstrip()
+        if not poss_text.startswith("'s"):
             return None
-        after_s = poss_txt[2:].lstrip()
+        after_s = poss_text[2:].lstrip()
         if re.match(r"^equality\b", after_s, flags=re.I):
-            rem = re.sub(r"^equality\b", "", after_s, count=1, flags=re.I).lstrip(" ,")
-            tail_toks = ([Tok("text", rem)] if rem else []) + toks[idx + 2 :]
-            return type_ref, toks, tail_toks
+            remaining = re.sub(r"^equality\b", "", after_s, count=1, flags=re.I).lstrip(" ,")
+            tail_tokens = ([Tok("text", remaining)] if remaining else []) + tokens[idx + 2 :]
+            return type_ref, tokens, tail_tokens
         if (
             not after_s
-            and idx + 2 < len(toks)
-            and toks[idx + 2].kind == "ref"
-            and toks[idx + 2].val.strip().lower() == "equality"
+            and idx + 2 < len(tokens)
+            and tokens[idx + 2].kind == "ref"
+            and tokens[idx + 2].val.strip().lower() == "equality"
         ):
-            tail_toks = list(toks[idx + 3 :])
-            if tail_toks and tail_toks[0].kind == "text":
-                cleaned = tail_toks[0].val.lstrip(" ,")
-                tail_toks = ([Tok("text", cleaned)] if cleaned else []) + tail_toks[1:]
-            return type_ref, toks, tail_toks
+            tail_tokens = list(tokens[idx + 3 :])
+            if tail_tokens and tail_tokens[0].kind == "text":
+                cleaned = tail_tokens[0].val.lstrip(" ,")
+                tail_tokens = ([Tok("text", cleaned)] if cleaned else []) + tail_tokens[1:]
+            return type_ref, tokens, tail_tokens
         return None
 
     def _looks_like_type_equality_header(self, p_el: Element) -> bool:
@@ -2947,102 +2947,102 @@ class SpecCompiler:
         parts = self._extract_type_equality_header_parts(p_el)
         if parts is None:
             return None
-        type_ref, toks, tail_toks = parts
+        type_ref, tokens, tail_tokens = parts
         line = el_line(p_el)
-        type_sym = self.reg.resolve_tok(type_ref, line, required=False)
-        if type_sym is None:
+        type_symbol = self.registry.resolve_token(type_ref, line, required=False)
+        if type_symbol is None:
             return None
-        if type_sym.spec != self.loaded.shortname or type_sym.manual is not None:
+        if type_symbol.spec != self.loaded.shortname or type_symbol.manual is not None:
             return None
-        if type_sym.kind not in ("struct", "sum", "enum", "set-family"):
+        if type_symbol.kind not in ("struct", "sum", "enum", "set-family"):
             return None
-        return type_sym, toks, tail_toks
+        return type_symbol, tokens, tail_tokens
 
     @staticmethod
-    def _extract_equality_vars(tail_toks: list[Tok]) -> tuple[str, str]:
+    def _extract_equality_vars(tail_tokens: list[Tok]) -> tuple[str, str]:
         """Extract the two `<var>` names from a `given <Type>s <var>a</var> and <var>b</var>` clause."""
-        header_toks = ExprCompiler._toks_before_re(tail_toks, r"\b(?:returns?|is\s+true)\b|:")
-        vs: list[str] = []
-        for t in header_toks:
-            if t.kind == "var" and t.val not in vs:
-                vs.append(t.val)
-        if len(vs) >= 2:
-            return vs[0], vs[1]
+        header_tokens = ExprCompiler._tokens_before_regex(tail_tokens, r"\b(?:returns?|is\s+true)\b|:")
+        var_names: list[str] = []
+        for token in header_tokens:
+            if token.kind == "var" and token.val not in var_names:
+                var_names.append(token.val)
+        if len(var_names) >= 2:
+            return var_names[0], var_names[1]
         return "a", "b"
 
-    def _compile_equality_p_body(self, type_sym: Symbol, tail_toks: list[Tok], line: int) -> tuple[str, str, str]:
+    def _compile_equality_p_body(self, type_symbol: Symbol, tail_tokens: list[Tok], line: int) -> tuple[str, str, str]:
         """Compile declarative `<Type>'s equality` paragraph body into `(lean_bool_expr, binder_left, binder_right)`."""
-        va, vb = self._extract_equality_vars(tail_toks)
-        tname = type_sym.local_name
+        var_a, var_b = self._extract_equality_vars(tail_tokens)
+        type_name = type_symbol.local_name
         env: dict[str, str] = {
-            va: "left",
-            vb: "right",
-            sanitize_ident(va): "left",
-            sanitize_ident(vb): "right",
-            f"_ty_{va}": tname,
-            f"_ty_{vb}": tname,
-            f"_ty_{sanitize_ident(va)}": tname,
-            f"_ty_{sanitize_ident(vb)}": tname,
+            var_a: "left",
+            var_b: "right",
+            sanitize_ident(var_a): "left",
+            sanitize_ident(var_b): "right",
+            f"_ty_{var_a}": type_name,
+            f"_ty_{var_b}": type_name,
+            f"_ty_{sanitize_ident(var_a)}": type_name,
+            f"_ty_{sanitize_ident(var_b)}": type_name,
         }
-        ec = ExprCompiler(self.reg, self.source_name)
-        tail_txt = " ".join(t.val.lower() for t in tail_toks if t.kind == "text")
-        if re.search(r"\b(?:returns?|is)\s+true\s+if\b", tail_txt):
-            cond_toks = ExprCompiler._toks_after_re(tail_toks, r"\b(?:returns?|is)\s+true\s+if\b")
-            cond_toks = ExprCompiler._toks_before_re(cond_toks, r";\s*otherwise\s+false\b|,?\s+and\s+false\s+otherwise\b")
-            if cond_toks and cond_toks[-1].kind == "text":
-                cl = cond_toks[-1].val.rstrip(" .;")
-                cond_toks = cond_toks[:-1] + ([Tok("text", cl)] if cl else [])
-            if not cond_toks:
+        expr_compiler = ExprCompiler(self.registry, self.source_name)
+        tail_text = " ".join(token.val.lower() for token in tail_tokens if token.kind == "text")
+        if re.search(r"\b(?:returns?|is)\s+true\s+if\b", tail_text):
+            cond_tokens = ExprCompiler._tokens_after_regex(tail_tokens, r"\b(?:returns?|is)\s+true\s+if\b")
+            cond_tokens = ExprCompiler._tokens_before_regex(cond_tokens, r";\s*otherwise\s+false\b|,?\s+and\s+false\s+otherwise\b")
+            if cond_tokens and cond_tokens[-1].kind == "text":
+                clause = cond_tokens[-1].val.rstrip(" .;")
+                cond_tokens = cond_tokens[:-1] + ([Tok("text", clause)] if clause else [])
+            if not cond_tokens:
                 raise CompileError(
-                    f"Empty condition in `{tname}` equality definition.",
+                    f"Empty condition in `{type_name}` equality definition.",
                     source=self.source_name,
                     line=line,
                 )
-            cond_e = ec.compile_cond_toks(cond_toks, env, line)
-        elif re.search(r"\breturns?\b", tail_txt):
-            ret_toks = ExprCompiler._toks_after_re(tail_toks, r"\breturns?\b")
-            if ret_toks and ret_toks[-1].kind == "text":
-                cl = ret_toks[-1].val.rstrip(" .;")
-                ret_toks = ret_toks[:-1] + ([Tok("text", cl)] if cl else [])
-            cond_e = ec.compile_expr(ret_toks, env, line)
+            cond_expr = expr_compiler.compile_condition_tokens(cond_tokens, env, line)
+        elif re.search(r"\breturns?\b", tail_text):
+            ret_tokens = ExprCompiler._tokens_after_regex(tail_tokens, r"\breturns?\b")
+            if ret_tokens and ret_tokens[-1].kind == "text":
+                clause = ret_tokens[-1].val.rstrip(" .;")
+                ret_tokens = ret_tokens[:-1] + ([Tok("text", clause)] if clause else [])
+            cond_expr = expr_compiler.compile_expr(ret_tokens, env, line)
         else:
             raise CompileError(
-                f"Unrecognized `{tname}` equality definition prose.",
+                f"Unrecognized `{type_name}` equality definition prose.",
                 source=self.source_name,
                 line=line,
             )
-        ba = "left" if re.search(r"\bleft\b", cond_e) else "_left"
-        bb = "right" if re.search(r"\bright\b", cond_e) else "_right"
-        return cond_e, ba, bb
+        binder_a = "left" if re.search(r"\bleft\b", cond_expr) else "_left"
+        binder_b = "right" if re.search(r"\bright\b", cond_expr) else "_right"
+        return cond_expr, binder_a, binder_b
 
     def _try_emit_p_type_equality(self, el: Element, unit: ScopedUnit) -> None:
         """Compile an opted-in `<p>` defining a local type's `equality` into `instance : BEq <Type>`."""
         parsed = self._parse_type_equality_header(el)
         if parsed is None:
             return
-        type_sym, _, tail_toks = parsed
+        type_symbol, _, tail_tokens = parsed
         line = el_line(el)
-        tname = type_sym.local_name
-        tail_full = " ".join(t.val.lower() for t in tail_toks if t.kind in ("text", "ref")).strip(" .")
+        type_name = type_symbol.local_name
+        tail_full = " ".join(token.val.lower() for token in tail_tokens if token.kind in ("text", "ref")).strip(" .")
 
         # Form 1: `A[n] <TypeRef>'s equality is itemwise equality.`
         if re.fullmatch(r"is\s+itemwise\s+equality", tail_full):
-            if type_sym.kind != "struct":
+            if type_symbol.kind != "struct":
                 raise CompileError(
-                    f"`itemwise equality` is only supported for `struct` types, got '{type_sym.kind}' for '{tname}'.",
+                    f"`itemwise equality` is only supported for `struct` types, got '{type_symbol.kind}' for '{type_name}'.",
                     source=self.source_name,
                     line=line,
                 )
-            fields = type_sym.fields or []
+            fields = type_symbol.fields or []
             if not fields:
                 binders, body = "_left _right", "true"
             else:
                 binders = "left right"
-                body = " && ".join(f"(left.{f.name} == right.{f.name})" for f in fields)
+                body = " && ".join(f"(left.{field.name} == right.{field.name})" for field in fields)
             self._emit_block(
                 [
                     f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
-                    f"instance : BEq {tname} where",
+                    f"instance : BEq {type_name} where",
                     f"  beq {binders} := {body}",
                 ]
             )
@@ -3052,356 +3052,356 @@ class SpecCompiler:
         if unit.following and unit.following[0].tag == "ol":
             ol = unit.following[0]
             self._consumed_elements.add(id(ol))
-            va, vb = self._extract_equality_vars(tail_toks)
-            parser = ImperativeParser(self.reg, self.ignored, self.source_name)
+            var_a, var_b = self._extract_equality_vars(tail_tokens)
+            parser = ImperativeParser(self.registry, self.ignored, self.source_name)
             stmts = parser.parse_ol(ol)
-            ec = ExprCompiler(self.reg, self.source_name)
-            ic = ImperativeCompiler(self.reg, ec, self.source_name, effect="pure", ret_type="Bool")
+            expr_compiler = ExprCompiler(self.registry, self.source_name)
+            imp_compiler = ImperativeCompiler(self.registry, expr_compiler, self.source_name, effect="pure", ret_type="Bool")
             init_env: dict[str, str] = {
-                va: "left",
-                vb: "right",
-                sanitize_ident(va): "left",
-                sanitize_ident(vb): "right",
+                var_a: "left",
+                var_b: "right",
+                sanitize_ident(var_a): "left",
+                sanitize_ident(var_b): "right",
             }
-            init_types: dict[str, str] = {va: tname, vb: tname, sanitize_ident(va): tname, sanitize_ident(vb): tname}
-            body_lines = ic.compile_body(stmts, init_env, init_types)
+            init_types: dict[str, str] = {var_a: type_name, var_b: type_name, sanitize_ident(var_a): type_name, sanitize_ident(var_b): type_name}
+            body_lines = imp_compiler.compile_body(stmts, init_env, init_types)
             joined = "\n".join(body_lines)
-            ba = "left" if re.search(r"\bleft\b", joined) else "_left"
-            bb = "right" if re.search(r"\bright\b", joined) else "_right"
-            blk = [
+            binder_a = "left" if re.search(r"\bleft\b", joined) else "_left"
+            binder_b = "right" if re.search(r"\bright\b", joined) else "_right"
+            block = [
                 f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
-                f"instance : BEq {tname} where",
-                *format_def_body(f"  beq {ba} {bb} :=", body_lines, indent="    "),
+                f"instance : BEq {type_name} where",
+                *format_def_body(f"  beq {binder_a} {binder_b} :=", body_lines, indent="    "),
             ]
-            self._emit_block(blk)
+            self._emit_block(block)
             return
 
         # Form 2: `A[n] <TypeRef>'s equality, given <TypeRef>s |a| and |b|, returns true if <cond>; otherwise false.`
-        cond_e, ba, bb = self._compile_equality_p_body(type_sym, tail_toks, line)
+        cond_expr, binder_a, binder_b = self._compile_equality_p_body(type_symbol, tail_tokens, line)
         self._emit_block(
             [
                 f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
-                f"instance : BEq {tname} where",
-                f"  beq {ba} {bb} := {cond_e}",
+                f"instance : BEq {type_name} where",
+                f"  beq {binder_a} {binder_b} := {cond_expr}",
             ]
         )
 
     def _emit_algo_div(self, unit: ScopedUnit) -> None:
         div = unit.el
         line = el_line(div)
-        header_ps: list[Element] = []
-        for ch in div.children:
-            if not isinstance(ch, Element):
+        header_paragraphs: list[Element] = []
+        for child in div.children:
+            if not isinstance(child, Element):
                 continue
-            if ch.tag == "p" and not (ch.classes and (ch.classes & self.ignored)):
-                header_ps.append(ch)
-            elif ch.tag in ("ol", "ul", "dl"):
+            if child.tag == "p" and not (child.classes and (child.classes & self.ignored)):
+                header_paragraphs.append(child)
+            elif child.tag in ("ol", "ul", "dl"):
                 break
         dfns: list[Element] = []
-        for hp in header_ps:
-            dfns.extend(_dfn_list(hp, self.ignored))
+        for header_p in header_paragraphs:
+            dfns.extend(_dfn_list(header_p, self.ignored))
 
-        ols = direct_children(div, "ol", self.ignored)
+        ol_els = direct_children(div, "ol", self.ignored)
         if not dfns:
-            frag = (div.get("id") or sanitize_ident(el_attr(div, "data-algorithm") or f"algo-{line}")).strip()
-            sym = self.reg.local_symbols.get(frag)
-            if sym is None or sym.manual is not None:
+            fragment = (div.get("id") or sanitize_ident(el_attr(div, "data-algorithm") or f"algo-{line}")).strip()
+            symbol = self.registry.local_symbols.get(fragment)
+            if symbol is None or symbol.manual is not None:
                 return
-            eq_parsed = self._parse_type_equality_header(header_ps[0]) if (header_ps and sym.id in self._equality_algo_divs) else None
+            eq_parsed = self._parse_type_equality_header(header_paragraphs[0]) if (header_paragraphs and symbol.id in self._equality_algo_divs) else None
             if eq_parsed is not None:
-                eq_type_sym, _, eq_tail = eq_parsed
-                if ols:
-                    self._emit_imperative_fn(header_ps[0], div, ols[0], sym, unit, container_el=div)
+                eq_type_symbol, _, eq_tail = eq_parsed
+                if ol_els:
+                    self._emit_imperative_function(header_paragraphs[0], div, ol_els[0], symbol, unit, container_el=div)
                 else:
-                    cond_e, ba, bb = self._compile_equality_p_body(eq_type_sym, eq_tail, line)
+                    cond_expr, binder_a, binder_b = self._compile_equality_p_body(eq_type_symbol, eq_tail, line)
                     self._emit_block(
                         [
-                            f"/-- Compiled from `{self.source_name}`:L{line} (`#{sym.id}`). -/",
-                            f"def {sym.local_name} ({ba} : {eq_type_sym.local_name}) ({bb} : {eq_type_sym.local_name}) : Bool :=",
-                            f"  {cond_e}",
+                            f"/-- Compiled from `{self.source_name}`:L{line} (`#{symbol.id}`). -/",
+                            f"def {symbol.local_name} ({binder_a} : {eq_type_symbol.local_name}) ({binder_b} : {eq_type_symbol.local_name}) : Bool :=",
+                            f"  {cond_expr}",
                         ]
                     )
                 self._emit_block(
                     [
                         f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
-                        f"instance : BEq {eq_type_sym.local_name} where",
-                        f"  beq := {sym.local_name}",
+                        f"instance : BEq {eq_type_symbol.local_name} where",
+                        f"  beq := {symbol.local_name}",
                     ]
                 )
                 return
-            if ols:
-                self._emit_imperative_fn(header_ps[0] if header_ps else div, div, ols[0], sym, unit, container_el=div)
-            elif header_ps:
-                p_toks = tokenize_inline(header_ps[0], self.ignored)
-                p_txt = " ".join(t.val.lower() for t in p_toks if t.kind == "text")
-                if "steps are to" in p_txt:
-                    action_toks = ExprCompiler._toks_after_re(p_toks, r"\bsteps\s+are\s+to\b")
-                    self._emit_imperative_fn(header_ps[0], div, None, sym, unit, container_el=div, inline_toks=action_toks)
+            if ol_els:
+                self._emit_imperative_function(header_paragraphs[0] if header_paragraphs else div, div, ol_els[0], symbol, unit, container_el=div)
+            elif header_paragraphs:
+                p_tokens = tokenize_inline(header_paragraphs[0], self.ignored)
+                p_text = " ".join(token.val.lower() for token in p_tokens if token.kind == "text")
+                if "steps are to" in p_text:
+                    action_tokens = ExprCompiler._tokens_after_regex(p_tokens, r"\bsteps\s+are\s+to\b")
+                    self._emit_imperative_function(header_paragraphs[0], div, None, symbol, unit, container_el=div, inline_tokens=action_tokens)
                 else:
-                    self._emit_block(compile_declarative_definition(header_ps[0], div, sym, [], self.reg, self.ignored, self.source_name))
+                    self._emit_block(compile_declarative_definition(header_paragraphs[0], div, symbol, [], self.registry, self.ignored, self.source_name))
             else:
-                raise CompileError(f"Anonymous `<div algorithm>` '{sym.local_name}' has no `<ol>` or `<p>` body.", source=self.source_name, line=line)
+                raise CompileError(f"Anonymous `<div algorithm>` '{symbol.local_name}' has no `<ol>` or `<p>` body.", source=self.source_name, line=line)
             return
 
-        for d in dfns:
-            frag = (d.get("id") or "").strip()
-            sym = self.reg.local_symbols.get(frag)
-            if sym is None or sym.manual is not None:
+        for dfn in dfns:
+            fragment = (dfn.get("id") or "").strip()
+            symbol = self.registry.local_symbols.get(fragment)
+            if symbol is None or symbol.manual is not None:
                 continue
-            if ols:
-                self._emit_imperative_fn(header_ps[0] if header_ps else div, d, ols[0], sym, unit, container_el=div)
-            elif header_ps:
-                self._emit_block(compile_declarative_definition(header_ps[0], d, sym, [], self.reg, self.ignored, self.source_name))
+            if ol_els:
+                self._emit_imperative_function(header_paragraphs[0] if header_paragraphs else div, dfn, ol_els[0], symbol, unit, container_el=div)
+            elif header_paragraphs:
+                self._emit_block(compile_declarative_definition(header_paragraphs[0], dfn, symbol, [], self.registry, self.ignored, self.source_name))
 
-    def _emit_imperative_fn(
+    def _emit_imperative_function(
         self,
         header_p: Element,
         dfn_el: Element,
         ol_el: Element | None,
-        sym: Symbol,
+        symbol: Symbol,
         unit: ScopedUnit,
         *,
         container_el: Element | None = None,
-        inline_toks: list[Any] | None = None,
+        inline_tokens: list[Any] | None = None,
     ) -> None:
         line = el_line(dfn_el) or el_line(header_p)
-        ce = container_el or header_p
-        params_str = el_attr(dfn_el, "data-lean-params") or el_attr(ce, "data-lean-params")
-        st_ty_hint = (
+        attr_el = container_el or header_p
+        params_str = el_attr(dfn_el, "data-lean-params") or el_attr(attr_el, "data-lean-params")
+        state_type_hint = (
             el_attr(dfn_el, "data-lean-state-type")
-            or el_attr(ce, "data-lean-state-type")
-            or self._inferred_state_types.get(sym.id)
+            or el_attr(attr_el, "data-lean-state-type")
+            or self._inferred_state_types.get(symbol.id)
         )
-        ctx_params = list(sym.context_params)
-        ctx_names_base = {p.name for p in ctx_params}
+        context_params = list(symbol.context_params)
+        context_names_base = {param.name for param in context_params}
         if params_str:
-            val_params = [p for p in parse_lean_params(params_str) if p.name not in ctx_names_base]
-        elif sym.params:
-            val_params = [p for p in sym.params if p.name not in ctx_names_base and not is_proof_param(p)]
+            val_params = [param for param in parse_lean_params(params_str) if param.name not in context_names_base]
+        elif symbol.params:
+            val_params = [param for param in symbol.params if param.name not in context_names_base and not is_proof_param(param)]
         else:
-            val_params = _infer_params_from_toks(
+            val_params = _infer_params_from_tokens(
                 tokenize_inline(header_p, self.ignored),
-                self.reg,
+                self.registry,
                 line,
-                state_type=st_ty_hint,
+                state_type=state_type_hint,
                 header_el=header_p,
                 ignored_classes=self.ignored,
             )
-        params = ctx_params + val_params
+        params = context_params + val_params
 
-        effect = el_attr(dfn_el, "data-lean-effect") or el_attr(ce, "data-lean-effect") or sym.effect or "pure"
-        exp_params_for_ret = [
-            p for p in params if not p.implicit and not p.instance and p.name not in ctx_names_base
+        effect = el_attr(dfn_el, "data-lean-effect") or el_attr(attr_el, "data-lean-effect") or symbol.effect or "pure"
+        explicit_params_for_ret = [
+            param for param in params if not param.implicit and not param.instance and param.name not in context_names_base
         ]
-        default_ret_ty = (
+        default_ret_type = (
             "Bool"
-            if sym.kind == "predicate"
-            else (exp_params_for_ret[0].type if effect == "mut-self" and exp_params_for_ret else "Unit")
+            if symbol.kind == "predicate"
+            else (explicit_params_for_ret[0].type if effect == "mut-self" and explicit_params_for_ret else "Unit")
         )
-        ret_ty = el_attr(dfn_el, "data-lean-ret") or el_attr(ce, "data-lean-ret") or sym.return_type or default_ret_ty
-        err_ty = sym.error_type
-        is_parse_like = sym.kind == "state-machine" or effect in ("parse", "state-machine")
+        return_type = el_attr(dfn_el, "data-lean-ret") or el_attr(attr_el, "data-lean-ret") or symbol.return_type or default_ret_type
+        err_type = symbol.error_type
+        is_parse_like = symbol.kind == "state-machine" or effect in ("parse", "state-machine")
 
         parser = ImperativeParser(
-            self.reg,
+            self.registry,
             self.ignored,
             self.source_name,
-            active_error_type=err_ty,
-            active_state_type=st_ty_hint,
-            infer_error_enum=(err_ty is None and is_parse_like),
+            active_error_type=err_type,
+            active_state_type=state_type_hint,
+            infer_error_enum=(err_type is None and is_parse_like),
         )
         if ol_el is not None:
             stmts = parser.parse_ol(ol_el)
-        elif inline_toks is not None:
-            stmts = parser._parse_flat_toks(inline_toks, line)
+        elif inline_tokens is not None:
+            stmts = parser._parse_flat_tokens(inline_tokens, line)
         else:
             stmts = []
 
         # Fallback error-type inference when not already resolved in Pass 1b1 (e.g. inline-action algorithms).
-        if err_ty is None:
+        if err_type is None:
             if effect == "except":
-                thrown_ty = self._find_thrown_type(stmts, line)
-                if thrown_ty:
-                    err_ty = thrown_ty
+                thrown_type = self._find_thrown_type(stmts, line)
+                if thrown_type:
+                    err_type = thrown_type
             elif is_parse_like:
                 direct_errs, callees = self._collect_error_and_callees(stmts, line)
-                cands = direct_errs or {c.error_type for c in callees if c.error_type is not None}
-                if len(cands) > 1:
+                candidates = direct_errs or {callee.error_type for callee in callees if callee.error_type is not None}
+                if len(candidates) > 1:
                     raise CompileError(
-                        f"Algorithm '{sym.local_name}' references multiple distinct error enum types: {sorted(cands)}.",
+                        f"Algorithm '{symbol.local_name}' references multiple distinct error enum types: {sorted(candidates)}.",
                         source=self.source_name,
                         line=line,
                     )
-                if len(cands) == 1:
-                    err_ty = next(iter(cands))
+                if len(candidates) == 1:
+                    err_type = next(iter(candidates))
 
-        sym.params = params
-        sym.return_type = ret_ty
-        sym.effect = effect
-        sym.error_type = err_ty
+        symbol.params = params
+        symbol.return_type = return_type
+        symbol.effect = effect
+        symbol.error_type = err_type
 
         # State-machine dispatch
-        if sym.kind == "state-machine" or effect == "state-machine":
-            if not err_ty:
+        if symbol.kind == "state-machine" or effect == "state-machine":
+            if not err_type:
                 raise CompileError(
-                    f"State-machine '{sym.local_name}' could not infer an error enum type from its body or callees.",
+                    f"State-machine '{symbol.local_name}' could not infer an error enum type from its body or callees.",
                     source=self.source_name,
                     line=line,
                 )
-            inject_spec = el_attr(dfn_el, "data-lean-injectable") or el_attr(ce, "data-lean-injectable")
+            inject_spec = el_attr(dfn_el, "data-lean-injectable") or el_attr(attr_el, "data-lean-injectable")
             self._emit_block(
                 compile_state_machine_algorithm(
-                    ce,
-                    sym,
+                    attr_el,
+                    symbol,
                     params,
                     stmts,
-                    self.reg,
+                    self.registry,
                     self.ignored,
                     self.source_name,
-                    error_type=err_ty,
+                    error_type=err_type,
                     inject_spec=inject_spec,
                 )
             )
             return
 
         # Strip leading `Assert:` steps on regular algorithms into proof parameters `(h_assert_i : P)`
-        lead_assert_stmts = []
+        leading_assert_stmts = []
         body_stmts = []
-        in_lead = True
-        for st_x in stmts:
-            if in_lead and st_x.kind == "assert":
-                lead_assert_stmts.append(st_x)
+        in_leading_asserts = True
+        for stmt_item in stmts:
+            if in_leading_asserts and stmt_item.kind == "assert":
+                leading_assert_stmts.append(stmt_item)
             else:
-                in_lead = False
-                body_stmts.append(st_x)
+                in_leading_asserts = False
+                body_stmts.append(stmt_item)
         stmts = body_stmts
-        lead_assert_infos: list[AssertInfo] = []
-        if lead_assert_stmts:
-            a_env: dict[str, str] = {}
-            for p in params:
-                if not p.implicit and not p.instance and not is_proof_param(p):
-                    a_env[p.name] = p.name
-                    a_env[f"_ty_{p.name}"] = p.type
-            ec_a = ExprCompiler(self.reg, self.source_name)
-            existing_proof_norm = {p.type.replace(" ", ""): p.name for p in params if is_proof_param(p)}
-            assert_ps: list[ParamSpec] = []
+        leading_assert_infos: list[AssertInfo] = []
+        if leading_assert_stmts:
+            arm_env: dict[str, str] = {}
+            for param in params:
+                if not param.implicit and not param.instance and not is_proof_param(param):
+                    arm_env[param.name] = param.name
+                    arm_env[f"_ty_{param.name}"] = param.type
+            assert_expr_compiler = ExprCompiler(self.registry, self.source_name)
+            existing_proof_norm = {param.type.replace(" ", ""): param.name for param in params if is_proof_param(param)}
+            assert_params: list[ParamSpec] = []
             assert_pnames: list[str] = []
-            used_pnames = {p.name for p in params}
-            for idx_a, st_a in enumerate(lead_assert_stmts):
-                info = compile_assert_prop(st_a.data["toks"], a_env, ec_a, self.reg, st_a.line, self.source_name)
-                lead_assert_infos.append(info)
-                norm_p = info.prop.replace(" ", "")
-                if norm_p not in existing_proof_norm:
-                    pnm = "precondition" if len(lead_assert_stmts) == 1 else f"precondition{idx_a + 1}"
-                    if pnm in used_pnames:
-                        pnm = f"precondition{idx_a + 1}"
-                    used_pnames.add(pnm)
-                    assert_ps.append(ParamSpec(name=pnm, type=info.prop))
-                    existing_proof_norm[norm_p] = pnm
-                    assert_pnames.append(pnm)
+            used_pnames = {param.name for param in params}
+            for idx_a, stmt_a in enumerate(leading_assert_stmts):
+                info = compile_assert_prop(stmt_a.data["toks"], arm_env, assert_expr_compiler, self.registry, stmt_a.line, self.source_name)
+                leading_assert_infos.append(info)
+                normalized_param = info.prop.replace(" ", "")
+                if normalized_param not in existing_proof_norm:
+                    pred_name = "precondition" if len(leading_assert_stmts) == 1 else f"precondition{idx_a + 1}"
+                    if pred_name in used_pnames:
+                        pred_name = f"precondition{idx_a + 1}"
+                    used_pnames.add(pred_name)
+                    assert_params.append(ParamSpec(name=pred_name, type=info.prop))
+                    existing_proof_norm[normalized_param] = pred_name
+                    assert_pnames.append(pred_name)
                 else:
-                    assert_pnames.append(existing_proof_norm[norm_p])
-            params = list(params) + assert_ps
-            sym.params = params
+                    assert_pnames.append(existing_proof_norm[normalized_param])
+            params = list(params) + assert_params
+            symbol.params = params
 
         # Check whether this function calls an invariant-carrying state machine (`<sm>With`)
-        called_inv_sm, sm_passed_vars = self._find_called_inv_state_machine(stmts, line)
-        inv_caller_mode = called_inv_sm is not None
-        inv_extra_env: dict[str, str] = {}
-        if called_inv_sm is not None:
-            umeta = called_inv_sm.unit_meta or {}
+        called_invariant_state_machine, sm_passed_vars = self._find_called_invariant_state_machine(stmts, line)
+        invariant_caller_mode = called_invariant_state_machine is not None
+        invariant_extra_env: dict[str, str] = {}
+        if called_invariant_state_machine is not None:
+            umeta = called_invariant_state_machine.unit_meta or {}
             bundle_name = str(umeta["inv_bundle_name"])
             bundle_outer_ro: list[ParamSpec] = list(umeta.get("inv_bundle_outer_ro") or [])
             inj_pname_sm = umeta.get("inv_inj_pname")
             def_inj_expr = umeta.get("inv_default_inj_expr")
-            b_args: list[str] = []
-            for bp in bundle_outer_ro:
-                if inj_pname_sm and bp.name == inj_pname_sm and def_inj_expr:
-                    b_args.append(str(def_inj_expr))
+            base_args: list[str] = []
+            for base_param in bundle_outer_ro:
+                if inj_pname_sm and base_param.name == inj_pname_sm and def_inj_expr:
+                    base_args.append(str(def_inj_expr))
                 else:
-                    b_args.append(bp.name)
-            w_ty = f"{bundle_name} {' '.join(b_args)}" if b_args else bundle_name
-            w_param = ParamSpec(name="invariants", type=w_ty)
-            inv_extra_env["_inv_w_var"] = "invariants"
+                    base_args.append(base_param.name)
+            wrapper_type = f"{bundle_name} {' '.join(base_args)}" if base_args else bundle_name
+            wrapper_param = ParamSpec(name="invariants", type=wrapper_type)
+            invariant_extra_env["_inv_w_var"] = "invariants"
 
-            ctx_names_set = {p.name for p in sym.context_params}
-            ctx_ps = [p for p in params if p.name in ctx_names_set]
-            non_ctx_ps = [p for p in params if p.name not in ctx_names_set]
-            inv_struct_name = umeta.get("inv_struct_name")
-            inv_struct_fn = umeta.get("inv_struct_fn")
-            hinv_ps: list[ParamSpec] = []
-            if inv_struct_name and inv_struct_fn:
-                for p in non_ctx_ps:
-                    if not p.implicit and not p.instance and not is_proof_param(p):
-                        if p.type.split(".")[-1] == inv_struct_name and p.name in sm_passed_vars:
-                            hnm = f"{p.name}Valid"
-                            hinv_ps.append(ParamSpec(name=hnm, type=f"{inv_struct_fn} {p.name}"))
-                            inv_extra_env[f"_inv_hyp_{p.name}"] = hnm
-            params = ctx_ps + [w_param] + non_ctx_ps + hinv_ps
-            sym.params = params
+            context_names_set = {param.name for param in symbol.context_params}
+            explicit_context_params = [param for param in params if param.name in context_names_set]
+            value_param_list = [param for param in params if param.name not in context_names_set]
+            invariant_struct_name = umeta.get("inv_struct_name")
+            invariant_struct_fn = umeta.get("inv_struct_fn")
+            hinv_params: list[ParamSpec] = []
+            if invariant_struct_name and invariant_struct_fn:
+                for param in value_param_list:
+                    if not param.implicit and not param.instance and not is_proof_param(param):
+                        if param.type.split(".")[-1] == invariant_struct_name and param.name in sm_passed_vars:
+                            head_name = f"{param.name}Valid"
+                            hinv_params.append(ParamSpec(name=head_name, type=f"{invariant_struct_fn} {param.name}"))
+                            invariant_extra_env[f"_inv_hyp_{param.name}"] = head_name
+            params = explicit_context_params + [wrapper_param] + value_param_list + hinv_params
+            symbol.params = params
 
         # Optional `lean-injectable="#target-id:paramName:ParamType[:wrapperName]"`
-        inject_raw = el_attr(dfn_el, "data-lean-injectable") or el_attr(ce, "data-lean-injectable")
+        inject_raw = el_attr(dfn_el, "data-lean-injectable") or el_attr(attr_el, "data-lean-injectable")
         inject_overrides: dict[str, str] = {}
         wrapper_name: str | None = None
         inject_param: ParamSpec | None = None
-        inject_target_sym: Symbol | None = None
+        inject_target_symbol: Symbol | None = None
         if inject_raw:
             parts = inject_raw.split(":", 3)
             if len(parts) < 3:
                 raise CompileError(f"Invalid lean-injectable {inject_raw!r}; expected '#id:param:Type[:wrapper]'.", source=self.source_name, line=line)
-            tid = parts[0].lstrip("#").strip()
+            target_id = parts[0].lstrip("#").strip()
             pname = sanitize_ident(parts[1].strip())
-            pty = parts[2].strip()
-            wrapper_name = parts[3].strip() if len(parts) == 4 and parts[3].strip() else f"{sym.local_name}With"
-            inject_target_sym = self.reg.resolve_href("#" + tid) or self.reg.local_symbols.get(tid)
-            if inject_target_sym is None:
-                raise CompileError(f"lean-injectable target '#{tid}' not found.", source=self.source_name, line=line)
-            inject_overrides[inject_target_sym.id] = pname
-            inject_param = ParamSpec(name=pname, type=pty)
+            param_type = parts[2].strip()
+            wrapper_name = parts[3].strip() if len(parts) == 4 and parts[3].strip() else f"{symbol.local_name}With"
+            inject_target_symbol = self.registry.resolve_href("#" + target_id) or self.registry.local_symbols.get(target_id)
+            if inject_target_symbol is None:
+                raise CompileError(f"lean-injectable target '#{target_id}' not found.", source=self.source_name, line=line)
+            inject_overrides[inject_target_symbol.id] = pname
+            inject_param = ParamSpec(name=pname, type=param_type)
 
         # Associated handler state struct (`lean-state-type` on a regular algorithm, or explicit struct param)
         state_struct_var: str | None = None
         state_struct_type: str | None = None
-        if st_ty_hint:
-            existing_st_p = next(
+        if state_type_hint:
+            existing_state_param = next(
                 (
-                    p
-                    for p in params
-                    if not (p.implicit or p.instance)
-                    and not is_proof_param(p)
-                    and p.type.split(".")[-1] == st_ty_hint.split(".")[-1]
+                    param
+                    for param in params
+                    if not (param.implicit or param.instance)
+                    and not is_proof_param(param)
+                    and param.type.split(".")[-1] == state_type_hint.split(".")[-1]
                 ),
                 None,
             )
-            if existing_st_p is not None:
-                state_struct_var = existing_st_p.name
-                state_struct_type = st_ty_hint
+            if existing_state_param is not None:
+                state_struct_var = existing_state_param.name
+                state_struct_type = state_type_hint
             else:
-                ctx_n = len(sym.context_params)
+                context_n = len(symbol.context_params)
                 impl_n = 0
                 while impl_n < len(params) and (params[impl_n].implicit or params[impl_n].instance):
                     impl_n += 1
-                ins_at = max(ctx_n, impl_n)
-                params = params[:ins_at] + [ParamSpec(name="state", type=st_ty_hint)] + params[ins_at:]
-                sym.params = params
+                ins_at = max(context_n, impl_n)
+                params = params[:ins_at] + [ParamSpec(name="state", type=state_type_hint)] + params[ins_at:]
+                symbol.params = params
                 state_struct_var = "state"
-                state_struct_type = st_ty_hint
+                state_struct_type = state_type_hint
         else:
-            for p in params:
-                if not (p.implicit or p.instance) and not is_proof_param(p) and p.type:
-                    ssym_p = self.reg.find_by_type_name(p.type)
-                    if ssym_p is not None and ssym_p.kind == "struct" and ssym_p.fields:
-                        state_struct_var = p.name
-                        state_struct_type = ssym_p.local_name
+            for param in params:
+                if not (param.implicit or param.instance) and not is_proof_param(param) and param.type:
+                    struct_symbol_param = self.registry.find_by_type_name(param.type)
+                    if struct_symbol_param is not None and struct_symbol_param.kind == "struct" and struct_symbol_param.fields:
+                        state_struct_var = param.name
+                        state_struct_type = struct_symbol_param.local_name
                         break
 
         mut_pos_var = None
         mut_self_var = None
         mut_self_type = None
-        exp_params = [p for p in params if not (p.implicit or p.instance) and not is_proof_param(p)]
-        ctx_names = {p.name for p in sym.context_params} | ({"invariants"} if inv_caller_mode else set())
-        non_ctx_params = [p for p in exp_params if p.name not in ctx_names]
+        exp_params = [param for param in params if not (param.implicit or param.instance) and not is_proof_param(param)]
+        context_names = {param.name for param in symbol.context_params} | ({"invariants"} if invariant_caller_mode else set())
+        non_ctx_params = [param for param in exp_params if param.name not in context_names]
         if effect == "mut-pos" and exp_params:
             mut_pos_var = exp_params[-1].name
         if effect == "mut-self" and non_ctx_params:
@@ -3416,99 +3416,99 @@ class SpecCompiler:
             doc_note: str | None = None,
         ) -> list[str]:
             doc_comment = (
-                f"/-- Compiled from `{self.source_name}`:L{line} (`#{sym.id}`).\n{doc_note} -/"
+                f"/-- Compiled from `{self.source_name}`:L{line} (`#{symbol.id}`).\n{doc_note} -/"
                 if doc_note
-                else f"/-- Compiled from `{self.source_name}`:L{line} (`#{sym.id}`). -/"
+                else f"/-- Compiled from `{self.source_name}`:L{line} (`#{symbol.id}`). -/"
             )
-            ec = ExprCompiler(self.reg, self.source_name, inject_overrides=overrides)
-            proof_ps = [p for p in fn_params if is_proof_param(p)]
-            ic = ImperativeCompiler(
-                self.reg,
-                ec,
+            expr_compiler = ExprCompiler(self.registry, self.source_name, inject_overrides=overrides)
+            proof_params = [param for param in fn_params if is_proof_param(param)]
+            imp_compiler = ImperativeCompiler(
+                self.registry,
+                expr_compiler,
                 self.source_name,
                 effect=effect,
-                ret_type=ret_ty,
-                error_type=err_ty,
+                ret_type=return_type,
+                error_type=err_type,
                 mut_pos_var=mut_pos_var,
                 mut_self_var=mut_self_var,
                 mut_self_type=mut_self_type,
                 non_ctx_params=non_ctx_params,
-                proof_params=proof_ps,
+                proof_params=proof_params,
                 state_struct_var=state_struct_var,
                 state_struct_type=state_struct_type,
             )
-            init_env: dict[str, str] = dict(inv_extra_env)
+            init_env: dict[str, str] = dict(invariant_extra_env)
             if state_struct_var and state_struct_type:
                 init_env["_state_struct_var"] = state_struct_var
                 init_env["_state_struct_type"] = state_struct_type
             init_types: dict[str, str] = {}
-            init_text_tc_env(init_env, fn_params, ret_ty)
-            for p in fn_params:
-                if not p.implicit and not p.instance and not is_proof_param(p):
-                    init_env[p.name] = p.name
-                    init_types[p.name] = p.type
-            for idx_a, ainfo in enumerate(lead_assert_infos):
-                h_nm = assert_pnames[idx_a] if idx_a < len(assert_pnames) else ("precondition" if len(lead_assert_infos) == 1 else f"precondition{idx_a + 1}")
+            init_text_typeclass_env(init_env, fn_params, return_type)
+            for param in fn_params:
+                if not param.implicit and not param.instance and not is_proof_param(param):
+                    init_env[param.name] = param.name
+                    init_types[param.name] = param.type
+            for idx_a, ainfo in enumerate(leading_assert_infos):
+                hyp_name = assert_pnames[idx_a] if idx_a < len(assert_pnames) else ("precondition" if len(leading_assert_infos) == 1 else f"precondition{idx_a + 1}")
                 init_env[f"_proof_ty_{idx_a + 1}"] = ainfo.prop
                 if ainfo.kind == "nonempty":
-                    init_env[f"_nonempty_hyp_{ainfo.meta['expr']}"] = f"(by simpa using {h_nm})"
+                    init_env[f"_nonempty_hyp_{ainfo.meta['expr']}"] = f"(by simpa using {hyp_name})"
                 elif ainfo.kind == "refined":
-                    init_env[f"_refined_hyp_{ainfo.meta['expr']}"] = h_nm
+                    init_env[f"_refined_hyp_{ainfo.meta['expr']}"] = hyp_name
                     init_env[f"_refined_ty_{ainfo.meta['expr']}"] = ainfo.meta["ref_sym"].refined_type or ""
-            binders = " ".join(p.to_lean_binder() for p in fn_params)
+            binders = " ".join(param.to_lean_binder() for param in fn_params)
             if effect == "parse":
-                if not err_ty:
+                if not err_type:
                     raise CompileError(
                         f"`lean-effect=parse` on '{fn_name}' could not infer an error enum type from its body or callees.",
                         source=self.source_name,
                         line=line,
                     )
-                err_s = f"({err_ty})" if " " in err_ty else err_ty
-                ret_s = f"({ret_ty})" if " " in ret_ty else ret_ty
+                err_s = f"({err_type})" if " " in err_type else err_type
+                ret_s = f"({return_type})" if " " in return_type else return_type
                 full_ret = f"Bikeshed2Lean.ParseOutcome {err_s} {ret_s}"
-                input_p = next(
+                input_param = next(
                     (
-                        p.name
-                        for p in fn_params
-                        if not p.implicit
-                        and not p.instance
-                        and not is_proof_param(p)
-                        and (p.type == "String" or self.reg.find_refined_type(p.type) is not None)
+                        param.name
+                        for param in fn_params
+                        if not param.implicit
+                        and not param.instance
+                        and not is_proof_param(param)
+                        and (param.type == "String" or self.registry.find_refined_type(param.type) is not None)
                     ),
                     "input",
                 )
-                body_lines = ic.compile_body(stmts, init_env, init_types)
+                body_lines = imp_compiler.compile_body(stmts, init_env, init_types)
                 body_joined = "\n".join(body_lines)
-                eff_parse_binders = self._format_effective_binders(fn_params, body_joined, extra_used={input_p})
+                eff_parse_binders = self._format_effective_binders(fn_params, body_joined, extra_used={input_param})
                 out = [
                     doc_comment,
                     f"def {fn_name} {eff_parse_binders} : {full_ret} :=",
                     f"  Bikeshed2Lean.runParseM (do",
                 ]
-                out.extend("    " + ln for ln in body_lines)
-                out.append(f"  ) {input_p}.toList")
+                out.extend("    " + lean_line for lean_line in body_lines)
+                out.append(f"  ) {input_param}.toList")
                 return out
 
             if effect == "mut-pos":
                 lowered = try_lower_collect_while(
                     fn_name,
                     fn_params,
-                    ret_ty,
+                    return_type,
                     stmts,
-                    sym,
-                    self.reg,
+                    symbol,
+                    self.registry,
                     self.source_name,
                     line,
                 )
                 if lowered is not None:
                     return lowered
 
-            full_ret = ic._full_ret_type()
-            if fn_name in (sym.local_name, f"{sym.local_name}With") and full_ret:
-                if ic.mut_self_returns_pair:
-                    sym.return_type = full_ret
-                sym.type = format_fn_type(fn_params, full_ret)
-            body_lines = ic.compile_body(stmts, init_env, init_types)
+            full_ret = imp_compiler._full_return_type()
+            if fn_name in (symbol.local_name, f"{symbol.local_name}With") and full_ret:
+                if imp_compiler.mut_self_returns_pair:
+                    symbol.return_type = full_ret
+                symbol.type = format_function_type(fn_params, full_ret)
+            body_lines = imp_compiler.compile_body(stmts, init_env, init_types)
             body_joined = "\n".join(body_lines)
             eff_binders = self._format_effective_binders(fn_params, body_joined)
             out = [
@@ -3520,53 +3520,53 @@ class SpecCompiler:
             ]
 
             # Auto-emit preservation lemma for `mut-self` algorithms with a leading struct-sum predicate `Assert:`
-            if effect == "mut-self" and mut_self_var and lead_assert_infos:
-                for idx_a, ainfo in enumerate(lead_assert_infos):
+            if effect == "mut-self" and mut_self_var and leading_assert_infos:
+                for idx_a, ainfo in enumerate(leading_assert_infos):
                     if ainfo.kind == "struct_sum_pred" and ainfo.meta.get("expr") == mut_self_var:
-                        psym_a: Symbol = ainfo.meta["pred_sym"]
-                        pfn_a = self.reg.ref_for_lean(psym_a)
-                        want_a = "true" if ainfo.meta.get("positive") else "false"
-                        pred_short = pfn_a.split(".")[-1]
-                        self_p = next((p for p in fn_params if p.name == mut_self_var), None)
-                        self_struct = self.reg.find_by_type_name(self_p.type) if self_p is not None else None
-                        sum_fld: str | None = None
-                        sum_sym_a: Symbol | None = None
+                        assert_pred_symbol: Symbol = ainfo.meta["pred_sym"]
+                        assert_pred_fn = self.registry.ref_for_lean(assert_pred_symbol)
+                        expected_bool_str = "true" if ainfo.meta.get("positive") else "false"
+                        pred_short = assert_pred_fn.split(".")[-1]
+                        self_param = next((param for param in fn_params if param.name == mut_self_var), None)
+                        self_struct = self.registry.find_by_type_name(self_param.type) if self_param is not None else None
+                        sum_field: str | None = None
+                        sum_symbol: Symbol | None = None
                         if self_struct is not None and self_struct.fields:
                             for fspec in self_struct.fields:
-                                cand_sum = self.reg.find_sum_type(fspec.type)
+                                cand_sum = self.registry.find_sum_type(fspec.type)
                                 if cand_sum is not None and cand_sum.ctors and len(cand_sum.ctors) == 2:
-                                    sum_fld = fspec.name
-                                    sum_sym_a = cand_sum
+                                    sum_field = fspec.name
+                                    sum_symbol = cand_sum
                                     break
-                        if sum_fld and sum_sym_a is not None and sum_sym_a.ctors:
+                        if sum_field and sum_symbol is not None and sum_symbol.ctors:
                             lem_name = f"{fn_name}_preserves_{pred_short}"
-                            lem_binders = " ".join(p.to_lean_binder() for p in fn_params)
-                            lem_args = " ".join(p.name for p in fn_params if not p.implicit and not p.instance)
-                            h_pre_src = assert_pnames[idx_a] if idx_a < len(assert_pnames) else ("precondition" if len(lead_assert_infos) == 1 else f"precondition{idx_a + 1}")
+                            lem_binders = " ".join(param.to_lean_binder() for param in fn_params)
+                            lem_args = " ".join(param.name for param in fn_params if not param.implicit and not param.instance)
+                            h_pre_src = assert_pnames[idx_a] if idx_a < len(assert_pnames) else ("precondition" if len(leading_assert_infos) == 1 else f"precondition{idx_a + 1}")
                             out.append("")
                             out.append(f"theorem {lem_name} {lem_binders} :")
-                            out.append(f"    {pfn_a} ({fn_name} {lem_args}) = {want_a} := by")
+                            out.append(f"    {assert_pred_fn} ({fn_name} {lem_args}) = {expected_bool_str} := by")
                             out.append(f"  have := {h_pre_src}")
                             out.append(f"  unfold {fn_name}")
                             if body_lines and body_lines[0] == "Id.run do":
                                 out.append(
-                                    f"  repeat (first | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure]; done)) | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure, {pfn_a}]; done)) | (focus split))"
+                                    f"  repeat (first | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure]; done)) | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure, {assert_pred_fn}]; done)) | (focus split))"
                                 )
                             else:
                                 out.append(
-                                    f"  repeat (first | (focus (simp_all +zetaDelta; done)) | (focus (simp_all +zetaDelta [{pfn_a}]; done)) | (focus split))"
+                                    f"  repeat (first | (focus (simp_all +zetaDelta; done)) | (focus (simp_all +zetaDelta [{assert_pred_fn}]; done)) | (focus split))"
                                 )
-                            sym.unit_meta = dict(sym.unit_meta or {})
-                            sym.unit_meta["preserves_lemma"] = (lem_name, pfn_a, want_a)
+                            symbol.unit_meta = dict(symbol.unit_meta or {})
+                            symbol.unit_meta["preserves_lemma"] = (lem_name, assert_pred_fn, expected_bool_str)
                         break
             return out
 
-        if inv_caller_mode:
-            target_fn_name = f"{sym.local_name}With"
+        if invariant_caller_mode:
+            target_fn_name = f"{symbol.local_name}With"
             self._emit_block(emit_one(target_fn_name, params, {}))
-        elif inject_param is not None and wrapper_name is not None and inject_target_sym is not None:
+        elif inject_param is not None and wrapper_name is not None and inject_target_symbol is not None:
             # Emit parameterized `<name>With` plus default `<name>` delegating to `<name>With <target>`
-            target_ref = self.reg.ref_for_lean(inject_target_sym)
+            target_ref = self.registry.ref_for_lean(inject_target_symbol)
             self._emit_block(
                 emit_one(
                     wrapper_name,
@@ -3578,31 +3578,31 @@ class SpecCompiler:
                     ),
                 )
             )
-            binders = " ".join(p.to_lean_binder() for p in params)
-            fwd = " ".join(p.name for p in params if not (p.implicit or p.instance))
-            ic_tmp = ImperativeCompiler(
-                self.reg,
-                ExprCompiler(self.reg, self.source_name),
+            binders = " ".join(param.to_lean_binder() for param in params)
+            forward_call = " ".join(param.name for param in params if not (param.implicit or param.instance))
+            temp_imp_compiler = ImperativeCompiler(
+                self.registry,
+                ExprCompiler(self.registry, self.source_name),
                 self.source_name,
                 effect=effect,
-                ret_type=ret_ty,
-                error_type=err_ty,
+                ret_type=return_type,
+                error_type=err_type,
                 mut_pos_var=mut_pos_var,
                 mut_self_var=mut_self_var,
                 mut_self_type=mut_self_type,
             )
-            err_s = f"({err_ty})" if err_ty and " " in err_ty else err_ty
-            ret_s = f"({ret_ty})" if " " in ret_ty else ret_ty
-            full_ret = f"Bikeshed2Lean.ParseOutcome {err_s} {ret_s}" if effect == "parse" else ic_tmp._full_ret_type()
+            err_s = f"({err_type})" if err_type and " " in err_type else err_type
+            ret_s = f"({return_type})" if " " in return_type else return_type
+            full_ret = f"Bikeshed2Lean.ParseOutcome {err_s} {ret_s}" if effect == "parse" else temp_imp_compiler._full_return_type()
             self._emit_block(
                 [
-                    f"/-- Compiled from `{self.source_name}`:L{line} (`#{sym.id}`), using the default `{target_ref}` implementation. -/",
-                    f"def {sym.local_name}" + (f" {binders}" if binders else "") + f" : {full_ret} :=",
-                    f"  {wrapper_name} {target_ref}" + (f" {fwd}" if fwd else ""),
+                    f"/-- Compiled from `{self.source_name}`:L{line} (`#{symbol.id}`), using the default `{target_ref}` implementation. -/",
+                    f"def {symbol.local_name}" + (f" {binders}" if binders else "") + f" : {full_ret} :=",
+                    f"  {wrapper_name} {target_ref}" + (f" {forward_call}" if forward_call else ""),
                 ]
             )
         else:
-            self._emit_block(emit_one(sym.local_name, params, {}))
+            self._emit_block(emit_one(symbol.local_name, params, {}))
 
     @staticmethod
     def _param_is_read_in_body(name: str, body: str) -> bool:
@@ -3610,11 +3610,11 @@ class SpecCompiler:
         pat = re.compile(rf"(?<!\.)\b{re.escape(name)}\b")
         let_re = re.compile(r"^let\s+([A-Za-z_][A-Za-z0-9_']*)\s*(?::[^:=←]*)?(?::=|←)(.*)$")
         shadow_indent: int | None = None
-        for ln in body.splitlines():
-            stripped = ln.lstrip()
+        for lean_line in body.splitlines():
+            stripped = lean_line.lstrip()
             if not stripped or stripped.startswith("--"):
                 continue
-            indent = len(ln) - len(stripped)
+            indent = len(lean_line) - len(stripped)
             if shadow_indent is not None:
                 if indent < shadow_indent or (
                     indent == shadow_indent and (stripped.startswith("else") or stripped.startswith("|"))
@@ -3622,9 +3622,9 @@ class SpecCompiler:
                     shadow_indent = None
                 else:
                     continue
-            m_let = let_re.match(stripped)
-            if m_let and m_let.group(1) == name:
-                if pat.search(m_let.group(2)):
+            let_match = let_re.match(stripped)
+            if let_match and let_match.group(1) == name:
+                if pat.search(let_match.group(2)):
                     return True
                 shadow_indent = indent
                 continue
@@ -3642,23 +3642,23 @@ class SpecCompiler:
         """Prefix unused explicit parameters with `_`, preserving params referenced by later binder types."""
         used_extra = set(extra_used or ())
         parts: list[str] = []
-        for idx, p in enumerate(fn_params):
-            if p.implicit or p.instance or p.name.startswith("_"):
-                parts.append(p.to_lean_binder())
+        for idx, param in enumerate(fn_params):
+            if param.implicit or param.instance or param.name.startswith("_"):
+                parts.append(param.to_lean_binder())
                 continue
-            used_in_body = SpecCompiler._param_is_read_in_body(p.name, body_joined) or (p.name in used_extra)
+            used_in_body = SpecCompiler._param_is_read_in_body(param.name, body_joined) or (param.name in used_extra)
             used_in_later_type = any(
-                re.search(rf"\b{re.escape(p.name)}\b", q.type) for q in fn_params[idx + 1 :] if q.type
+                re.search(rf"\b{re.escape(param.name)}\b", later_param.type) for later_param in fn_params[idx + 1 :] if later_param.type
             )
             if used_in_body or used_in_later_type:
-                parts.append(p.to_lean_binder())
+                parts.append(param.to_lean_binder())
             else:
-                parts.append(f"(_{p.name} : {p.type}" + (f" := {p.default}" if p.default is not None else "") + ")")
+                parts.append(f"(_{param.name} : {param.type}" + (f" := {param.default}" if param.default is not None else "") + ")")
         return " ".join(parts)
 
-    def _find_called_inv_state_machine(self, stmts: list[Any], line: int) -> tuple[Symbol | None, set[str]]:
+    def _find_called_invariant_state_machine(self, stmts: list[Any], line: int) -> tuple[Symbol | None, set[str]]:
         """If `stmts` calls a state machine with `has_inv_witness`, return `(sm_sym, passed_var_names)`."""
-        found_sm: Symbol | None = None
+        found_state_machine: Symbol | None = None
         passed_vars: set[str] = set()
         # Track `let <alias> := this's <slot>` / `let <alias> := <var>` so aliased struct params are resolved to the outer param.
         var_aliases: dict[str, str] = {}
@@ -3671,63 +3671,63 @@ class SpecCompiler:
                 cur = var_aliases[cur]
             return cur
 
-        def scan_toks(toks: list[Any]) -> None:
-            nonlocal found_sm
+        def scan_tokens(tokens: list[Any]) -> None:
+            nonlocal found_state_machine
             sm_here: Symbol | None = None
-            for t in toks:
-                if getattr(t, "kind", None) == "ref":
-                    rs = self.reg.resolve_tok(t, line, required=False)
-                    if rs is not None and (rs.kind == "state-machine" or rs.effect == "state-machine") and (rs.unit_meta or {}).get("has_inv_witness"):
-                        sm_here = rs
+            for token in tokens:
+                if getattr(token, "kind", None) == "ref":
+                    resolved_symbol = self.registry.resolve_token(token, line, required=False)
+                    if resolved_symbol is not None and (resolved_symbol.kind == "state-machine" or resolved_symbol.effect == "state-machine") and (resolved_symbol.unit_meta or {}).get("has_inv_witness"):
+                        sm_here = resolved_symbol
                         break
             if sm_here is not None:
-                found_sm = sm_here
-                for i_t, t in enumerate(toks):
-                    sh = _resolve_this_slot(toks[i_t:], self.reg, line)
-                    if sh is not None:
-                        passed_vars.add(resolve_alias(sh[0]))
-                    if getattr(t, "kind", None) == "var":
-                        passed_vars.add(resolve_alias(sanitize_ident(t.val)))
+                found_state_machine = sm_here
+                for token_idx, token in enumerate(tokens):
+                    slot_hit = _resolve_this_slot(tokens[token_idx:], self.registry, line)
+                    if slot_hit is not None:
+                        passed_vars.add(resolve_alias(slot_hit[0]))
+                    if getattr(token, "kind", None) == "var":
+                        passed_vars.add(resolve_alias(sanitize_ident(token.val)))
 
-        def walk(ss: list[Any]) -> None:
-            for st in ss:
-                if st.kind == "call_stmt":
-                    sm = st.data.get("sym")
-                    if sm is not None and (sm.kind == "state-machine" or sm.effect == "state-machine") and (sm.unit_meta or {}).get("has_inv_witness"):
-                        scan_toks(st.data.get("toks", []))
-                elif st.kind == "let":
-                    etoks = st.data.get("expr", [])
-                    lvars = st.data.get("vars", [])
+        def walk(stmts: list[Any]) -> None:
+            for stmt in stmts:
+                if stmt.kind == "call_stmt":
+                    state_machine_symbol = stmt.data.get("sym")
+                    if state_machine_symbol is not None and (state_machine_symbol.kind == "state-machine" or state_machine_symbol.effect == "state-machine") and (state_machine_symbol.unit_meta or {}).get("has_inv_witness"):
+                        scan_tokens(stmt.data.get("toks", []))
+                elif stmt.kind == "let":
+                    expr_tokens = stmt.data.get("expr", [])
+                    lvars = stmt.data.get("vars", [])
                     if len(lvars) == 1:
-                        sh = _resolve_this_slot(etoks, self.reg, line)
-                        if sh is not None and not sh[1]:
-                            var_aliases[sanitize_ident(lvars[0])] = resolve_alias(sh[0])
-                        elif len(etoks) == 1 and getattr(etoks[0], "kind", None) == "var":
-                            var_aliases[sanitize_ident(lvars[0])] = resolve_alias(sanitize_ident(etoks[0].val))
-                    scan_toks(etoks)
-                elif st.kind == "if":
-                    walk(st.data["then"])
-                    walk(st.data["else"])
-                elif st.kind in ("while", "foreach", "foreach_map"):
-                    walk(st.data["body"])
+                        slot_hit = _resolve_this_slot(expr_tokens, self.registry, line)
+                        if slot_hit is not None and not slot_hit[1]:
+                            var_aliases[sanitize_ident(lvars[0])] = resolve_alias(slot_hit[0])
+                        elif len(expr_tokens) == 1 and getattr(expr_tokens[0], "kind", None) == "var":
+                            var_aliases[sanitize_ident(lvars[0])] = resolve_alias(sanitize_ident(expr_tokens[0].val))
+                    scan_tokens(expr_tokens)
+                elif stmt.kind == "if":
+                    walk(stmt.data["then"])
+                    walk(stmt.data["else"])
+                elif stmt.kind in ("while", "foreach", "foreach_map"):
+                    walk(stmt.data["body"])
 
         walk(stmts)
-        return found_sm, passed_vars
+        return found_state_machine, passed_vars
 
     def _find_thrown_type(self, stmts: list[Any], line: int) -> str | None:
-        for st in stmts:
-            if st.kind == "throw":
-                for t in st.data.get("toks", []):
-                    if getattr(t, "kind", None) == "ref":
-                        rs = self.reg.resolve_tok(t, line, required=False)
-                        if rs is not None and rs.kind == "type":
-                            return self.reg.ref_for_lean(rs)
-            elif st.kind == "if":
-                found = self._find_thrown_type(st.data["then"], line) or self._find_thrown_type(st.data["else"], line)
+        for stmt in stmts:
+            if stmt.kind == "throw":
+                for token in stmt.data.get("toks", []):
+                    if getattr(token, "kind", None) == "ref":
+                        resolved_symbol = self.registry.resolve_token(token, line, required=False)
+                        if resolved_symbol is not None and resolved_symbol.kind == "type":
+                            return self.registry.ref_for_lean(resolved_symbol)
+            elif stmt.kind == "if":
+                found = self._find_thrown_type(stmt.data["then"], line) or self._find_thrown_type(stmt.data["else"], line)
                 if found:
                     return found
-            elif st.kind in ("while", "foreach", "foreach_map"):
-                found = self._find_thrown_type(st.data["body"], line)
+            elif stmt.kind in ("while", "foreach", "foreach_map"):
+                found = self._find_thrown_type(stmt.data["body"], line)
                 if found:
                     return found
         return None
@@ -3795,10 +3795,10 @@ def write_or_check(
                 print(f"MISSING manifest file: {manifest_out}", file=sys.stderr)
                 drift = True
             else:
-                existing_m = manifest_out.read_text(encoding="utf-8")
-                if existing_m != manifest_text:
+                existing_manifest = manifest_out.read_text(encoding="utf-8")
+                if existing_manifest != manifest_text:
                     diff = difflib.unified_diff(
-                        existing_m.splitlines(keepends=True),
+                        existing_manifest.splitlines(keepends=True),
                         manifest_text.splitlines(keepends=True),
                         fromfile=str(manifest_out),
                         tofile=f"{manifest_out} (generated)",

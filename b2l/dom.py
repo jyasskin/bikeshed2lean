@@ -66,18 +66,18 @@ def sanitize_ident(name: str, *, upper_first: bool = False) -> str:
         if ident in LEAN_KEYWORDS:
             return ident + "_"
         return ident
-    parts = [p for p in re.split(r"[^A-Za-z0-9_]+", raw) if p]
+    parts = [part for part in re.split(r"[^A-Za-z0-9_]+", raw) if part]
     if not parts:
         return "x"
     res: list[str] = []
-    for idx, p in enumerate(parts):
+    for idx, part in enumerate(parts):
         if idx == 0 and not upper_first:
-            if p.isupper():
-                res.append(p.lower())
+            if part.isupper():
+                res.append(part.lower())
             else:
-                res.append(p[0].lower() + p[1:])
+                res.append(part[0].lower() + part[1:])
         else:
-            res.append(p if p[0].isupper() else p[0].upper() + p[1:])
+            res.append(part if part[0].isupper() else part[0].upper() + part[1:])
     ident = "".join(res)
     if ident[0].isdigit():
         ident = "v_" + ident
@@ -102,7 +102,7 @@ def el_line(el: Element | None) -> int:
 def el_classes(el: Element) -> set[str]:
     if not el.classes:
         return set()
-    return {c.lower() for c in el.classes}
+    return {cls_name.lower() for cls_name in el.classes}
 
 
 def _lean_attr_pair(key: str) -> tuple[str, str] | None:
@@ -166,11 +166,11 @@ def el_text(el: Element, ignored_classes: frozenset[str] = IGNORED_CLASSES) -> s
     parts: list[str] = []
 
     def walk(node: Element) -> None:
-        for ch in node.children:
-            if isinstance(ch, str):
-                parts.append(ch)
-            elif not is_ignored(ch, ignored_classes):
-                walk(ch)
+        for child in node.children:
+            if isinstance(child, str):
+                parts.append(child)
+            elif not is_ignored(child, ignored_classes):
+                walk(child)
 
     walk(el)
     return "".join(parts)
@@ -189,16 +189,16 @@ def direct_children(
     include_lean_ignored: bool = False,
 ) -> list[Element]:
     out: list[Element] = []
-    for ch in el.children:
-        if not isinstance(ch, Element) or ch.tag != tag:
+    for child in el.children:
+        if not isinstance(child, Element) or child.tag != tag:
             continue
         if include_lean_ignored:
-            if is_note_ignored(ch, ignored_classes):
+            if is_note_ignored(child, ignored_classes):
                 continue
         else:
-            if is_ignored(ch, ignored_classes):
+            if is_ignored(child, ignored_classes):
                 continue
-        out.append(ch)
+        out.append(child)
     return out
 
 
@@ -210,13 +210,13 @@ def find_all(
     stop_tags: frozenset[str] = frozenset(),
 ) -> list[Element]:
     out: list[Element] = []
-    for ch in el.children:
-        if not isinstance(ch, Element) or is_ignored(ch, ignored_classes):
+    for child in el.children:
+        if not isinstance(child, Element) or is_ignored(child, ignored_classes):
             continue
-        if ch.tag == tag:
-            out.append(ch)
-        if ch.tag not in stop_tags:
-            out.extend(find_all(ch, tag, ignored_classes, stop_tags=stop_tags))
+        if child.tag == tag:
+            out.append(child)
+        if child.tag not in stop_tags:
+            out.extend(find_all(child, tag, ignored_classes, stop_tags=stop_tags))
     return out
 
 
@@ -232,41 +232,41 @@ def normalize_prose_quotes(s: str) -> str:
     )
 
 
-def clean_ws(s: str) -> str:
+def clean_whitespace(s: str) -> str:
     return re.sub(r"\s+", " ", normalize_prose_quotes(s)).strip()
 
 
-def clean_ws_keep_edges(s: str) -> str:
+def clean_whitespace_keep_edges(s: str) -> str:
     return re.sub(r"\s+", " ", normalize_prose_quotes(s))
 
 
-def dfn_names(d: Element, ignored_classes: frozenset[str] = IGNORED_CLASSES) -> list[str]:
+def dfn_names(dfn: Element, ignored_classes: frozenset[str] = IGNORED_CLASSES) -> list[str]:
     """Return ordered deduplicated linking texts for a Bikeshed `<dfn>` element."""
     seen: set[str] = set()
     out: list[str] = []
 
     def add(raw: str) -> None:
-        c = clean_ws(raw)
-        if c and c.lower() not in seen:
-            seen.add(c.lower())
-            out.append(c)
+        cleaned = clean_whitespace(raw)
+        if cleaned and cleaned.lower() not in seen:
+            seen.add(cleaned.lower())
+            out.append(cleaned)
 
-    primary = clean_ws(el_text(d, ignored_classes))
+    primary = clean_whitespace(el_text(dfn, ignored_classes))
     if primary:
         add(primary)
     for attr in ("data-lt", "data-local-lt"):
-        raw = el_attr(d, attr) or ""
+        raw = el_attr(dfn, attr) or ""
         for item in raw.split("|"):
             add(item)
     return out
 
 
-def dfn_old_ids(d: Element) -> list[str]:
-    raw = d.get("bs-oldids") or ""
-    return [x.strip() for x in raw.split(",") if x.strip()]
+def dfn_old_ids(dfn: Element) -> list[str]:
+    raw = dfn.get("bs-oldids") or ""
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
-def lean_char(cp: int) -> str:
+def lean_char(code_point: int) -> str:
     special = {
         0x00: "'\\x00'",
         0x09: "'\\t'",
@@ -275,11 +275,11 @@ def lean_char(cp: int) -> str:
         0x27: "'\\''",
         0x5C: "'\\\\'",
     }
-    if cp in special:
-        return special[cp]
-    if 0x20 <= cp <= 0x7E:
-        return f"'{chr(cp)}'"
-    return f"Char.ofNat 0x{cp:04X}"
+    if code_point in special:
+        return special[code_point]
+    if 0x20 <= code_point <= 0x7E:
+        return f"'{chr(code_point)}'"
+    return f"Char.ofNat 0x{code_point:04X}"
 
 
 def lean_str(s: str) -> str:
@@ -333,13 +333,13 @@ def load_spec(
 
     import io as _io
 
-    buf = _io.StringIO()
+    buffer = _io.StringIO()
     prev_state = bs_messages.state
     bs_messages.state = bs_messages.MessagesState(
         silent=False,
         dieOn="nothing",
         printMode="plain",
-        fh=buf,
+        fh=buffer,
     )
     try:
         if source_path is not None:
@@ -357,7 +357,7 @@ def load_spec(
             sname = source_name
 
         if not spec.valid:
-            raise CompileError(f"Bikeshed failed to initialize spec:\n{buf.getvalue()}", source=sname)
+            raise CompileError(f"Bikeshed failed to initialize spec:\n{buffer.getvalue()}", source=sname)
 
         assert spec.mdCommandLine is not None
         for k, v in (extra_text_macros or []):
@@ -369,18 +369,18 @@ def load_spec(
         fatal_count = bs_messages.state.categoryCounts.get("fatal", 0)
         if fatal_count:
             fatal_lines = [
-                ln
-                for ln in buf.getvalue().splitlines()
-                if "FATAL" in ln
-                or "Unknown Lean attribute" in ln
-                or "Invalid lean-" in ln
-                or "Invalid Lean-" in ln
-                or "Lean-Import expects" in ln
-                or 'lean-aliasing="both"' in ln
-                or "Attribute 'data-lean-" in ln
-                or "Attribute 'lean-" in ln
-                or "Scoped '" in ln
-                or "Opted-in theorem element" in ln
+                lean_name
+                for lean_name in buffer.getvalue().splitlines()
+                if "FATAL" in lean_name
+                or "Unknown Lean attribute" in lean_name
+                or "Invalid lean-" in lean_name
+                or "Invalid Lean-" in lean_name
+                or "Lean-Import expects" in lean_name
+                or 'lean-aliasing="both"' in lean_name
+                or "Attribute 'data-lean-" in lean_name
+                or "Attribute 'lean-" in lean_name
+                or "Scoped '" in lean_name
+                or "Opted-in theorem element" in lean_name
             ]
             if fatal_lines:
                 raise CompileError(
@@ -393,21 +393,21 @@ def load_spec(
 
         main_el = bs_h.findFirstByTag(spec.body, "main")
         root = main_el if main_el is not None else spec.body
-        inf = frozenset(getattr(spec, "informativeClassSet", ()))
+        informative_classes = frozenset(getattr(spec, "informativeClassSet", ()))
         shortname = (spec.md.shortname or spec.md.displayShortname or Path(sname).stem).lower()
 
         base_urls: list[str] = []
         for candidate in (spec.md.canonicalURL, spec.md.ED, spec.md.TR):
             if candidate and candidate.strip():
-                u = candidate.strip().split("#", 1)[0]
-                if u not in base_urls:
-                    base_urls.append(u)
+                base_url = candidate.strip().split("#", 1)[0]
+                if base_url not in base_urls:
+                    base_urls.append(base_url)
         if shortname in spec.refs.specs:
-            sp_meta = spec.refs.specs[shortname]
+            spec_meta = spec.refs.specs[shortname]
             for key in ("current_url", "snapshot_url"):
-                u = (sp_meta.get(key) or "").strip().split("#", 1)[0]
-                if u and u not in base_urls:
-                    base_urls.append(u)
+                base_url = (spec_meta.get(key) or "").strip().split("#", 1)[0]
+                if base_url and base_url not in base_urls:
+                    base_urls.append(base_url)
 
         href_to_spec: dict[str, str] = {}
         ref_hints = getattr(spec.extraJC, "refHints", None)
@@ -418,17 +418,17 @@ def load_spec(
                 if ref_url and ref_spec:
                     href_to_spec[ref_url] = str(ref_spec).lower()
 
-        thm_cls = (getattr(spec.md, "theoremClass", None) or "theorem").lower()
+        theorem_class = (getattr(spec.md, "theoremClass", None) or "theorem").lower()
         return LoadedSpec(
             spec=spec,
             root=root,
-            ignored_classes=IGNORED_CLASSES | inf | {thm_cls},
+            ignored_classes=IGNORED_CLASSES | informative_classes | {theorem_class},
             source_name=sname,
             shortname=shortname,
             base_urls=base_urls,
             href_to_spec=href_to_spec,
             invariant_class=(getattr(spec.md, "invariantClass", None) or "invariant").lower(),
-            theorem_class=thm_cls,
+            theorem_class=theorem_class,
         )
     finally:
         bs_messages.state = prev_state
@@ -454,7 +454,7 @@ class Tok:
 
 
 # Match U+HHHH optionally followed by (c) or uppercase ASCII character name(s).
-_U_RE = re.compile(
+_UNICODE_CP_RE = re.compile(
     r"U\+([0-9A-Fa-f]{4,6})(?:\s+\(([^)]*)\)|(?:\s+(?:[A-Z][A-Z0-9-]{1,}|[A-Z](?=\s+[A-Z]))){1,5})?"
 )
 _BYTE_RE = re.compile(r"0x([0-9A-Fa-f]{2})(?:\s+\([^)]*\))?")
@@ -484,11 +484,11 @@ def _element_meta(el: Element) -> dict[str, str]:
 
 
 def _has_semantic_child(el: Element) -> bool:
-    for ch in el.children:
-        if isinstance(ch, Element):
-            if ch.tag in ("a", "dfn", "var", "code"):
+    for child in el.children:
+        if isinstance(child, Element):
+            if child.tag in ("a", "dfn", "var", "code"):
                 return True
-            if _has_semantic_child(ch):
+            if _has_semantic_child(child):
                 return True
     return False
 
@@ -501,39 +501,39 @@ def tokenize_inline(
     raw: list[Tok] = []
 
     def walk_children(n: Element) -> None:
-        for ch in n.children:
-            if isinstance(ch, str):
-                raw.append(Tok("text", ch))
+        for child in n.children:
+            if isinstance(child, str):
+                raw.append(Tok("text", child))
             else:
-                walk_node(ch)
+                walk_node(child)
 
     def walk_node(n: Element) -> None:
-        t = n.tag
-        if t in NON_INLINE_CONTAINER_TAGS or is_ignored(n, ignored_classes):
+        child_tag = n.tag
+        if child_tag in NON_INLINE_CONTAINER_TAGS or is_ignored(n, ignored_classes):
             return
-        if t == "span" and n.classes and "marker" in n.classes:
+        if child_tag == "span" and n.classes and "marker" in n.classes:
             return
-        if t == "var":
-            raw.append(Tok("var", clean_ws(el_text(n, ignored_classes)), _element_meta(n)))
-        elif t == "dfn":
+        if child_tag == "var":
+            raw.append(Tok("var", clean_whitespace(el_text(n, ignored_classes)), _element_meta(n)))
+        elif child_tag == "dfn":
             # A `<dfn><var>x</var></dfn>` parameter definition acts as a `<var>` token in inline prose.
             only = n.hasOnlyChild()
             if only is not None and only.tag == "var" and not el_has_lean_attr(n):
                 meta = _element_meta(only)
                 meta["dfn-param"] = "1"
-                raw.append(Tok("var", clean_ws(el_text(only, ignored_classes)), meta))
+                raw.append(Tok("var", clean_whitespace(el_text(only, ignored_classes)), meta))
             else:
-                raw.append(Tok("dfn", clean_ws(el_text(n, ignored_classes)), _element_meta(n)))
-        elif t == "a":
+                raw.append(Tok("dfn", clean_whitespace(el_text(n, ignored_classes)), _element_meta(n)))
+        elif child_tag == "a":
             if n.classes and "self-link" in n.classes:
                 return
-            raw.append(Tok("ref", clean_ws(el_text(n, ignored_classes)), _element_meta(n)))
-        elif t == "code":
+            raw.append(Tok("ref", clean_whitespace(el_text(n, ignored_classes)), _element_meta(n)))
+        elif child_tag == "code":
             if _has_semantic_child(n):
                 walk_children(n)
             else:
                 raw.append(Tok("code", el_text(n, ignored_classes), _element_meta(n)))
-        elif t == "sup":
+        elif child_tag == "sup":
             raw.append(Tok("text", "^("))
             walk_children(n)
             raw.append(Tok("text", ")"))
@@ -544,76 +544,76 @@ def tokenize_inline(
 
     # Coalesce adjacent text tokens
     coalesced: list[Tok] = []
-    for tok in raw:
-        if tok.kind == "text" and coalesced and coalesced[-1].kind == "text":
-            coalesced[-1].val += tok.val
+    for token in raw:
+        if token.kind == "text" and coalesced and coalesced[-1].kind == "text":
+            coalesced[-1].val += token.val
         else:
-            coalesced.append(tok)
+            coalesced.append(token)
 
     # Split out U+XXXX code point literals and 0xHH byte literals
     out: list[Tok] = []
-    for tok in coalesced:
-        if tok.kind != "text":
-            out.append(tok)
+    for token in coalesced:
+        if token.kind != "text":
+            out.append(token)
             continue
-        txt = clean_ws_keep_edges(tok.val)
+        text = clean_whitespace_keep_edges(token.val)
         pos = 0
-        while pos < len(txt):
-            mu = _U_RE.search(txt, pos)
-            mb = _BYTE_RE.search(txt, pos)
-            m = None
+        while pos < len(text):
+            unicode_match = _UNICODE_CP_RE.search(text, pos)
+            byte_match = _BYTE_RE.search(text, pos)
+            match = None
             kind = ""
-            if mu and (not mb or mu.start() <= mb.start()):
-                m = mu
+            if unicode_match and (not byte_match or unicode_match.start() <= byte_match.start()):
+                match = unicode_match
                 kind = "cp"
-            elif mb:
-                m = mb
+            elif byte_match:
+                match = byte_match
                 kind = "byte"
-            if m is None:
-                rem = txt[pos:].strip()
-                if rem:
-                    out.append(Tok("text", txt[pos:]))
+            if match is None:
+                remaining = text[pos:].strip()
+                if remaining:
+                    out.append(Tok("text", text[pos:]))
                 break
-            if m.start() > pos:
-                seg = txt[pos:m.start()]
-                if seg.strip():
-                    out.append(Tok("text", seg))
+            if match.start() > pos:
+                segment = text[pos:match.start()]
+                if segment.strip():
+                    out.append(Tok("text", segment))
             if kind == "cp":
-                cp_val = int(m.group(1), 16)
-                out.append(Tok("cp", f"0x{cp_val:04X}", {"int": str(cp_val)}))
-                pos = m.end()
+                code_point_val = int(match.group(1), 16)
+                out.append(Tok("cp", f"0x{code_point_val:04X}", {"int": str(code_point_val)}))
+                pos = match.end()
             else:
-                hex_part = m.group(1)
-                after_hex = m.start() + 2 + len(hex_part)
-                if after_hex < len(txt) and txt[after_hex] in HEX_CHARS:
-                    while after_hex < len(txt) and txt[after_hex] in HEX_CHARS:
+                hex_part = match.group(1)
+                after_hex = match.start() + 2 + len(hex_part)
+                if after_hex < len(text) and text[after_hex] in HEX_CHARS:
+                    while after_hex < len(text) and text[after_hex] in HEX_CHARS:
                         after_hex += 1
-                    out.append(Tok("text", txt[m.start():after_hex]))
+                    out.append(Tok("text", text[match.start():after_hex]))
                     pos = after_hex
                     continue
-                b_val = int(hex_part, 16)
-                out.append(Tok("byte", f"0x{b_val:02X}", {"int": str(b_val)}))
-                pos = m.end()
+                byte_val = int(hex_part, 16)
+                out.append(Tok("byte", f"0x{byte_val:02X}", {"int": str(byte_val)}))
+                pos = match.end()
 
     # Unwrap literal quotes (`"<code>...</code>"`) and backtick byte strings (`` `<code>...</code>` ``)
     final: list[Tok] = []
     i = 0
     while i < len(out):
-        tok = out[i]
+        token = out[i]
         if (
-            tok.kind == "text"
+            token.kind == "text"
             and i + 1 < len(out)
             and out[i + 1].kind == "code"
-            and (tok.val.rstrip().endswith('"') or tok.val.rstrip().endswith("`"))
+            and (token.val.rstrip().endswith('"') or token.val.rstrip().endswith("`"))
         ):
-            q = tok.val.rstrip()[-1]
-            pre = tok.val.rstrip()[:-1].strip()
+            quote_char = token.val.rstrip()[-1]
+            pre = token.val.rstrip()[:-1].strip()
             if pre:
                 final.append(Tok("text", pre))
             code_meta = dict(out[i + 1].meta)
-            code_meta["quoted"] = "backtick" if q == "`" else "1"
+            code_meta["quoted"] = "backtick" if quote_char == "`" else "1"
             final.append(Tok("code", out[i + 1].val, code_meta))
-            if i + 2 < len(out) and out[i + 2].kind == "text" and out[i + 2].val.lstrip().startswith(q):
+            if i + 2 < len(out) and out[i + 2].kind == "text" and out[i + 2].val.lstrip().startswith(quote_char):
                 post = out[i + 2].val.lstrip()[1:]
                 out[i + 2] = Tok("text", post)
                 i += 2
@@ -623,36 +623,36 @@ def tokenize_inline(
                 continue
             i += 2
             continue
-        if tok.kind == "text":
-            s = tok.val.strip()
+        if token.kind == "text":
+            s = token.val.strip()
             if s:
                 if (s.startswith('"') or s.startswith("`")) and final and final[-1].kind == "code":
                     s = s[1:].strip()
                 if s:
                     final.append(Tok("text", s))
         else:
-            final.append(tok)
+            final.append(token)
         i += 1
     return final
 
 
-def tok_str(toks: list[Tok]) -> str:
+def tokens_to_str(tokens: list[Tok]) -> str:
     parts: list[str] = []
-    for t in toks:
-        if t.kind == "var":
-            parts.append(f"<{t.val}>")
-        elif t.kind == "code":
-            parts.append(f'"{t.val}"')
-        elif t.kind == "cp":
-            parts.append(f"cp({t.val})")
-        elif t.kind == "byte":
-            parts.append(f"byte({t.val})")
-        elif t.kind == "ref":
-            parts.append(f"[{t.val}->{t.href}]")
-        elif t.kind == "dfn":
-            parts.append(f"@{t.val}@")
+    for token in tokens:
+        if token.kind == "var":
+            parts.append(f"<{token.val}>")
+        elif token.kind == "code":
+            parts.append(f'"{token.val}"')
+        elif token.kind == "cp":
+            parts.append(f"cp({token.val})")
+        elif token.kind == "byte":
+            parts.append(f"byte({token.val})")
+        elif token.kind == "ref":
+            parts.append(f"[{token.val}->{token.href}]")
+        elif token.kind == "dfn":
+            parts.append(f"@{token.val}@")
         else:
-            parts.append(t.val)
+            parts.append(token.val)
     return " ".join(parts)
 
 
@@ -678,7 +678,7 @@ class ActiveScope:
             new_params = self.params
         eff_attr = el_attr(el, "data-lean-effect")
         alias_attr = el_attr(el, "data-lean-aliasing")
-        ctx_attr = el_attr(el, "data-lean-context-params")
+        context_attr = el_attr(el, "data-lean-context-params")
         ty_attr = el_attr(el, "data-lean-type")
         return ActiveScope(
             opted_in=self.opted_in or has_lean,
@@ -686,7 +686,7 @@ class ActiveScope:
             kind=new_kind,
             effect=eff_attr if eff_attr is not None else self.effect,
             aliasing=alias_attr if alias_attr is not None else self.aliasing,
-            context_params=ctx_attr if ctx_attr is not None else self.context_params,
+            context_params=context_attr if context_attr is not None else self.context_params,
             elem_type=ty_attr if ty_attr is not None else self.elem_type,
             params=new_params,
         )
@@ -710,48 +710,48 @@ def collect_opted_in_units(
 ) -> list[ScopedUnit]:
     """Walk `root` respecting `<section>` and flat `<h2>`..`<h6>` scopes and collect opted-in top-level units."""
     units: list[ScopedUnit] = []
-    inv_cls = invariant_class.lower()
+    invariant_class_name = invariant_class.lower()
 
     def walk_container(container: Element, base_scope: ActiveScope, cur_sec: str) -> None:
         heading_stack: list[tuple[int, ActiveScope, str]] = []
-        children = [ch for ch in container.children if isinstance(ch, Element)]
+        children = [child for child in container.children if isinstance(child, Element)]
 
         def cur_state() -> tuple[ActiveScope, str]:
             if heading_stack:
-                _, sc, sid = heading_stack[-1]
-                return sc, sid
+                _, scope, section_id = heading_stack[-1]
+                return scope, section_id
             return base_scope, cur_sec
 
         for idx, ch in enumerate(children):
             tag = ch.tag
             if tag in HEADING_LEVELS:
-                lvl = HEADING_LEVELS[tag]
-                while heading_stack and heading_stack[-1][0] >= lvl:
+                level = HEADING_LEVELS[tag]
+                while heading_stack and heading_stack[-1][0] >= level:
                     heading_stack.pop()
-                sc, _ = cur_state()
-                sid = el_attr(ch, "id") or cur_sec
+                scope, _ = cur_state()
+                section_id = el_attr(ch, "id") or cur_sec
                 if el_has_attr(ch, "data-lean-ignore"):
-                    heading_stack.append((lvl, ActiveScope(opted_in=False, ignored=True), sid))
+                    heading_stack.append((level, ActiveScope(opted_in=False, ignored=True), section_id))
                 elif el_has_attr(ch, "data-dfn-type"):
                     # Heading-hosted `<hN dfn>` / `<hN dfn algorithm>`: emit the heading itself
                     # as an opted-in unit without leaking its dfn attrs into section scope.
-                    heading_stack.append((lvl, sc, sid))
-                    if sc.opted_in or el_has_lean_attr(ch):
+                    heading_stack.append((level, scope, section_id))
+                    if scope.opted_in or el_has_lean_attr(ch):
                         heading_following: list[Element] = []
                         if el_has_attr(ch, "data-algorithm"):
-                            for nxt in children[idx + 1:]:
-                                if nxt.tag in HEADING_LEVELS or nxt.tag in ("hr", "section"):
+                            for next_el in children[idx + 1:]:
+                                if next_el.tag in HEADING_LEVELS or next_el.tag in ("hr", "section"):
                                     break
-                                if is_note_ignored(nxt, ignored_classes):
+                                if is_note_ignored(next_el, ignored_classes):
                                     continue
-                                if el_has_attr(nxt, "data-lean-ignore"):
+                                if el_has_attr(next_el, "data-lean-ignore"):
                                     continue
-                                heading_following.append(nxt)
-                        units.append(ScopedUnit(el=ch, scope=sc.child_from(ch), section_id=sid, following=heading_following))
+                                heading_following.append(next_el)
+                        units.append(ScopedUnit(el=ch, scope=scope.child_from(ch), section_id=section_id, following=heading_following))
                 elif el_has_lean_attr(ch):
-                    heading_stack.append((lvl, sc.child_from(ch), sid))
+                    heading_stack.append((level, scope.child_from(ch), section_id))
                 else:
-                    heading_stack.append((lvl, sc, sid))
+                    heading_stack.append((level, scope, section_id))
                 continue
 
             if is_ignored(ch, ignored_classes):
@@ -759,36 +759,36 @@ def collect_opted_in_units(
             if tag in ("hr", "br", "figure", "figcaption", "details", "summary"):
                 continue
 
-            sc, sid = cur_state()
+            scope, section_id = cur_state()
             if tag == "section":
-                walk_container(ch, sc.child_from(ch), el_attr(ch, "id") or sid)
+                walk_container(ch, scope.child_from(ch), el_attr(ch, "id") or section_id)
                 continue
-            if tag == "div" and not el_has_attr(ch, "data-algorithm") and inv_cls not in el_classes(ch):
-                walk_container(ch, sc.child_from(ch), el_attr(ch, "id") or sid)
+            if tag == "div" and not el_has_attr(ch, "data-algorithm") and invariant_class_name not in el_classes(ch):
+                walk_container(ch, scope.child_from(ch), el_attr(ch, "id") or section_id)
                 continue
 
-            el_sc = sc.child_from(ch)
-            is_inv = (inv_cls in el_classes(ch)) and not sc.ignored
+            el_scope = scope.child_from(ch)
+            is_invariant = (invariant_class_name in el_classes(ch)) and not scope.ignored
             # Check whether this element itself OR any descendant dfn is opted in.
             has_opted_dfn = any(
-                el_has_lean_attr(d)
-                for d in find_all(ch, "dfn", ignored_classes, stop_tags=frozenset({"ol", "ul", "dl", "table"}))
+                el_has_lean_attr(dfn)
+                for dfn in find_all(ch, "dfn", ignored_classes, stop_tags=frozenset({"ol", "ul", "dl", "table"}))
             )
-            if not (el_sc.opted_in or has_opted_dfn or is_inv):
+            if not (el_scope.opted_in or has_opted_dfn or is_invariant):
                 continue
 
             # Collect following non-ignored sibling elements up to next heading/hr/div/section
             following: list[Element] = []
-            for nxt in children[idx + 1:]:
-                if nxt.tag in HEADING_LEVELS or nxt.tag in ("hr", "section"):
+            for next_el in children[idx + 1:]:
+                if next_el.tag in HEADING_LEVELS or next_el.tag in ("hr", "section"):
                     break
-                if is_note_ignored(nxt, ignored_classes):
+                if is_note_ignored(next_el, ignored_classes):
                     continue
-                if el_has_attr(nxt, "data-lean-ignore"):
+                if el_has_attr(next_el, "data-lean-ignore"):
                     break
-                following.append(nxt)
+                following.append(next_el)
 
-            units.append(ScopedUnit(el=ch, scope=el_sc, section_id=sid, following=following))
+            units.append(ScopedUnit(el=ch, scope=el_scope, section_id=section_id, following=following))
 
     walk_container(root, ActiveScope(), "_top")
     return units
@@ -801,53 +801,53 @@ def collect_opted_in_theorems(
     theorem_class: str = "theorem",
 ) -> list[Element]:
     """Collect explicitly opted-in `.theorem` elements in document order, respecting `lean-ignore` scopes."""
-    thm_classes = frozenset({"theorem", theorem_class.lower()})
-    non_thm_ignored = ignored_classes - thm_classes
+    theorem_classes = frozenset({"theorem", theorem_class.lower()})
+    non_theorem_ignored = ignored_classes - theorem_classes
     out: list[Element] = []
 
     def has_opted_in_descendant(el: Element) -> bool:
-        for ch in el.children:
-            if not isinstance(ch, Element):
+        for child in el.children:
+            if not isinstance(child, Element):
                 continue
-            if is_ignored(ch, non_thm_ignored):
+            if is_ignored(child, non_theorem_ignored):
                 continue
-            if el_has_lean_attr(ch):
+            if el_has_lean_attr(child):
                 return True
-            if has_opted_in_descendant(ch):
+            if has_opted_in_descendant(child):
                 return True
         return False
 
     def walk(container: Element, suppressed: bool) -> None:
         heading_stack: list[tuple[int, bool]] = []
-        for ch in container.children:
-            if not isinstance(ch, Element):
+        for child in container.children:
+            if not isinstance(child, Element):
                 continue
-            tag = ch.tag
+            tag = child.tag
             if tag in HEADING_LEVELS:
-                lvl = HEADING_LEVELS[tag]
-                while heading_stack and heading_stack[-1][0] >= lvl:
+                level = HEADING_LEVELS[tag]
+                while heading_stack and heading_stack[-1][0] >= level:
                     heading_stack.pop()
                 base_sup = heading_stack[-1][1] if heading_stack else suppressed
-                if el_has_attr(ch, "data-lean-ignore"):
-                    heading_stack.append((lvl, True))
-                elif el_has_lean_attr(ch) and not el_has_attr(ch, "data-dfn-type"):
-                    heading_stack.append((lvl, False))
+                if el_has_attr(child, "data-lean-ignore"):
+                    heading_stack.append((level, True))
+                elif el_has_lean_attr(child) and not el_has_attr(child, "data-dfn-type"):
+                    heading_stack.append((level, False))
                 else:
-                    heading_stack.append((lvl, base_sup))
+                    heading_stack.append((level, base_sup))
                 continue
 
             cur_sup = heading_stack[-1][1] if heading_stack else suppressed
-            if el_has_attr(ch, "data-lean-ignore") or is_ignored(ch, non_thm_ignored):
+            if el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored):
                 continue
             if cur_sup:
                 continue
 
-            if el_classes(ch) & thm_classes:
-                if el_has_lean_attr(ch) or has_opted_in_descendant(ch):
-                    out.append(ch)
+            if el_classes(child) & theorem_classes:
+                if el_has_lean_attr(child) or has_opted_in_descendant(child):
+                    out.append(child)
                 continue
 
-            walk(ch, False)
+            walk(child, False)
 
     walk(root, False)
     return out
@@ -915,7 +915,7 @@ def check_html_reflection_parity(
     theorem_class: str = "theorem",
 ) -> None:
     """Verify serialized HTML reflects only public `data-lean-*` attrs on valid hosts and matches `manifest` 1-to-1."""
-    thm_classes = frozenset({"theorem", theorem_class.lower()})
+    theorem_classes = frozenset({"theorem", theorem_class.lower()})
     pub_attrs = bs_lean.PUBLIC_DATA_LEAN_ATTRS
 
     leaks: list[str] = []
@@ -929,50 +929,50 @@ def check_html_reflection_parity(
             self._stack: list[tuple[str, bool]] = []
 
         def _in_theorem(self) -> bool:
-            return any(is_thm for _, is_thm in self._stack)
+            return any(is_theorem for _, is_theorem in self._stack)
 
         def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-            tag_l = tag.lower()
-            if tag_l in _HTML_P_CLOSING_TAGS and self._stack and self._stack[-1][0] == "p":
+            tag_lower = tag.lower()
+            if tag_lower in _HTML_P_CLOSING_TAGS and self._stack and self._stack[-1][0] == "p":
                 self._stack.pop()
 
-            ad = {k.lower(): ("" if v is None else v) for k, v in attrs}
-            classes = {c.lower() for c in ad.get("class", "").split() if c}
-            is_thm_here = bool(classes & thm_classes)
-            in_thm = is_thm_here or self._in_theorem()
+            attr_dict = {k.lower(): ("" if v is None else v) for k, v in attrs}
+            classes = {cls_name.lower() for cls_name in attr_dict.get("class", "").split() if cls_name}
+            is_thm_here = bool(classes & theorem_classes)
+            in_theorem = is_thm_here or self._in_theorem()
 
             internal_leaks = [
                 k
-                for k in ad
+                for k in attr_dict
                 if k in ("lean", "bs-lean") or k.startswith(("lean-", "bs-lean-"))
             ]
             for k in internal_leaks:
-                leaks.append(f"leaked internal attr {k!r} on <{tag_l} id={ad.get('id')!r}>")
+                leaks.append(f"leaked internal attr {k!r} on <{tag_lower} id={attr_dict.get('id')!r}>")
 
             data_lean = {
-                k: ad[k]
-                for k in sorted(ad)
+                k: attr_dict[k]
+                for k in sorted(attr_dict)
                 if k == "data-lean" or k.startswith("data-lean-")
             }
-            is_dfn_host = tag_l == "dfn" or (tag_l in HEADING_LEVELS and "data-dfn-type" in ad)
-            is_anon_algo = tag_l == "div" and "data-algorithm" in ad
-            el_id = ad.get("id", "")
+            is_dfn_host = tag_lower == "dfn" or (tag_lower in HEADING_LEVELS and "data-dfn-type" in attr_dict)
+            is_anonymous_algo = tag_lower == "div" and "data-algorithm" in attr_dict
+            el_id = attr_dict.get("id", "")
 
-            if is_dfn_host and el_id and not in_thm:
+            if is_dfn_host and el_id and not in_theorem:
                 html_dfn_ids.add(el_id)
 
             if data_lean:
                 for k in data_lean:
                     if k not in pub_attrs:
-                        leaks.append(f"non-public attr {k!r} on <{tag_l} id={el_id!r}>")
-                if in_thm:
-                    leaks.append(f"data-lean attrs inside theorem element on <{tag_l} id={el_id!r}>: {sorted(data_lean)}")
+                        leaks.append(f"non-public attr {k!r} on <{tag_lower} id={el_id!r}>")
+                if in_theorem:
+                    leaks.append(f"data-lean attrs inside theorem element on <{tag_lower} id={el_id!r}>: {sorted(data_lean)}")
                 elif is_dfn_host:
                     if not el_id:
-                        leaks.append(f"<{tag_l}> carries data-lean-* without an `id`: {sorted(data_lean)}")
+                        leaks.append(f"<{tag_lower}> carries data-lean-* without an `id`: {sorted(data_lean)}")
                     else:
                         html_lean_dfns[el_id] = data_lean
-                elif is_anon_algo:
+                elif is_anonymous_algo:
                     anon_name = data_lean.get("data-lean-name", "").strip()
                     if not anon_name:
                         leaks.append(f"anonymous <div data-algorithm id={el_id!r}> carries data-lean-* without `data-lean-name`")
@@ -981,21 +981,21 @@ def check_html_reflection_parity(
                     else:
                         html_anon_divs[anon_name] = data_lean
                 else:
-                    leaks.append(f"invalid host <{tag_l} id={el_id!r}> carries data-lean-*: {sorted(data_lean)}")
+                    leaks.append(f"invalid host <{tag_lower} id={el_id!r}> carries data-lean-*: {sorted(data_lean)}")
 
-            if tag_l not in _HTML_VOID_TAGS:
-                self._stack.append((tag_l, is_thm_here))
+            if tag_lower not in _HTML_VOID_TAGS:
+                self._stack.append((tag_lower, is_thm_here))
 
         def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
             self.handle_starttag(tag, attrs)
-            tag_l = tag.lower()
-            if tag_l not in _HTML_VOID_TAGS and self._stack and self._stack[-1][0] == tag_l:
+            tag_lower = tag.lower()
+            if tag_lower not in _HTML_VOID_TAGS and self._stack and self._stack[-1][0] == tag_lower:
                 self._stack.pop()
 
         def handle_endtag(self, tag: str) -> None:
-            tag_l = tag.lower()
+            tag_lower = tag.lower()
             for idx in range(len(self._stack) - 1, -1, -1):
-                if self._stack[idx][0] == tag_l:
+                if self._stack[idx][0] == tag_lower:
                     del self._stack[idx:]
                     break
 
@@ -1005,49 +1005,49 @@ def check_html_reflection_parity(
     symbols: Mapping[str, Any] = symbols_raw if isinstance(symbols_raw, Mapping) else {}
 
     # 1. Exact 1-to-1 parity for `<dfn>` and `<h2..h6 data-dfn-type>` hosts (keyed by `id`).
-    for sid, actual in sorted(html_lean_dfns.items()):
-        sym = symbols.get(sid)
-        if not isinstance(sym, Mapping):
-            leaks.append(f"HTML #{sid} has data-lean-* ({actual!r}) but is absent from manifest['symbols']")
+    for section_id, actual in sorted(html_lean_dfns.items()):
+        symbol = symbols.get(section_id)
+        if not isinstance(symbol, Mapping):
+            leaks.append(f"HTML #{section_id} has data-lean-* ({actual!r}) but is absent from manifest['symbols']")
             continue
-        expected_raw = sym.get("data_lean_attrs")
+        expected_raw = symbol.get("data_lean_attrs")
         expected = dict(sorted(expected_raw.items())) if isinstance(expected_raw, Mapping) else {}
         if actual != expected:
             leaks.append(
-                f"HTML vs manifest `data_lean_attrs` mismatch on #{sid}: HTML={actual!r}, manifest={expected!r}"
+                f"HTML vs manifest `data_lean_attrs` mismatch on #{section_id}: HTML={actual!r}, manifest={expected!r}"
             )
 
     manifest_anon_by_name: dict[str, dict[str, str]] = {}
-    for sid, sym in symbols.items():
-        if not isinstance(sym, Mapping):
+    for section_id, symbol in symbols.items():
+        if not isinstance(symbol, Mapping):
             continue
-        expected_raw = sym.get("data_lean_attrs")
+        expected_raw = symbol.get("data_lean_attrs")
         expected = dict(sorted(expected_raw.items())) if isinstance(expected_raw, Mapping) else {}
-        if sid in html_dfn_ids:
-            if expected and sid not in html_lean_dfns:
-                leaks.append(f"manifest symbol #{sid} expects data_lean_attrs={expected!r} missing in HTML")
+        if section_id in html_dfn_ids:
+            if expected and section_id not in html_lean_dfns:
+                leaks.append(f"manifest symbol #{section_id} expects data_lean_attrs={expected!r} missing in HTML")
         elif expected:
-            ln = str(sym.get("lean_name") or "").strip()
-            if not ln:
-                leaks.append(f"non-dfn manifest symbol #{sid} has data_lean_attrs without `lean_name`")
-            elif ln in manifest_anon_by_name:
-                leaks.append(f"duplicate non-dfn manifest symbol `lean_name` {ln!r}")
+            lean_name = str(symbol.get("lean_name") or "").strip()
+            if not lean_name:
+                leaks.append(f"non-dfn manifest symbol #{section_id} has data_lean_attrs without `lean_name`")
+            elif lean_name in manifest_anon_by_name:
+                leaks.append(f"duplicate non-dfn manifest symbol `lean_name` {lean_name!r}")
             else:
-                manifest_anon_by_name[ln] = expected
+                manifest_anon_by_name[lean_name] = expected
 
     # 2. Exact 1-to-1 parity for anonymous `<div data-algorithm>` hosts (keyed by `data-lean-name`).
-    for nm, actual in sorted(html_anon_divs.items()):
-        if nm not in manifest_anon_by_name:
-            leaks.append(f"HTML anonymous <div data-algorithm data-lean-name={nm!r}> is absent from manifest['symbols']")
-        elif actual != manifest_anon_by_name[nm]:
+    for name, actual in sorted(html_anon_divs.items()):
+        if name not in manifest_anon_by_name:
+            leaks.append(f"HTML anonymous <div data-algorithm data-lean-name={name!r}> is absent from manifest['symbols']")
+        elif actual != manifest_anon_by_name[name]:
             leaks.append(
-                f"HTML vs manifest mismatch on anonymous <div data-algorithm> {nm!r}: "
-                f"HTML={actual!r}, manifest={manifest_anon_by_name[nm]!r}"
+                f"HTML vs manifest mismatch on anonymous <div data-algorithm> {name!r}: "
+                f"HTML={actual!r}, manifest={manifest_anon_by_name[name]!r}"
             )
-    for nm, expected in sorted(manifest_anon_by_name.items()):
-        if nm not in html_anon_divs:
+    for name, expected in sorted(manifest_anon_by_name.items()):
+        if name not in html_anon_divs:
             leaks.append(
-                f"manifest non-dfn symbol {nm!r} expects data_lean_attrs={expected!r} with no matching anonymous <div data-algorithm> in HTML"
+                f"manifest non-dfn symbol {name!r} expects data_lean_attrs={expected!r} with no matching anonymous <div data-algorithm> in HTML"
             )
 
     if leaks:
