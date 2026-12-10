@@ -700,6 +700,7 @@ Lean-Namespace: Synthetic
         # Lean keyword variables `from` and `end` must be sanitized
         self.assertIn("from_", lean_code)
         self.assertIn("end_", lean_code)
+        self.assertIn("(sliceSub (_start := start) (_length := (end_ - start)) (s := s))", lean_code)
         self.assertIn("popNonBlank", lean_code)
         self.assertIn("def applyBumpWith", lean_code)
         self.assertIn("Bikeshed2Lean.replaceAt", lean_code)
@@ -2697,10 +2698,10 @@ class TestTier1AttributeRemovalInferences(unittest.TestCase):
             extra_meta="Lean-Namespace: Tier1Infer\n",
         )
         lean_code, manifest, _ = compile_spec_text(bs, source_name="tier1-infer.bs")
-        self.assertIn("def ValidChunks (measure : Nat) (input : String) : Prop :=", lean_code)
-        self.assertIn("def ValidChunksAndQuad (measure : Nat) (input : String) : Prop :=", lean_code)
-        self.assertIn("ValidChunks (measure - 2)", lean_code)
-        self.assertIn("measure = 2 ∧ ValidQuad input", lean_code)
+        self.assertIn("def ValidChunks (chunkMeasure : Nat) (input : String) : Prop :=", lean_code)
+        self.assertIn("def ValidChunksAndQuad (chunkMeasure : Nat) (input : String) : Prop :=", lean_code)
+        self.assertIn("ValidChunks (chunkMeasure - 2)", lean_code)
+        self.assertIn("chunkMeasure = 2 ∧ ValidQuad input", lean_code)
         self.assertIn("def isSup {α : Type} [BEq α] (big : List α) (small : List α) : Bool :=\n  isSub small big", lean_code)
         self.assertIn("def parseOuter (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String :=", lean_code)
         self.assertEqual(manifest["symbols"]["parse-outer"]["error_type"], "ParseErr")
@@ -4053,13 +4054,13 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
             self.assertNotIn("axiom ", challenge_text)
 
             expected_thms = [
-                "ThmDemo.isWideString_of_isTinyString",
-                "ThmDemo.isTinyString_copyText",
-                "ThmDemo.isTinyString_keepText",
-                "ThmDemo.isTinyString_wrapSingleton",
-                "ThmDemo.packTiny_all_isTinyByte",
-                "ThmDemo.unpackTiny_packTiny",
-                "ThmDemo.packTiny_unpackTiny",
+                "ThmDemo.tinyString_is_wideString",
+                "ThmDemo.copyText_preserves_tinyString",
+                "ThmDemo.keepText_preserves_tinyString",
+                "ThmDemo.wrapSingleton_preserves_tinyString",
+                "ThmDemo.packTiny_returns_tinyBytes",
+                "ThmDemo.unpackTiny_inverts_packTiny",
+                "ThmDemo.packTiny_inverts_unpackTiny",
                 "ThmDemo.checkedEmit_isTiny",
                 "ThmDemo.parseTok_zero_errors_iff_validTokString",
                 "ThmDemo.tok_unique",
@@ -4080,7 +4081,7 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
             # Challenge.lean emits per-theorem docstrings with normalized prose and anchor IDs.
             self.assertRegex(
                 challenge_text,
-                r"/-- Every tiny string is a wide string\.\nCompiled from `thm-demo\.bs`:L\d+ \(`#thm-sub`\)\. -/\npublic theorem isWideString_of_isTinyString",
+                r"/-- Every tiny string is a wide string\.\nCompiled from `thm-demo\.bs`:L\d+ \(`#thm-sub`\)\. -/\npublic theorem tinyString_is_wideString",
             )
             # Multi-<span> paragraph retains full enclosing <p> prose even for short <span> clauses,
             # while preferring the child <span>'s own `id`.
@@ -4095,7 +4096,7 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
 
             # Dependent proof witness from earlier sentence is threaded automatically.
             self.assertIn(
-                "public theorem unpackTiny_packTiny (input : TinyText) : ThmDemo.unpackTiny (ThmDemo.packTiny input) (packTiny_all_isTinyByte input) = input := by",
+                "public theorem unpackTiny_inverts_packTiny (input : TinyText) : ThmDemo.unpackTiny (ThmDemo.packTiny input) (packTiny_returns_tinyBytes input) = input := by",
                 challenge_text,
             )
             self.assertIn(
@@ -4241,7 +4242,7 @@ namespace ThmDemo
 
 public section
 
-theorem isWideString_of_isTinyString (s : String) (h : isTinyString s = true) :
+theorem tinyString_is_wideString (s : String) (h : isTinyString s = true) :
     isWideString s = true := by
   simp only [isTinyString, isWideString, isTinyRune, isWideRune,
     Bikeshed2Lean.StringLike.toChars_string, Bikeshed2Lean.CharLike.toNat_char,
@@ -4250,22 +4251,22 @@ theorem isWideString_of_isTinyString (s : String) (h : isTinyString s = true) :
   have := h c hc
   omega
 
-theorem isTinyString_copyText (s : String) (h : isTinyString s = true) :
+theorem copyText_preserves_tinyString (s : String) (h : isTinyString s = true) :
     isTinyString (copyText s) = true := by
   simpa [copyText] using h
 
-theorem isTinyString_keepText (s : String) (h : isTinyString s = true) :
+theorem keepText_preserves_tinyString (s : String) (h : isTinyString s = true) :
     isTinyString (keepText s) = true := by
   simpa [keepText] using h
 
-theorem isTinyString_wrapSingleton (s : String) (d : Char) (h : isTinyString s = true) :
+theorem wrapSingleton_preserves_tinyString (s : String) (d : Char) (h : isTinyString s = true) :
     ∀ t ∈ wrapSingleton s d, isTinyString t = true := by
   intro t ht
   simp only [wrapSingleton, List.mem_append, List.not_mem_nil, false_or, List.mem_singleton] at ht
   subst ht
   exact h
 
-theorem packTiny_all_isTinyByte (s : TinyText) :
+theorem packTiny_returns_tinyBytes (s : TinyText) :
     (packTiny s).all isTinyByte = true := by
   have h := s.valid
   simp only [packTiny, isTinyString, isTinyRune, isTinyByte,
@@ -4277,8 +4278,8 @@ theorem packTiny_all_isTinyByte (s : TinyText) :
   simp [UInt8.toNat_ofNat]
   omega
 
-theorem unpackTiny_packTiny (s : TinyText) :
-    unpackTiny (packTiny s) (packTiny_all_isTinyByte s) = s := by
+theorem unpackTiny_inverts_packTiny (s : TinyText) :
+    unpackTiny (packTiny s) (packTiny_returns_tinyBytes s) = s := by
   apply TinyText.ext
   have h := s.valid
   simp only [isTinyString, isTinyRune, Bikeshed2Lean.StringLike.toChars_string,
@@ -4301,7 +4302,7 @@ theorem unpackTiny_packTiny (s : TinyText) :
       rw [hu, Char.ofNat_toNat, ih htail]
   rw [hmap s.val.toList h, String.ofList_toList]
 
-theorem packTiny_unpackTiny (bs : List UInt8) (h : bs.all isTinyByte = true) :
+theorem packTiny_inverts_unpackTiny (bs : List UInt8) (h : bs.all isTinyByte = true) :
     packTiny (unpackTiny bs h) = bs := by
   simp only [packTiny, unpackTiny, String.toList_ofList, List.map_map]
   induction bs with
@@ -4439,15 +4440,35 @@ end ThmDemo
 <p>A <dfn export id="s-a" lean-type="Char">a rune</dfn> is U+0061.</p>
 <p>A <dfn export id="s-ab" lean-type="Char">ab rune</dfn> is U+0061 or U+0062.</p>
 """
-        # Missing, empty, and whitespace-containing `id` on `.theorem` containers and child items fail closed.
+        # Missing `id` on opted-in `.theorem` containers (direct or descendant) is synthesized
+        # automatically by Bikeshed as `theorem-<8hex>` and cited in Challenge.lean docstrings.
+        synth_cases = [
+            base_defs + '<p class="theorem" lean>Every <a>a rune</a> is an <a>ab rune</a>.</p></section>',
+            base_defs + '<div class="theorem"><ul><li lean>Every <a>a rune</a> is an <a>ab rune</a>.</li></ul></div></section>',
+            base_defs + '<p class="theorem"><span lean-name="sp_synth" lean-signature="True">Synthesized id on p.</span></p></section>',
+        ]
+        for body in synth_cases:
+            comp_synth = SpecCompiler(
+                content=make_spec(body, shortname="synth-id", extra_meta="Lean-Namespace: SynthId\n"),
+                source_name="synth-id.bs",
+            )
+            try:
+                comp_synth.compile()
+                ch_synth = comp_synth.render_challenge()
+            finally:
+                comp_synth.close()
+            self.assertRegex(
+                ch_synth,
+                r"Compiled from `synth-id\.bs`:L\d+ \(`#theorem-[0-9a-f]{8}`\)\.",
+                f"Expected synthesized theorem-<8hex> anchor for body={body!r}, got:\n{ch_synth}",
+            )
+
+        # Explicit empty and whitespace-containing `id` on `.theorem` containers and child items fail closed.
         bad_id_cases = [
-            (base_defs + '<p class="theorem" lean>Every <a>a rune</a> is an <a>ab rune</a>.</p></section>', "must have a non-empty 'id' attribute"),
             (base_defs + '<p class="theorem" id="" lean>Every <a>a rune</a> is an <a>ab rune</a>.</p></section>', "must have a non-empty 'id' attribute"),
             (base_defs + '<p class="theorem" id="   " lean>Every <a>a rune</a> is an <a>ab rune</a>.</p></section>', "must have a non-empty 'id' attribute"),
             (base_defs + '<p class="theorem" id="has space" lean>Every <a>a rune</a> is an <a>ab rune</a>.</p></section>', "must not contain whitespace, got 'has space'"),
-            (base_defs + '<div class="theorem"><ul><li lean>Every <a>a rune</a> is an <a>ab rune</a>.</li></ul></div></section>', "must have a non-empty 'id' attribute"),
             (base_defs + '<div class="theorem" id="div space"><ul><li lean>Every <a>a rune</a> is an <a>ab rune</a>.</li></ul></div></section>', "must not contain whitespace, got 'div space'"),
-            (base_defs + '<p class="theorem"><span lean-name="sp_missing" lean-signature="True">No id on p.</span></p></section>', "must have a non-empty 'id' attribute"),
             (base_defs + '<div class="theorem" id="ok-div"><ul><li id="bad li" lean-name="li_ws" lean-signature="True">Bad child id.</li></ul></div></section>', "must not contain whitespace, got 'bad li'"),
             (base_defs + '<p class="theorem" id="ok-p"><span id="bad sp" lean-name="sp_ws" lean-signature="True">Bad span id.</span></p></section>', "must not contain whitespace, got 'bad sp'"),
             (base_defs + '<p class="theorem" id="ok-p2"><span id="" lean-name="sp_empty" lean-signature="True">Empty span id.</span></p></section>', "must be non-empty"),
@@ -5265,7 +5286,7 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
         self.assertIn("let items := []", lean_code)
         self.assertIn("(Bikeshed2Lean.SeqLike.toList input).all isTinyOctet = true", lean_code)
         self.assertIn("(Bikeshed2Lean.SeqLike.toList (encodeTiny input)).all isTinyOctet = true", challenge_lean)
-        self.assertIn("decodeTiny (encodeTiny input) (encodeTiny_all_isTinyOctet input) = input", challenge_lean)
+        self.assertIn("decodeTiny (encodeTiny input) (encodeTiny_returns_tinyOctets input) = input", challenge_lean)
         self.assertIn("(precondition : (Bikeshed2Lean.SeqLike.toList input).all isTinyOctet = true)", challenge_lean)
         self.assertNotIn(": IdDemo.Queue", lean_code)
         self.assertIn("(simp_all +zetaDelta [ModeFlag.isNotFast, BEq.beq]; done)", lean_code)

@@ -1800,8 +1800,8 @@ class ImperativeCompiler:
             if in_loop_ret is not None and loop_state_vars is not None:
                 st_tuple = self._state_tuple(loop_state_vars, env)
                 if env.get("_skip_loop") == "1":
-                    return [f"Bikeshed2Lean.LoopStep.next ({st_tuple}, {env.get('_skip_n', '0')})"]
-                return [f"Bikeshed2Lean.LoopStep.next {st_tuple}"]
+                    return [f"Bikeshed2Lean.LoopStep.continue_ ({st_tuple}, {env.get('_skip_n', '0')})"]
+                return [f"Bikeshed2Lean.LoopStep.continue_ {st_tuple}"]
             if self.effect == "mut-self" and self.mut_self_var:
                 return [self._lookup_env_var(env, self.mut_self_var)]
             if self.effect == "mut-pos" and self.mut_pos_var:
@@ -1857,13 +1857,13 @@ class ImperativeCompiler:
                 raise CompileError("`continue` outside loop.", source=self.source, line=line)
             st_tuple = self._state_tuple(loop_state_vars, env)
             if env.get("_skip_loop") == "1":
-                return [f"Bikeshed2Lean.LoopStep.next ({st_tuple}, {env.get('_skip_n', '0')})"]
-            return [f"Bikeshed2Lean.LoopStep.next {st_tuple}"]
+                return [f"Bikeshed2Lean.LoopStep.continue_ ({st_tuple}, {env.get('_skip_n', '0')})"]
+            return [f"Bikeshed2Lean.LoopStep.continue_ {st_tuple}"]
 
         if k == "break":
             if self._while_rec is not None:
                 _, mvars, _, rty = self._while_rec
-                return [f"(Bikeshed2Lean.LoopOutcome.completed {self._state_tuple(mvars, env)} : Bikeshed2Lean.LoopOutcome ({rty}) _)"]
+                return [f"(Bikeshed2Lean.LoopOutcome.completed {self._state_tuple(mvars, env)} : Bikeshed2Lean.LoopOutcome _ ({rty}))"]
             if loop_state_vars is None:
                 raise CompileError("`break` outside loop.", source=self.source, line=line)
             st_tuple = self._state_tuple(loop_state_vars, env)
@@ -2693,6 +2693,7 @@ class ImperativeCompiler:
                 new_st = sanitize_ident(st_var)
                 env2 = dict(env)
                 env2[st_var] = new_st
+                env2[f"_field_val_{new_st}_{fsym.field_name}"] = rhs_c
                 lines = [f"let {new_st} := {{ {st_e} with {fsym.field_name} := {rhs_c} }}"]
                 lines.extend(self._compile_pure_seq(rest, env2, in_loop_ret=in_loop_ret, loop_state_vars=loop_state_vars))
                 return lines
@@ -2721,6 +2722,7 @@ class ImperativeCompiler:
             new_v = sanitize_ident(obj_var)
             env2 = dict(env)
             env2[obj_var] = new_v
+            env2[f"_field_val_{new_v}_{fld_name}"] = rhs_c
             lines = [f"let {new_v} := {{ {obj_e} with {fld_name} := {rhs_c} }}"]
             self._emit_alias_writeback(obj_var, new_v, env2, lines)
             lines.extend(self._compile_pure_seq(rest, env2, in_loop_ret=in_loop_ret, loop_state_vars=loop_state_vars))
@@ -3284,7 +3286,7 @@ class ImperativeCompiler:
                         target_var = val_toks[0].val
                         named_raw_vars[p_key] = val_toks[0].val
 
-        # Assemble arguments in `sym.params` order: [inj_expr] [ctx_params] [invariants] [non_ctx_params] [inv_pre_params]
+        # Assemble arguments in `sym.params` order: [inj_expr] [ctx_params] [invariants] [input] [named optional params] [named non-default proof params]
         ctx_names = {cp.name for cp in sym.context_params}
         args: list[str] = []
         if has_inv:
@@ -3299,41 +3301,114 @@ class ImperativeCompiler:
         exp_ps = [p for p in sym.params if not p.implicit and not p.instance and not is_proof_param(p) and p.name not in ctx_names]
         param_map: dict[str, str] = {}
         ty_map: dict[str, str] = {}
+        opt_param_vals: dict[str, str] = {}
+        use_named_opt = sym.manual is None and any(p.default is not None for p in exp_ps[1:])
         for pi, p in enumerate(exp_ps):
             if pi == 0:
                 args.append(in_expr)
                 param_map[p.name] = in_expr
                 ty_map[p.name] = p.type
+                opt_param_vals[p.name] = in_expr
                 continue
             pk = p.name.lower()
             if pk in named_vals:
-                ve = named_vals[pk]
-                if p.type.startswith("Option ") and not ve.startswith("some ") and not ve.startswith("(some ") and ve != "none":
-                    ve = f"(some ({ve}))"
-                args.append(ve)
-                param_map[p.name] = ve
+                ve_raw = named_vals[pk]
+                if p.type.startswith("Option ") and not ve_raw.startswith("some ") and not ve_raw.startswith("(some ") and ve_raw != "none":
+                    ve_opt = f"some {ve_raw}" if re.match(r"^[A-Za-z_][A-Za-z0-9_.']*$", ve_raw) else f"some ({ve_raw})"
+                    ve_pos = f"(some ({ve_raw}))"
+                else:
+                    ve_opt = ve_raw
+                    ve_pos = ve_raw
+                param_map[p.name] = ve_pos
                 ty_map[p.name] = p.type
+                opt_param_vals[p.name] = ve_opt
+                is_def = p.default is not None and ve_opt.strip() == p.default.strip()
+                if use_named_opt:
+                    if not is_def:
+                        args.append(f"({p.name} := {ve_opt})")
+                else:
+                    args.append(ve_pos)
             elif p.default is not None:
-                args.append(p.default)
                 param_map[p.name] = p.default
                 ty_map[p.name] = p.type
+                opt_param_vals[p.name] = p.default
+                if not use_named_opt:
+                    args.append(p.default)
             elif p.type.startswith("Option "):
-                args.append("none")
                 param_map[p.name] = "none"
                 ty_map[p.name] = p.type
+                opt_param_vals[p.name] = "none"
+                args.append(f"({p.name} := none)" if use_named_opt else "none")
             else:
-                args.append("default")
                 param_map[p.name] = "default"
                 ty_map[p.name] = p.type
+                opt_param_vals[p.name] = "default"
+                args.append(f"({p.name} := default)" if use_named_opt else "default")
         if has_inv:
             pre_ps: list[ParamSpec] = list(umeta.get("inv_pre_params") or [])
             sa_simp_defs: list[str] = list(umeta.get("inv_sa_simp_defs") or [])
             inv_sa_fn: str = str(umeta.get("inv_sa_fn") or (sa_simp_defs[0] if sa_simp_defs else ""))
+            inv_sa_states: set[str] = set(umeta.get("inv_sa_states") or [])
+            inv_sa_state_props: dict[str, str] = dict(umeta.get("inv_sa_state_props") or {})
+            inv_opt_state_param: str = str(umeta.get("inv_opt_state_param") or "")
             inv_struct_preds: list[str] = list(umeta.get("inv_struct_preds") or [])
             inv_struct_fn: str = str(umeta.get("inv_struct_fn") or "")
             inv_direct_preds: list[str] = list(umeta.get("inv_direct_preds") or [])
             inv_struct_deps: list[str] = list(umeta.get("inv_struct_deps") or [])
             inv_hyps: list[str] = [v for k, v in env.items() if k.startswith("_inv_hyp_")]
+            use_named_proofs = use_named_opt or any(pp.default is not None for pp in pre_ps)
+
+            def _emit_proof(pp: ParamSpec, proof_expr: str) -> None:
+                if use_named_proofs:
+                    cleaned = proof_expr[1:-1] if (proof_expr.startswith("(by ") and proof_expr.endswith(")")) else proof_expr
+                    args.append(f"({pp.name} := {cleaned})")
+                else:
+                    args.append(proof_expr)
+
+            def _extract_state_ctor(val: str) -> str | None:
+                s = val.strip()
+                while s.startswith("(") and s.endswith(")"):
+                    s = s[1:-1].strip()
+                m_c = re.match(r"^some\s+\(?(?:[A-Za-z_][A-Za-z0-9_']*\.)?\.?([A-Za-z_][A-Za-z0-9_']*)\)?$", s)
+                return m_c.group(1) if m_c else None
+
+            def _is_concrete_simp_arg(val: str) -> bool:
+                s = val.strip()
+                while s.startswith("(") and s.endswith(")"):
+                    s = s[1:-1].strip()
+                return s == "none" or s.startswith("some ") or s in ("true", "false")
+
+            def _entry_auto_trivial() -> bool:
+                if not inv_opt_state_param:
+                    return False
+                st_val = opt_param_vals.get(inv_opt_state_param, "")
+                if st_val.strip() == "none":
+                    return True
+                ctor = _extract_state_ctor(st_val)
+                if ctor is None:
+                    return False
+                if ctor not in inv_sa_states:
+                    return True
+                sa_prop = inv_sa_state_props.get(ctor, "")
+                m_eq = re.match(
+                    r"^([A-Za-z_][A-Za-z0-9_.']*)\s+env\.([A-Za-z_][A-Za-z0-9_']*)\s*=\s*(true|false)$",
+                    sa_prop.strip(),
+                )
+                if m_eq:
+                    pred_nm, env_fld, _ = m_eq.groups()
+                    psym = self.reg.by_local_name.get(pred_nm) or self.reg.by_lean_name.get(pred_nm)
+                    sf = (psym.unit_meta or {}).get("single_field_pred") if psym is not None else None
+                    if sf:
+                        passed_val = opt_param_vals.get(env_fld, "")
+                        m_var = re.match(r"^some\s+\(?([A-Za-z_][A-Za-z0-9_']*)\)?$", passed_val.strip())
+                        vnm = (
+                            m_var.group(1)
+                            if m_var
+                            else (passed_val.strip() if re.match(r"^[A-Za-z_][A-Za-z0-9_']*$", passed_val.strip()) else "")
+                        )
+                        if vnm and env.get(f"_field_val_{vnm}_{sf}", "").startswith("."):
+                            return True
+                return False
 
             def _entry_proof() -> str:
                 e_arms: list[str] = []
@@ -3363,23 +3438,31 @@ class ImperativeCompiler:
                 for pnm, aexpr in param_map.items():
                     goal = re.sub(rf"\b{re.escape(pnm)}\b", aexpr, goal)
                 if goal.startswith("Option.elim none "):
-                    args.append("trivial")
-                elif pp.name == "entryStateValid" and (inv_sa_fn or sa_simp_defs):
-                    args.append(_entry_proof())
-                elif goal.startswith("Option.elim (some ("):
+                    if pp.default != "by trivial":
+                        _emit_proof(pp, "trivial")
+                    continue
+                if pp.default == "by simp":
+                    referenced = [pnm for pnm in opt_param_vals if re.search(rf"\b{re.escape(pnm)}\b", pp.type)]
+                    if referenced and all(_is_concrete_simp_arg(opt_param_vals[pnm]) for pnm in referenced):
+                        continue
+                if pp.name == "entryStateValid":
+                    if pp.default == "by trivial" and _entry_auto_trivial():
+                        continue
+                    if inv_sa_fn or sa_simp_defs:
+                        _emit_proof(pp, _entry_proof())
+                        continue
+                if goal.startswith("Option.elim (some ("):
                     m_sv = re.match(r"^Option\.elim\s+\(some\s+\(([A-Za-z_][A-Za-z0-9_']*)\)\)", goal)
                     if m_sv and f"_inv_hyp_{m_sv.group(1)}" in env and f"_inv_stale_{m_sv.group(1)}" not in env:
-                        args.append(env[f"_inv_hyp_{m_sv.group(1)}"])
+                        _emit_proof(pp, env[f"_inv_hyp_{m_sv.group(1)}"])
                     elif inv_struct_fn and inv_struct_fn in pp.type:
-                        args.append(_inv_proof())
+                        _emit_proof(pp, _inv_proof())
                     else:
-                        args.append(self.expr.synthesize_call_proof_arg(pp.type, param_map, ty_map, env))
-                elif " = none → " in goal and goal.startswith("(some "):
-                    args.append("(by simp)")
+                        _emit_proof(pp, self.expr.synthesize_call_proof_arg(pp.type, param_map, ty_map, env))
                 elif inv_struct_fn and inv_struct_fn in pp.type:
-                    args.append(_inv_proof())
+                    _emit_proof(pp, _inv_proof())
                 else:
-                    args.append(self.expr.synthesize_call_proof_arg(pp.type, param_map, ty_map, env))
+                    _emit_proof(pp, self.expr.synthesize_call_proof_arg(pp.type, param_map, ty_map, env))
         return f"({fn} {' '.join(args)})", target_var
 
     def _try_compile_option_none_if(
@@ -4125,9 +4208,9 @@ class ImperativeCompiler:
         if direct_ret:
             ret_sig = f" : {ret_ty}"
         elif "_" not in state_ty:
-            ret_sig = f" : Bikeshed2Lean.LoopOutcome ({ret_ty}) ({state_ty})"
+            ret_sig = f" : Bikeshed2Lean.LoopOutcome ({state_ty}) ({ret_ty})"
         else:
-            ret_sig = f" : Bikeshed2Lean.LoopOutcome ({ret_ty}) _"
+            ret_sig = f" : Bikeshed2Lean.LoopOutcome _ ({ret_ty})"
         out.append(f"let rec {loop_fn} {' '.join(param_binders)}{ret_sig} :=")
         if cond_e == "true":
             out.extend("  " + ln for ln in body_lines)
@@ -4351,7 +4434,7 @@ class ImperativeCompiler:
                     args_s += " (by (try simp_all +zetaDelta); try omega)"
                 return [f"{lfn} {args_s}"]
             if in_loop_ret is not None and loop_state_vars is not None:
-                return [f"pure (Bikeshed2Lean.LoopStep.next {self._state_tuple(loop_state_vars, env)})"]
+                return [f"pure (Bikeshed2Lean.LoopStep.continue_ {self._state_tuple(loop_state_vars, env)})"]
             return ["pure ()"]
 
         st = stmts[0]
@@ -4415,14 +4498,14 @@ class ImperativeCompiler:
                 return [f"{lfn} {args_s}"]
             if loop_state_vars is None:
                 raise CompileError("`continue` outside loop in ParseM.", source=self.source, line=line)
-            return [f"pure (Bikeshed2Lean.LoopStep.next {self._state_tuple(loop_state_vars, env)})"]
+            return [f"pure (Bikeshed2Lean.LoopStep.continue_ {self._state_tuple(loop_state_vars, env)})"]
 
         if k == "break":
             if self._while_rec is not None:
                 _, mvars, direct_ret, rty = self._while_rec
                 if direct_ret:
                     return [f"pure {self._state_tuple(mvars, env)}"]
-                return [f"pure (Bikeshed2Lean.LoopOutcome.completed {self._state_tuple(mvars, env)} : Bikeshed2Lean.LoopOutcome ({rty}) _)"]
+                return [f"pure (Bikeshed2Lean.LoopOutcome.completed {self._state_tuple(mvars, env)} : Bikeshed2Lean.LoopOutcome _ ({rty}))"]
             if loop_state_vars is None:
                 raise CompileError("`break` outside loop in ParseM.", source=self.source, line=line)
             return [f"pure (Bikeshed2Lean.LoopStep.stop {self._state_tuple(loop_state_vars, env)})"]
@@ -5220,7 +5303,7 @@ class ImperativeCompiler:
             self._while_bound_inv = prev_bound
 
         if use_outcome:
-            ret_sig = f" : Bikeshed2Lean.ParseM {err_ty} (Bikeshed2Lean.LoopOutcome ({ret_ty}) ({state_ty}))" if "_" not in state_ty else f" : Bikeshed2Lean.ParseM {err_ty} (Bikeshed2Lean.LoopOutcome ({ret_ty}) _)"
+            ret_sig = f" : Bikeshed2Lean.ParseM {err_ty} (Bikeshed2Lean.LoopOutcome ({state_ty}) ({ret_ty}))" if "_" not in state_ty else f" : Bikeshed2Lean.ParseM {err_ty} (Bikeshed2Lean.LoopOutcome _ ({ret_ty}))"
             base_ret = f"pure (Bikeshed2Lean.LoopOutcome.completed {self._state_tuple(mut_vars, body_env)})"
         else:
             ret_sig = f" : Bikeshed2Lean.ParseM {err_ty} ({state_ty})" if "_" not in state_ty else f" : Bikeshed2Lean.ParseM {err_ty} _"
@@ -5289,7 +5372,7 @@ class ImperativeCompiler:
     # --- Monadic `StepM` (State-Machine) Compilation ---
 
     def _step_end_stmt(self) -> str:
-        return "pure (Bikeshed2Lean.LoopStep.next ())" if self._in_step_foreach else "pure ()"
+        return "pure (Bikeshed2Lean.LoopStep.continue_ ())" if self._in_step_foreach else "pure ()"
 
     def _stmts_mutate_env(self, stmts: list[Stmt]) -> bool:
         for st in stmts:
@@ -5493,7 +5576,7 @@ class ImperativeCompiler:
 
         if k == "continue":
             if self._in_step_foreach:
-                return ["pure (Bikeshed2Lean.LoopStep.next ())"]
+                return ["pure (Bikeshed2Lean.LoopStep.continue_ ())"]
             if end_return_env:
                 return [self._step_return_env_stmt(env, end_env_clauses, is_then_branch=branch_is_then, dite_hyp=branch_dite_hyp)]
             return ["pure ()"]
@@ -6688,6 +6771,8 @@ def compile_state_machine_algorithm(
 
         # 1. Emit `<driver>_stateAssert` (if any state carries leading `Assert:`)
         sa_fn = f"{driver_base}_stateAssert"
+        sa_states: list[str] = []
+        sa_state_props: dict[str, str] = {}
         if has_state_asserts:
             sa_ro = [p for p in inv_ro if re.search(rf"\b{re.escape(p.name)}\b", all_sa_text)]
             sa_ro_binders = "".join(f" ({p.name} : {p.type})" for p in sa_ro)
@@ -6699,7 +6784,9 @@ def compile_state_machine_algorithm(
                 ais = case_assert_infos.get(c_idx, [])
                 if ais:
                     non_trivial_states += 1
+                    sa_states.append(ctor)
                     prop_s = " ∧ ".join(f"({ai.prop})" if "→" in ai.prop or "∨" in ai.prop else ai.prop for ai in ais)
+                    sa_state_props[ctor] = prop_s
                     env_pat = "env" if re.search(r"\benv\b", prop_s) else "_"
                     lines.append(f"  | .{ctor}, {env_pat} => {prop_s}")
             if non_trivial_states < len(all_states):
@@ -7203,7 +7290,7 @@ def compile_state_machine_algorithm(
         lines.append(f"    ({h_init_proof})")
         lines.append("")
 
-        # Compute default injectable target expression (e.g. `(fun ctx x flag => subParser ctx x flag)`) for in-spec callers!
+        # Compute default injectable target expression (prefer `@fn` when no implicits/instances/context) for in-spec callers!
         default_inj_expr: str | None = None
         if inj_target_sym is not None:
             default_target = reg.ref_for_lean(inj_target_sym)
@@ -7211,13 +7298,21 @@ def compile_state_machine_algorithm(
             t_ctx_set = set(t_ctx)
             t_non_ctx = [p.name for p in inj_target_sym.params if not p.implicit and not p.instance and not is_proof_param(p) and p.name not in t_ctx_set]
             has_def_p = any(p.default is not None for p in inj_target_sym.params)
+            has_impl_or_inst = any(p.implicit or p.instance for p in inj_target_sym.params)
+            has_proof_p = any(is_proof_param(p) for p in inj_target_sym.params)
             inj_arity = (inj_pty or "").count("→")
             if t_ctx and inj_arity >= len(t_ctx) + len(t_non_ctx):
                 all_p = t_ctx + t_non_ctx
-                default_inj_expr = f"(fun {' '.join(all_p)} => {default_target} {' '.join(all_p)})" if has_def_p else default_target
+                if has_def_p and not has_impl_or_inst and not has_proof_p and inj_arity == len(all_p):
+                    default_inj_expr = f"@{default_target}"
+                else:
+                    default_inj_expr = f"(fun {' '.join(all_p)} => {default_target} {' '.join(all_p)})" if has_def_p else default_target
             elif has_def_p:
-                ctx_s = (" " + " ".join(t_ctx)) if t_ctx else ""
-                default_inj_expr = f"(fun {' '.join(t_non_ctx)} => {default_target}{ctx_s} {' '.join(t_non_ctx)})"
+                if not t_ctx and not has_impl_or_inst and not has_proof_p and inj_arity == len(t_non_ctx):
+                    default_inj_expr = f"@{default_target}"
+                else:
+                    ctx_s = (" " + " ".join(t_ctx)) if t_ctx else ""
+                    default_inj_expr = f"(fun {' '.join(t_non_ctx)} => {default_target}{ctx_s} {' '.join(t_non_ctx)})"
             elif t_ctx:
                 default_inj_expr = f"({default_target} {' '.join(t_ctx)})"
             else:
@@ -7245,6 +7340,9 @@ def compile_state_machine_algorithm(
         sym.unit_meta["inv_struct_preds"] = inv_struct_preds
         sym.unit_meta["inv_pre_params"] = inv_pre_params
         sym.unit_meta["inv_sa_fn"] = sa_fn if has_state_asserts else ""
+        sym.unit_meta["inv_sa_states"] = sa_states
+        sym.unit_meta["inv_sa_state_props"] = sa_state_props
+        sym.unit_meta["inv_opt_state_param"] = opt_state_p.name if opt_state_p is not None else ""
         sym.unit_meta["inv_sa_simp_defs"] = sa_simp_defs
         return lines
 
@@ -8183,6 +8281,14 @@ def compile_declarative_definition(
         sym.params = params
         sym.return_type = "Bool"
         sym.type = format_fn_type(params, "Bool")
+        if len(explicit_params(params)) == 1:
+            m_sf = re.match(
+                rf"^\(?[A-Za-z_][A-Za-z0-9_.']*\s+{re.escape(p_var)}\.([A-Za-z_][A-Za-z0-9_']*)\)?$",
+                cond_e.strip(),
+            )
+            if m_sf:
+                sym.unit_meta = dict(sym.unit_meta or {})
+                sym.unit_meta["single_field_pred"] = m_sf.group(1)
         binders = " ".join(p.to_lean_binder() for p in params)
         return [
             f"/-- Compiled from `{source}`:L{line} (`#{sym.id}`). -/",

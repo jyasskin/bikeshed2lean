@@ -69,7 +69,7 @@ def bumpBox (box : CounterBox) (val : Nat) : CounterBox :=
 /-- Compiled from `algorithms-effects001.bs`:L75 (`#drain-queue`). -/
 def drainQueue (queue : List Char) (consumer : Bikeshed2Lean.QueueConsumer Char Char Unit) : List Char :=
   let output := []
-  let rec loop output (queue : List Char) : Bikeshed2Lean.LoopOutcome (List Char) _ :=
+  let rec loop output (queue : List Char) : Bikeshed2Lean.LoopOutcome _ (List Char) :=
     if (!(queue.isEmpty)) then
       let queueResult := (consumer).run queue
       have := ((consumer).progress queue).1
@@ -78,7 +78,7 @@ def drainQueue (queue : List Char) (consumer : Bikeshed2Lean.QueueConsumer Char 
       let stepErr := queueResult.2.1
       let queue := queueResult.2.2
       if (stepErr.isNone) then
-        (Bikeshed2Lean.LoopOutcome.completed (output, queue) : Bikeshed2Lean.LoopOutcome (List Char) _)
+        (Bikeshed2Lean.LoopOutcome.completed (output, queue) : Bikeshed2Lean.LoopOutcome _ (List Char))
       else
         loop output queue
     else

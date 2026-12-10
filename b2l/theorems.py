@@ -69,6 +69,30 @@ def _lower_first(name: str) -> str:
     return name[0].lower() + name[1:]
 
 
+def _pred_noun_camel(sym: Symbol) -> str:
+    """Derive a lowerCamelCase noun phrase from a predicate/set symbol (e.g. 'digit rune' -> 'digitRune')."""
+    if sym.link_texts:
+        primary = sym.link_texts[0].strip()
+        if primary.lower().startswith("is ") and len(primary) > 3:
+            primary = primary[3:].strip()
+        derived = bs_lean.deriveLeanName(primary, "const")
+        if derived and derived != "unnamed":
+            return derived
+    stem = sym.local_name
+    if stem.startswith("is") and len(stem) > 2 and stem[2].isupper():
+        stem = stem[2:]
+    m_lead = re.match(r"^([A-Z]+)([A-Z][a-z].*)$", stem)
+    if m_lead:
+        return m_lead.group(1).lower() + m_lead.group(2)
+    if stem.isupper():
+        return stem.lower()
+    return _lower_first(stem)
+
+
+def _pluralize_noun(noun: str) -> str:
+    return noun if noun.endswith("s") else f"{noun}s"
+
+
 def _var_for_type(ty: str) -> str:
     leaf = ty.strip().split(".")[-1]
     if leaf == "String":
@@ -538,7 +562,7 @@ def _compile_prose_sentence(
         v = _var_for_type(carrier)
         pa = reg.ref_for_lean(sym_a)
         pb = reg.ref_for_lean(sym_b)
-        name = explicit_name or f"{sym_b.local_name}_of_{sym_a.local_name}"
+        name = explicit_name or f"{_pred_noun_camel(sym_a)}_is_{_pred_noun_camel(sym_b)}"
         sig = f"({v} : {carrier}) (inputValid : {pa} {v} = true) : {pb} {v} = true"
         return [make_thm(name, sig)]
 
@@ -590,7 +614,7 @@ def _compile_prose_sentence(
                     if seq_like_elem_type(ret_ty, reg) is not None
                     else f"({call_expr})"
                 )
-                name = explicit_name or f"{fn_sym.local_name}_all_{elem_pred.local_name}"
+                name = explicit_name or f"{fn_sym.local_name}_returns_{_pluralize_noun(_pred_noun_camel(elem_pred))}"
                 if _is_refined_type_of(p0_ty, in_sym, reg):
                     prop = f"{seq_call}.all {elem_pred_ref} = true"
                     sig = f"({v} : {p0_ty}) : {prop}"
@@ -635,7 +659,11 @@ def _compile_prose_sentence(
                 call_expr = f"{fn_ref} {' '.join(call_args)}"
                 elem_ty = ret_ty[5:].strip() if ret_ty.startswith("List ") else ""
                 item_expr = "item.val" if _needs_val_unwrap(elem_ty, ret_pred, reg) else "item"
-                name = explicit_name or f"{ret_pred.local_name}_{fn_sym.local_name}"
+                name = explicit_name or (
+                    f"{fn_sym.local_name}_preserves_{_pred_noun_camel(in_sym)}"
+                    if ret_pred.id == in_sym.id
+                    else f"{fn_sym.local_name}_returns_{_pluralize_noun(_pred_noun_camel(ret_pred))}"
+                )
                 sig = f"{' '.join(binders)} : ∀ item ∈ {call_expr}, {ret_pred_ref} {item_expr} = true"
                 out_thms.append(make_thm(name, sig))
             return out_thms
@@ -672,7 +700,11 @@ def _compile_prose_sentence(
                 fn_ref = reg.ref_for_lean(fn_sym)
                 call_expr = f"{fn_ref} {' '.join(call_args)}"
                 target = f"({call_expr}).val" if _needs_val_unwrap(ret_ty, ret_pred, reg) else f"({call_expr})"
-                name = explicit_name or f"{ret_pred.local_name}_{fn_sym.local_name}"
+                name = explicit_name or (
+                    f"{fn_sym.local_name}_preserves_{_pred_noun_camel(in_sym)}"
+                    if ret_pred.id == in_sym.id
+                    else f"{fn_sym.local_name}_returns_{_pred_noun_camel(ret_pred)}"
+                )
                 sig = f"{' '.join(binders)} : {ret_pred_ref} {target} = true"
                 out_thms.append(make_thm(name, sig))
             return out_thms
@@ -690,7 +722,7 @@ def _compile_prose_sentence(
         ret_pred_ref = reg.ref_for_lean(ret_pred)
         call_expr = f"{fn_ref} {' '.join(arg_names)}" if arg_names else fn_ref
         target = f"({call_expr}).val" if _needs_val_unwrap(ret_ty, ret_pred, reg) else f"({call_expr})"
-        name = explicit_name or f"{ret_pred.local_name}_{fn_sym.local_name}"
+        name = explicit_name or f"{fn_sym.local_name}_returns_{_pred_noun_camel(ret_pred)}"
         binder_str = " ".join(binders)
         sig = (f"{binder_str} : " if binder_str else ": ") + f"{ret_pred_ref} {target} = true"
         return [make_thm(name, sig)]
@@ -722,7 +754,7 @@ def _compile_prose_sentence(
             fn_ref = reg.ref_for_lean(fn_sym)
             call_expr = f"{fn_ref} {' '.join(arg_names)}" if arg_names else fn_ref
             target = f"({call_expr}).val" if _needs_val_unwrap(ret_ty, ret_pred, reg) else f"({call_expr})"
-            name = explicit_name or f"{ret_pred.local_name}_{fn_sym.local_name}"
+            name = explicit_name or f"{fn_sym.local_name}_returns_{_pred_noun_camel(ret_pred)}"
             binder_str = " ".join(binders)
             sig = (f"{binder_str} : " if binder_str else ": ") + f"{ret_pred_ref} {target} = true"
             out_thms.append(make_thm(name, sig))
@@ -789,7 +821,7 @@ def _compile_prose_sentence(
                     binders.append(f"({h_nm} : {expected_prop})")
                     out_args.append(h_nm)
 
-            thm_name = f"{outer_sym.local_name}_{inner_sym.local_name}"
+            thm_name = f"{outer_sym.local_name}_inverts_{inner_sym.local_name}"
             sig = f"{' '.join(binders)} : {outer_ref} {' '.join(out_args)} = {x_var}"
             return make_thm(thm_name, sig)
 
@@ -824,7 +856,7 @@ def _compile_prose_sentence(
             )
         x_var = _clean_binder_name(in_data[0].name)
         x_ty = in_data[0].type
-        name = explicit_name or f"{outer_sym.local_name}_{inner_sym.local_name}"
+        name = explicit_name or f"{outer_sym.local_name}_inverts_{inner_sym.local_name}"
         sig = f"({x_var} : {x_ty}) : {reg.ref_for_lean(outer_sym)} ({reg.ref_for_lean(inner_sym)} {x_var}) = {x_var}"
         return [make_thm(name, sig)]
 

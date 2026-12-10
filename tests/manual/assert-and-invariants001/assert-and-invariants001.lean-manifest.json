@@ -552,6 +552,9 @@
         "data-lean-kind": "predicate",
         "data-lean-module": "SynthInv.Generated",
         "data-lean-name": "SynthInv.ItemRec.hasRaw"
+      },
+      "unit_meta": {
+        "single_field_pred": "payload"
       }
     },
     "item-trim": {

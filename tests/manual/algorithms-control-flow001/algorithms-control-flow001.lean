@@ -46,9 +46,9 @@ def countDigits (input : String) : Nat :=
   let loopResult := Bikeshed2Lean.forEachLoop (input.toList) (fun ch total =>
     if (isDigitCp ch) then
       let total := total + 1
-      Bikeshed2Lean.LoopStep.next total
+      Bikeshed2Lean.LoopStep.continue_ total
     else
-      Bikeshed2Lean.LoopStep.next total
+      Bikeshed2Lean.LoopStep.continue_ total
   ) total
   match loopResult with
   | .earlyReturn value => value
@@ -59,7 +59,7 @@ def countDigits (input : String) : Nat :=
 def countdown (n : Nat) : Nat :=
   let rem := n
   let steps := 0
-  let rec loop (rem : Nat) (steps : Nat) : Bikeshed2Lean.LoopOutcome (Nat) (Nat × Nat) :=
+  let rec loop (rem : Nat) (steps : Nat) : Bikeshed2Lean.LoopOutcome (Nat × Nat) (Nat) :=
     if (rem > 0) then
       let rem := rem - 1
       let steps := steps + 1

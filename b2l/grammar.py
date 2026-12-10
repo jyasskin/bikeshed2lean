@@ -202,13 +202,16 @@ class GrammarCompiler:
         return has_subj_rule and has_counted_ref
 
     def register_measure_paragraph(self, p_el: Element, dfn_el: Element) -> None:
-        """Register a grammar measure paragraph, synthesizing `(measure : Nat)` on subject rules and `plus K` weights."""
+        """Register a grammar measure paragraph, synthesizing `(<measureParam> : Nat)` on subject rules and `plus K` weights."""
         frag = (dfn_el.get("id") or "").strip()
         if frag:
             self.measure_dfn_ids.add(frag)
             if frag in self.entries:
                 del self.entries[frag]
                 self.order_added = [sid for sid in self.order_added if sid != frag]
+        raw_measure = clean_ws(el_text(dfn_el, self.ignored))
+        derived_measure = bs_lean.deriveLeanName(raw_measure, "const") if raw_measure else ""
+        measure_param = sanitize_ident(derived_measure) if derived_measure and derived_measure != "unnamed" else "measure"
         toks = tokenize_inline(p_el, self.ignored)
         line = el_line(p_el)
         for sent in self._split_sentences(toks):
@@ -226,7 +229,7 @@ class GrammarCompiler:
             if subj_entry is None:
                 continue
             if not subj_entry.local_params:
-                subj_entry.local_params = [ParamSpec(name="measure", type="Nat")]
+                subj_entry.local_params = [ParamSpec(name=measure_param, type="Nat")]
             after_txt = " ".join(t.val.lower() for t in after_num if t.kind == "text")
             m_plus = re.search(r"\bplus\s+(\d+)\b", after_txt)
             if m_plus:

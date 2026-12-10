@@ -29,7 +29,7 @@ def packetEncoder (_unused : Pipe Char) (cp : Option Char) : FrameOut UInt8 :=
     else
       let (count, offset) := if (0x0080 ≤ cp.toNat && cp.toNat ≤ 0x07FF) then (1, (0xC0 : Nat)) else if (0x0800 ≤ cp.toNat && cp.toNat ≤ 0xFFFF) then (2, (0xE0 : Nat)) else (3, (0xF0 : Nat))
       let bytes := [UInt8.ofNat ((cp.toNat >>> (6 * count)) + offset)]
-      let rec loop (bytes : List UInt8) (count : Nat) : Bikeshed2Lean.LoopOutcome (FrameOut UInt8) (List UInt8 × Nat) :=
+      let rec loop (bytes : List UInt8) (count : Nat) : Bikeshed2Lean.LoopOutcome (List UInt8 × Nat) (FrameOut UInt8) :=
         if (count > 0) then
           let temp := (cp.toNat >>> (6 * (count - 1)))
           let bytes := (bytes ++ [(UInt8.ofNat ((0x80 : Nat) ||| (temp &&& (0x3F : Nat))))])

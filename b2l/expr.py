@@ -3066,6 +3066,13 @@ class ExprCompiler:
         ):
             segs = self._split_prep_args(arg_toks)
             if len(segs) >= 2:
+                use_named = (
+                    call_sym.manual is None
+                    and call_sym.id not in self.inject_overrides
+                    and len(segs) <= len(exp_ps)
+                    and len({p.name for p in exp_ps[: len(segs)]}) == len(segs)
+                    and all(bool(p.name) and p.name != "_" for p in exp_ps[: len(segs)])
+                )
                 for si, seg in enumerate(segs):
                     se = self.compile_expr(seg, env, line)
                     sty = self._infer_toks_type(seg, env, line)
@@ -3075,7 +3082,10 @@ class ExprCompiler:
                         else:
                             se, sty = self._coerce_narrowed_string_like(se, sty, exp_ps[si].type, env)
                             se, _ = self._coerce_seq_like(se, sty, exp_ps[si].type)
-                    args.append(se)
+                    if use_named:
+                        args.append(f"({exp_ps[si].name} := {se})")
+                    else:
+                        args.append(se)
                 args.extend(self._trailing_local_default_args(call_sym, len(segs)))
                 return f"({self._fn_name_for(call_sym)} {' '.join(args)})"
 

@@ -24,9 +24,9 @@ def filterValidWith (isAllowed : Char → Bool) (input : String) : String :=
   let loopResult := Bikeshed2Lean.forEachLoop (input.toList) (fun ch out =>
     if (isAllowed ch) then
       let out := (out.push (ch))
-      Bikeshed2Lean.LoopStep.next out
+      Bikeshed2Lean.LoopStep.continue_ out
     else
-      Bikeshed2Lean.LoopStep.next out
+      Bikeshed2Lean.LoopStep.continue_ out
   ) out
   match loopResult with
   | .earlyReturn value => value
@@ -43,9 +43,9 @@ def countAlpha (input : String) : Nat :=
   let loopResult := Bikeshed2Lean.forEachLoop (input.toList) (fun ch count =>
     if (isAlphaCp ch) then
       let count := count + 1
-      Bikeshed2Lean.LoopStep.next count
+      Bikeshed2Lean.LoopStep.continue_ count
     else
-      Bikeshed2Lean.LoopStep.next count
+      Bikeshed2Lean.LoopStep.continue_ count
   ) count
   match loopResult with
   | .earlyReturn value => value

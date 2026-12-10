@@ -15,7 +15,7 @@ namespace Bikeshed2Lean
 
 /-- Outcome of executing a `for`-each or `while` loop that may return early
     from the enclosing algorithm. -/
-inductive LoopOutcome (Ret State : Type) where
+inductive LoopOutcome (State Ret : Type) where
   /-- The loop exited early via a `return` statement inside its body. -/
   | earlyReturn (value : Ret)
   /-- The loop finished normally (either reaching the end or via `break`), yielding updated state. -/
@@ -25,7 +25,7 @@ inductive LoopOutcome (Ret State : Type) where
 /-- Step outcome returned by a single iteration of a structured `for each` loop. -/
 inductive LoopStep (State Ret : Type) where
   /-- Proceed to the next iteration with updated loop state (`continue`). -/
-  | next (state : State)
+  | continue_ (state : State)
   /-- Exit the loop normally with the current state (`break`). -/
   | stop (state : State)
   /-- Exit both the loop and the enclosing algorithm immediately (`return value`). -/
@@ -34,49 +34,49 @@ inductive LoopStep (State Ret : Type) where
 /-- Total structural `for each` loop combinator over a list. -/
 def forEachLoop {Elem State Ret : Type} (items : List Elem)
     (body : Elem → State → LoopStep State Ret) (state : State) :
-    LoopOutcome Ret State :=
+    LoopOutcome State Ret :=
   match items with
   | [] => .completed state
   | item :: rest =>
       match body item state with
-      | .next nextState => forEachLoop rest body nextState
+      | .continue_ nextState => forEachLoop rest body nextState
       | .stop finalState => .completed finalState
       | .ret value => .earlyReturn value
 
 /-- Total monadic `for each` loop combinator over a list. -/
 def forEachLoopM {m : Type → Type} [Monad m] {Elem State Ret : Type}
     (items : List Elem) (body : Elem → State → m (LoopStep State Ret)) (state : State) :
-    m (LoopOutcome Ret State) :=
+    m (LoopOutcome State Ret) :=
   match items with
   | [] => pure (.completed state)
   | item :: rest => do
       match ← body item state with
-      | .next nextState => forEachLoopM rest body nextState
+      | .continue_ nextState => forEachLoopM rest body nextState
       | .stop finalState => pure (.completed finalState)
       | .ret value => pure (.earlyReturn value)
 
-/-- Auxiliary structural `for each` loop combinator supporting skipping `skipCount`
+/-- Recursive structural `for each` loop combinator supporting skipping `skipCount`
     subsequent items while tracking the zero-based item index. -/
-def forEachSkipLoopAux {Elem State Ret : Type}
+def forEachSkipLoopWithSkip {Elem State Ret : Type}
     (body : Nat → Elem → State → LoopStep (State × Nat) Ret) :
-    List Elem → Nat → Nat → State → LoopOutcome Ret State
+    List Elem → Nat → Nat → State → LoopOutcome State Ret
   | [], _, _, state => .completed state
   | _ :: rest, index, skipCount + 1, state =>
-      forEachSkipLoopAux body rest (index + 1) skipCount state
+      forEachSkipLoopWithSkip body rest (index + 1) skipCount state
   | item :: rest, index, 0, state =>
       match body index item state with
-      | .next (nextState, skipCount) =>
-          forEachSkipLoopAux body rest (index + 1) skipCount nextState
+      | .continue_ (nextState, skipCount) =>
+          forEachSkipLoopWithSkip body rest (index + 1) skipCount nextState
       | .stop (finalState, _) => .completed finalState
       | .ret value => .earlyReturn value
 
 /-- Total indexed `for each` loop combinator starting at index `0`.
-Each iteration returns `(nextState, skipCount)` inside `LoopStep.next` to advance past
+Each iteration returns `(nextState, skipCount)` inside `LoopStep.continue_` to advance past
 `skipCount` following items (for spec steps like "skip the next two bytes"). -/
 def forEachSkipLoop {Elem State Ret : Type} (items : List Elem)
     (body : Nat → Elem → State → LoopStep (State × Nat) Ret) (state : State) :
-    LoopOutcome Ret State :=
-  forEachSkipLoopAux body items 0 0 state
+    LoopOutcome State Ret :=
+  forEachSkipLoopWithSkip body items 0 0 state
 
 /-- Progress-carrying stateful queue consumer: consumes from an input queue `List InElem`,
     produces output items `List OutElem`, optionally reports an error/signal `Option Err`,
@@ -91,13 +91,13 @@ structure QueueConsumer (InElem OutElem Err : Type) where
 
 /-! ## Indexed Collection with Proven Monotonicity & Progress -/
 
-/-- Auxiliary accumulator collecting consecutive elements from `items` starting at
+/-- Recursive accumulator collecting consecutive elements from `items` starting at
     `position` while `pred` holds, returning `(collected, nextPosition)`. -/
-def collectWhileAux {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+def collectWhileLoop {Elem : Type} (pred : Elem → Bool) (items : List Elem)
     (position : Nat) (result : List Elem) : List Elem × Nat :=
   if inBounds : position < items.length then
     if pred items[position] then
-      collectWhileAux pred items (position + 1) (result ++ [items[position]])
+      collectWhileLoop pred items (position + 1) (result ++ [items[position]])
     else
       (result, position)
   else
@@ -108,16 +108,16 @@ decreasing_by omega
 /-- Collect consecutive elements from `items` starting at `position` while `pred` holds. -/
 def collectWhile {Elem : Type} (pred : Elem → Bool) (items : List Elem) (position : Nat) :
     List Elem × Nat :=
-  collectWhileAux pred items position []
+  collectWhileLoop pred items position []
 
-/-- `collectWhileAux` never moves the position backward. -/
-theorem collectWhileAux_ge {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+/-- `collectWhileLoop` never moves the position backward. -/
+theorem collectWhileLoop_ge {Elem : Type} (pred : Elem → Bool) (items : List Elem)
     (position : Nat) (result : List Elem) :
-    position ≤ (collectWhileAux pred items position result).2 := by
-  unfold collectWhileAux
+    position ≤ (collectWhileLoop pred items position result).2 := by
+  unfold collectWhileLoop
   split
   · split
-    · have nextBound := collectWhileAux_ge pred items (position + 1) (result ++ [items[position]])
+    · have nextBound := collectWhileLoop_ge pred items (position + 1) (result ++ [items[position]])
       omega
     · exact Nat.le_refl _
   · exact Nat.le_refl _
@@ -127,37 +127,37 @@ decreasing_by omega
 /-- `collectWhile` never moves the position backward. -/
 theorem collectWhile_ge {Elem : Type} (pred : Elem → Bool) (items : List Elem) (position : Nat) :
     position ≤ (collectWhile pred items position).2 :=
-  collectWhileAux_ge pred items position []
+  collectWhileLoop_ge pred items position []
 
-/-- `collectWhileAux` strictly advances the position whenever the starting element satisfies `pred`. -/
-theorem collectWhileAux_gt_of_pred {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+/-- `collectWhileLoop` strictly advances the position whenever the starting element satisfies `pred`. -/
+theorem collectWhileLoop_gt_of_pred {Elem : Type} (pred : Elem → Bool) (items : List Elem)
     (position : Nat) (result : List Elem)
     (inBounds : position < items.length) (predTrue : pred items[position] = true) :
-    position < (collectWhileAux pred items position result).2 := by
-  unfold collectWhileAux
+    position < (collectWhileLoop pred items position result).2 := by
+  unfold collectWhileLoop
   simp only [inBounds, ↓reduceDIte, predTrue, ↓reduceIte]
-  have nextBound := collectWhileAux_ge pred items (position + 1) (result ++ [items[position]])
+  have nextBound := collectWhileLoop_ge pred items (position + 1) (result ++ [items[position]])
   omega
 
 /-- `collectWhile` strictly advances the position whenever the starting element satisfies `pred`. -/
 theorem collectWhile_gt_of_pred {Elem : Type} (pred : Elem → Bool) (items : List Elem)
     (position : Nat) (inBounds : position < items.length) (predTrue : pred items[position] = true) :
     position < (collectWhile pred items position).2 :=
-  collectWhileAux_gt_of_pred pred items position [] inBounds predTrue
+  collectWhileLoop_gt_of_pred pred items position [] inBounds predTrue
 
-/-- Whenever `collectWhileAux` stops before the end of `items`, the stopping element fails `pred`. -/
-theorem collectWhileAux_stop {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+/-- Whenever `collectWhileLoop` stops before the end of `items`, the stopping element fails `pred`. -/
+theorem collectWhileLoop_stop {Elem : Type} (pred : Elem → Bool) (items : List Elem)
     (position : Nat) (result : List Elem)
-    (stopInBounds : (collectWhileAux pred items position result).2 < items.length) :
-    pred items[(collectWhileAux pred items position result).2] = false := by
-  unfold collectWhileAux at stopInBounds ⊢
+    (stopInBounds : (collectWhileLoop pred items position result).2 < items.length) :
+    pred items[(collectWhileLoop pred items position result).2] = false := by
+  unfold collectWhileLoop at stopInBounds ⊢
   split at stopInBounds
   · rename_i posInBounds
     simp only [posInBounds, ↓reduceDIte]
     split at stopInBounds
     · rename_i predHolds
       simp only [predHolds, ↓reduceIte]
-      exact collectWhileAux_stop pred items (position + 1) (result ++ [items[position]]) stopInBounds
+      exact collectWhileLoop_stop pred items (position + 1) (result ++ [items[position]]) stopInBounds
     · rename_i predFails
       simp only [predFails]
       exact Bool.eq_false_iff.mpr predFails
@@ -170,16 +170,16 @@ decreasing_by omega
 theorem collectWhile_stop {Elem : Type} (pred : Elem → Bool) (items : List Elem) (position : Nat)
     (stopInBounds : (collectWhile pred items position).2 < items.length) :
     pred items[(collectWhile pred items position).2] = false :=
-  collectWhileAux_stop pred items position [] stopInBounds
+  collectWhileLoop_stop pred items position [] stopInBounds
 
-/-- `collectWhileAux` never advances past `items.length`. -/
-theorem collectWhileAux_le_len {Elem : Type} (pred : Elem → Bool) (items : List Elem)
+/-- `collectWhileLoop` never advances past `items.length`. -/
+theorem collectWhileLoop_le_len {Elem : Type} (pred : Elem → Bool) (items : List Elem)
     (position : Nat) (result : List Elem) (posLeLength : position ≤ items.length) :
-    (collectWhileAux pred items position result).2 ≤ items.length := by
-  unfold collectWhileAux
+    (collectWhileLoop pred items position result).2 ≤ items.length := by
+  unfold collectWhileLoop
   split
   · split
-    · exact collectWhileAux_le_len pred items (position + 1) (result ++ [items[position]]) (by omega)
+    · exact collectWhileLoop_le_len pred items (position + 1) (result ++ [items[position]]) (by omega)
     · exact posLeLength
   · exact posLeLength
 termination_by items.length - position
@@ -189,7 +189,7 @@ decreasing_by omega
 theorem collectWhile_le_len {Elem : Type} (pred : Elem → Bool) (items : List Elem) (position : Nat)
     (posLeLength : position ≤ items.length) :
     (collectWhile pred items position).2 ≤ items.length :=
-  collectWhileAux_le_len pred items position [] posLeLength
+  collectWhileLoop_le_len pred items position [] posLeLength
 
 /-! ## Polymorphic Sequence Helpers -/
 
@@ -305,21 +305,21 @@ def stripLeading {Elem : Type} [BEq Elem] (target : Elem) : List Elem → List E
 def stripLeadingChar (char : Char) (input : String) : String :=
   String.ofList (stripLeading char input.toList)
 
-/-- Auxiliary helper replacing consecutive runs of elements matching `pred` with a single `replacement`. -/
-def collapseRunsAux {Elem : Type} (pred : Elem → Bool) (replacement : Elem) (inRun : Bool) :
+/-- Recursive helper replacing consecutive runs of elements matching `pred` with a single `replacement`. -/
+def collapseRunsLoop {Elem : Type} (pred : Elem → Bool) (replacement : Elem) (inRun : Bool) :
     List Elem → List Elem
   | [] => []
   | item :: rest =>
       if pred item then
-        if inRun then collapseRunsAux pred replacement true rest
-        else replacement :: collapseRunsAux pred replacement true rest
+        if inRun then collapseRunsLoop pred replacement true rest
+        else replacement :: collapseRunsLoop pred replacement true rest
       else
-        item :: collapseRunsAux pred replacement false rest
+        item :: collapseRunsLoop pred replacement false rest
 
 /-- Replace every consecutive run of elements satisfying `pred` with a single `replacement`. -/
 def collapseRuns {Elem : Type} (pred : Elem → Bool) (replacement : Elem) (items : List Elem) :
     List Elem :=
-  collapseRunsAux pred replacement false items
+  collapseRunsLoop pred replacement false items
 
 /-- Replace every adjacent pair `(firstTarget, secondTarget)` with a single `replacement`. -/
 def replacePair {Elem : Type} [BEq Elem] (firstTarget secondTarget replacement : Elem) :
@@ -477,28 +477,28 @@ def decDigitChar (num : Nat) : Char :=
 exceeds the decimal digit count of `num`). Structural recursion on `remainingDigits` lets Lean's
 compile-time evaluator reduce decimal formatting directly inside `decide` and `rfl` proofs
 without needing internal stdlib imports. -/
-def natToDecListAux : Nat → Nat → List Char
+def natToDecListLoop : Nat → Nat → List Char
   | 0, num => [decDigitChar (num % 10)]
   | remainingDigits + 1, num =>
     if num < 10 then
       [decDigitChar num]
     else
-      natToDecListAux remainingDigits (num / 10) ++ [decDigitChar (num % 10)]
+      natToDecListLoop remainingDigits (num / 10) ++ [decDigitChar (num % 10)]
 
 /-- Format a natural number in shortest decimal as a `List Char`. -/
 def natToDecList (num : Nat) : List Char :=
-  natToDecListAux (num + 1) num
+  natToDecListLoop (num + 1) num
 
 /-- Format a natural number in shortest lowercase hexadecimal as a `List Char`. -/
-def natToLowerHexAux (num : Nat) : List Char :=
+def natToLowerHexLoop (num : Nat) : List Char :=
   if num < 16 then
     [lowerHexDigitChar num]
   else
-    natToLowerHexAux (num / 16) ++ [lowerHexDigitChar (num % 16)]
+    natToLowerHexLoop (num / 16) ++ [lowerHexDigitChar (num % 16)]
 
 /-- Format a natural number in shortest lowercase hexadecimal as a `String`. -/
 def natToLowerHex (num : Nat) : String :=
-  String.ofList (natToLowerHexAux num)
+  String.ofList (natToLowerHexLoop num)
 
 /-- Replace the element at 0-based `index` in `items` with `value` (no-op if out of bounds). -/
 def replaceAt {Elem : Type} (items : List Elem) (index : Nat) (value : Elem) : List Elem :=
@@ -553,10 +553,10 @@ theorem lowerHexDigitChar_toNat_le (num : Nat) (boundProof : num < 16) :
     simp [Char.ofNat, validChar, Char.ofNatAux, Char.toNat]
     omega
 
-/-- Every character produced by `natToLowerHexAux` has numeric code value at most `0x7F`. -/
-theorem natToLowerHexAux_toNat_le (num : Nat) :
-    ∀ char ∈ natToLowerHexAux num, char.toNat ≤ 0x7F := by
-  unfold natToLowerHexAux
+/-- Every character produced by `natToLowerHexLoop` has numeric code value at most `0x7F`. -/
+theorem natToLowerHexLoop_toNat_le (num : Nat) :
+    ∀ char ∈ natToLowerHexLoop num, char.toNat ≤ 0x7F := by
+  unfold natToLowerHexLoop
   split
   · rename_i isSingleDigit
     intro char charMem
@@ -567,7 +567,7 @@ theorem natToLowerHexAux_toNat_le (num : Nat) :
     intro char charMem
     simp only [List.mem_append, List.mem_singleton] at charMem
     rcases charMem with inPrefix | rfl
-    · exact natToLowerHexAux_toNat_le (num / 16) char inPrefix
+    · exact natToLowerHexLoop_toNat_le (num / 16) char inPrefix
     · exact lowerHexDigitChar_toNat_le (num % 16) (Nat.mod_lt num (by decide))
 termination_by num
 
@@ -578,27 +578,27 @@ private theorem decDigitChar_toNat_le (num : Nat) : (decDigitChar num).toNat ≤
   simp [Char.ofNat, validChar, Char.ofNatAux, Char.toNat]
   omega
 
-private theorem natToDecListAux_toNat_le :
-    ∀ (remainingDigits num : Nat), ∀ char ∈ natToDecListAux remainingDigits num, char.toNat ≤ 0x7F
+private theorem natToDecListLoop_toNat_le :
+    ∀ (remainingDigits num : Nat), ∀ char ∈ natToDecListLoop remainingDigits num, char.toNat ≤ 0x7F
   | 0, num, char, charMem => by
-    simp only [natToDecListAux, List.mem_singleton] at charMem
+    simp only [natToDecListLoop, List.mem_singleton] at charMem
     rw [charMem]
     exact decDigitChar_toNat_le (num % 10)
   | remainingDigits + 1, num, char, charMem => by
-    simp only [natToDecListAux] at charMem
+    simp only [natToDecListLoop] at charMem
     split at charMem
     · simp only [List.mem_singleton] at charMem
       rw [charMem]
       exact decDigitChar_toNat_le num
     · simp only [List.mem_append, List.mem_singleton] at charMem
       rcases charMem with inPrefix | rfl
-      · exact natToDecListAux_toNat_le remainingDigits (num / 10) char inPrefix
+      · exact natToDecListLoop_toNat_le remainingDigits (num / 10) char inPrefix
       · exact decDigitChar_toNat_le (num % 10)
 
 /-- Every character produced by `natToDecList` has numeric code value at most `0x7F`. -/
 theorem natToDecList_toNat_le (num : Nat) :
     ∀ char ∈ natToDecList num, char.toNat ≤ 0x7F :=
-  natToDecListAux_toNat_le (num + 1) num
+  natToDecListLoop_toNat_le (num + 1) num
 
 /-- Encode a single `Char` as 1 (BMP) or 2 (supplementary) UTF-16 code units. -/
 def charToUTF16Units (char : Char) : List UInt16 :=
@@ -622,21 +622,21 @@ def singleUTF16CodeUnitToChar (unit : UInt16) : Char :=
 /-- Decode a sequence of UTF-16 code units into a list of `Char`s,
     combining valid high/low lead-trail code-unit pairs and mapping unpaired
     `0xD800..0xDFFF` units to `U+FFFD`. -/
-def fromUTF16CodeUnitsAux : List UInt16 → List Char
+def fromUTF16CodeUnitsLoop : List UInt16 → List Char
   | [] => []
   | leadUnit :: trailUnit :: rest =>
       let leadCode := leadUnit.toNat
       let trailCode := trailUnit.toNat
       if 0xD800 ≤ leadCode && leadCode ≤ 0xDBFF && 0xDC00 ≤ trailCode && trailCode ≤ 0xDFFF then
         let codePoint := 0x10000 + ((leadCode - 0xD800) <<< 10) + (trailCode - 0xDC00)
-        Char.ofNat codePoint :: fromUTF16CodeUnitsAux rest
+        Char.ofNat codePoint :: fromUTF16CodeUnitsLoop rest
       else
-        singleUTF16CodeUnitToChar leadUnit :: fromUTF16CodeUnitsAux (trailUnit :: rest)
+        singleUTF16CodeUnitToChar leadUnit :: fromUTF16CodeUnitsLoop (trailUnit :: rest)
   | [unit] => [singleUTF16CodeUnitToChar unit]
 
 /-- Decode a sequence of UTF-16 code units (`List UInt16`) into a Lean `String`. -/
 def fromUTF16CodeUnits (codeUnits : List UInt16) : String :=
-  String.ofList (fromUTF16CodeUnitsAux codeUnits)
+  String.ofList (fromUTF16CodeUnitsLoop codeUnits)
 
 end Bikeshed2Lean
 

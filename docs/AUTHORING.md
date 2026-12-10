@@ -335,7 +335,7 @@ When a build fails, the failing stage tells you who acts and which escape hatch 
 
 | Stage & Owner | Command | Typical Failures | Fix / Escape Hatch |
 | --- | --- | --- | --- |
-| **1. HTML build** *(Spec editor)* | `bikeshed spec <spec>.bs <spec>.html` | Unknown `lean-*` typo, invalid [`lean-kind`](#41-valid-author-input-attributes)/[`lean-effect`](#41-valid-author-input-attributes), `Lean-Root`/`Lean-Import` syntax error, scoped `lean-params`/`lean-type` without `lean-kind`, invalid `lean-signature`, missing or invalid `id` on an opted-in `.theorem`. | Fix attribute spelling/placement or metadata; Bikeshed never runs Lean. |
+| **1. HTML build** *(Spec editor)* | `bikeshed spec <spec>.bs <spec>.html` | Unknown `lean-*` typo, invalid [`lean-kind`](#41-valid-author-input-attributes)/[`lean-effect`](#41-valid-author-input-attributes), `Lean-Root`/`Lean-Import` syntax error, scoped `lean-params`/`lean-type` without `lean-kind`, invalid `lean-signature`, empty or whitespace-containing `id` on an opted-in `.theorem`. | Fix attribute spelling/placement or metadata; Bikeshed never runs Lean. |
 | **2. Compiler & HTML check** *(Spec editor)* | `lake --dir lean env bikeshed2lean --input <spec>.bs [--check]` | Exit `1` (`CompileError: <file>:<line>: ...`): unrecognized prose/step/invariant/theorem, unresolved link, missing [`Termination:` note](#31-termination-notes), missing normative citation for `Lean-Import`, HTML/manifest mismatch, or `--check` drift. | Fix links or add a `Termination:` note; use `lean-ignore`, `lean-manual` ([`Prelude.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout)), or `lean-name` + `lean-signature`; re-run without `--check` on drift. |
 | **3. Lean typecheck** *(Proof engineer)* | `lake --dir lean build` | Type mismatch, unprovable `Assert:` / termination step, or any Lean warning (`warningAsError = true`). | Add a `lean-type` / `lean-ret` / `lean-params` hint, adjust [`Prelude.lean` / `Spec.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout), or fix the warning. |
 | **4. Proof audit** *(Proof engineer)* | `(cd lean && lake comparator)` | Exit `1`: theorem statement mismatch between `Challenge.lean` and [`Solution.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout), forbidden axiom, or `sorry` in `Solution.lean`. Exit `2`: missing `lean/lake-manifest.json` or `bubblewrap` unavailable. | Align `Solution.lean` theorem statements verbatim with `Challenge.lean` and finish proofs cleanly. On exit `2`, see the [Section 3.3 note](#33-normative-theorem-blocks-challengelean-and-lake-comparator). |
@@ -1350,7 +1350,7 @@ Building on `digit rune` and `alnum rune` from [Section 2.3](#23-set):
 
    namespace Widget
 
-   public theorem isAlnumRune_of_isDigitRune (char : Char) (inputValid : isDigitRune char = true) :
+   public theorem digitRune_is_alnumRune (char : Char) (inputValid : isDigitRune char = true) :
        isAlnumRune char = true := by
      simp [isAlnumRune, inputValid]
 
@@ -1376,7 +1376,7 @@ Building on `digit rune` and `alnum rune` from [Section 2.3](#23-set):
      "challenge_module": "Widget.Challenge",
      "solution_module": "Widget.Solution",
      "theorem_names": [
-       "Widget.isAlnumRune_of_isDigitRune"
+       "Widget.digitRune_is_alnumRune"
      ],
      "permitted_axioms": [
        "propext",
@@ -1391,26 +1391,25 @@ Building on `digit rune` and `alnum rune` from [Section 2.3](#23-set):
 #### Theorem Compilation Rules
 
 Opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean-signature` on `<p class="theorem">`, `<div class="theorem">`, or child `<li>` / `<p>` / `<span>` items.
-Every opted-in `.theorem` container (whether opted in directly or via a child item) must carry a non-empty, whitespace-free `id` attribute
-so `Challenge.lean` docstrings can cite a stable anchor
-(unannotated `.theorem` blocks and `Theorem:` shorthand do not require an `id`,
-and child `<li>` / `<p>` / `<span>` items inherit the container `id` unless they define their own):
+When a `.theorem` container omits an explicit `id`, Bikeshed automatically synthesizes a content-hashed `theorem-<hash>` `id` (like `.example`), which changes whenever the theorem's wording changes;
+give the theorem an explicit `id` (non-empty and whitespace-free) if links to it should survive wording edits,
+and child `<li>` / `<p>` / `<span>` items inherit the container `id` unless they define their own:
 
 - **Prose compilation (primary path):**
-  `bikeshed2lean` compiles natural-language theorem prose directly into `public theorem ... := by sorry` obligations in `<NS>/Challenge.lean`:
-  - **Subtype containment:** `Every <a>A</a> is a(n) <a>B</a>.`
-  - **Input-refinement preservation** (single or multi-function `or`/`and` lists):
-    `Applying <a>f1</a>, <a>f2</a>, or <a>f3</a> to a(n) <a>A</a> returns a(n) <a>B</a>.`,
-    list-element preservation (`on any delimiter <a>D</a> returns a <a>list</a> of <a>B</a>s`),
-    and sequence-element preservation (`returns a <a>S</a> whose <a>items</a> are all <a>P</a>`).
+  `bikeshed2lean` compiles natural-language theorem prose directly into `public theorem ... := by sorry` obligations in `<NS>/Challenge.lean` using short-sentence auto-generated names (unless overridden with `lean-name`):
+  - **Subtype containment:** `Every <a>A</a> is a(n) <a>B</a>.` → `<lowerCamel(A)>_is_<lowerCamel(B)>` (e.g., `digitRune_is_alnumRune`).
+  - **Input-refinement preservation and predicate returns** (single or multi-function `or`/`and` lists):
+    `Applying <a>f1</a>, <a>f2</a>, or <a>f3</a> to a(n) <a>A</a> returns a(n) <a>B</a>.` → `<f>_preserves_<lowerCamel(A)>` when `B = A` (or `<f>_returns_<lowerCamel(B)>` otherwise),
+    list-element preservation (`on any delimiter <a>D</a> returns a <a>list</a> of <a>B</a>s`) → `<f>_preserves_<lowerCamel(A)>` when `B = A` (or `<f>_returns_<lowerCamel(B)>s`),
+    and sequence-element returns (`returns a <a>S</a> whose <a>items</a> are all <a>P</a>`) → `<f>_returns_<lowerCamel(P)>s`.
   - **Precondition-guarded and unconditional return preservation:**
     `Whenever the precondition of <a>f</a> holds (...), the result is always a(n) <a>B</a>.`
-    and `The <a>f1</a> and <a>f2</a> always return a(n) <a>B</a>.`
+    and `The <a>f1</a> and <a>f2</a> always return a(n) <a>B</a>.` → `<f>_returns_<lowerCamel(B)>`.
   - **Mutual inverses and left inverses:**
-    `<a>f</a> and <a>g</a> are mutual inverses ...` (automatically threading dependent proof witnesses emitted earlier in the spec),
+    `<a>f</a> and <a>g</a> are mutual inverses ...` (automatically threading dependent proof witnesses emitted earlier in the spec) → `<g>_inverts_<f>` and `<f>_inverts_<g>`,
     `<a>f</a> is a left inverse of <a>g</a> ...`,
     `<a>f</a> the <a>g</a> of any <a>X</a> returns that <a>X</a>.`,
-    and `For any ... <var>x</var> (...), <a>f</a> applied to the result of <a>g</a> on <var>x</var> returns <var>x</var>.`
+    and `For any ... <var>x</var> (...), <a>f</a> applied to the result of <a>g</a> on <var>x</var> returns <var>x</var>.` → `<f>_inverts_<g>`.
   - **Zero-error grammar equivalence:**
     `For any <a>InputType</a>, [running] the <a>parser</a> [with <i>flag</i> set to false/true] succeeds with no <a>error-type</a> if and only if the input is [the empty string or] a <a>Grammar</a>.`
     Follow-up sentences or adjacent `<span>`s in the same `.theorem` block may say `Running it with <i>flag</i> set to true ...` to reuse the preceding input type and parser.
@@ -1594,6 +1593,8 @@ This section translates the Lean idioms that appear most frequently into web-spe
 | `structure Name where ...` | A spec struct with named fields and optional initial defaults (`:= ...`). | `structure Gadget where tag : String := ""` |
 | `inductive Name where \| ctor ...` | A closed enumeration (error names, states, set families) or a tagged union (`sum` type) where constructors carry payload fields. | `inductive Payload where \| raw (val : String) \| list (val : List String)` |
 | `(arg : T)` and `(name : P := by ...)` | `(arg : T)` is an explicit parameter; a leading `_` (such as `_precondition`, `_stateValid`, `_env`, or `_unused`) marks a parameter whose value the body does not use. An auto-parameter binder `(name : P := by ...)` lets Lean fill in a routine proof automatically at call sites. | `(_precondition : Gadget.hasRaw g = false)` |
+| `(param := value)` | Named argument: passes `value` by parameter name so optional or defaulted parameters can be skipped without relying on positional order. | `parseWidgetWith (target := some record) (mode := some WidgetMode.strict)` |
+| `@fn` | Passes the function `fn` itself with all of its implicit, instance, and defaulted parameters made explicit (commonly used when forwarding a callback to a `*With` wrapper). | `parseWidgetWith @parseField invariants input` |
 | `{T : Type}` | An implicit type parameter that Lean infers automatically from arguments (including higher-kinded monads like `{m : Type → Type} [Monad m]`). | `def isSubset {Elem : Type} ...` |
 | `[Class T]` and `outParam` | Requires a capability (typeclass) on one or more types, such as `ValueIdentity`, `BEq` (`==`), `Inhabited` (`default`), `SeqLike`, `CharLike`, or multi-parameter `[StringLike S C]`. An `outParam` inside a typeclass marks a dependent type (like a sequence's element type) inferred automatically from the main type. | `[BEq Elem]`, `[StringLike S C]` |
 | Implicit coercions (`Coe`) | When an expression's type has a `Coe` instance to the expected return or argument type, Lean wraps or unwraps it automatically—so a bare `Char`, `UInt8`, `List UInt8`, or refined wrapper like `TokenText` can appear directly where a tagged union (like `StepOut`) or plain `String` is expected. | `instance : Coe TokenText String := ⟨TokenText.val⟩` |
@@ -1622,24 +1623,25 @@ This section translates the Lean idioms that appear most frequently into web-spe
 - **Bitwise operators (in byte/codec algorithms):**
   `&&&` (bitwise AND), `|||` (bitwise OR), `<<<` (left shift), `>>>` (right shift).
 - **Naming conventions you may see in specs:**
-  `Aux` marks an internal recursive helper for a public function,
+  `Loop` marks an internal recursive helper for a public function (such as `collectWhileLoop` or `natToDecListLoop`),
+  a trailing `_` (as in `.continue_` or `end_`) avoids colliding with a Lean reserved keyword such as `continue` or `end` (distinct from a leading `_`, which marks an unused parameter),
   and single-letter variable names inside compiled algorithm bodies (such as `c`, `A`, `B`, `R`, `n`) intentionally mirror the upstream specification's `<var>` names.
 
 #### Loops: `LoopOutcome` and `LoopStep` Instead of `break` / `return`
 
 Lean functions are pure expressions and cannot jump out of a loop body with an imperative `break` or `return`.
-Instead, `Bikeshed2Lean` models loop control flow with two small types (defined in `Bikeshed2Lean/Loop.lean`):
+Instead, `Bikeshed2Lean` models loop control flow with two small types (defined in `Bikeshed2Lean/Loop.lean`), both parameterized as `(State Ret : Type)`:
 
-- **`Bikeshed2Lean.LoopStep` (what one loop iteration returns):**
-  - `.next state` — continue to the next element with the updated loop variables `state`.
+- **`Bikeshed2Lean.LoopStep State Ret` (what one loop iteration returns):**
+  - `.continue_ state` — continue to the next element with the updated loop variables `state` (the trailing `_` avoids Lean's reserved keyword `continue`).
   - `.stop state` — corresponds to spec **break**: exit the loop normally with `state` and continue with the steps after the loop.
   - `.ret value` — corresponds to an early **return `value`** from the enclosing algorithm.
-- **`Bikeshed2Lean.LoopOutcome` (what the whole loop returns):**
+- **`Bikeshed2Lean.LoopOutcome State Ret` (what the whole loop returns):**
   - `.earlyReturn value` — an iteration returned early from the enclosing algorithm, so the caller immediately propagates `value` (inside a nested loop, `.earlyReturn value => LoopOutcome.earlyReturn value` forwards the early return out to the enclosing loop).
   - `.completed state` — the loop finished normally (reached the end of the sequence or hit `.stop`), so the steps after the loop resume with `state`.
 - **`Bikeshed2Lean.forEachSkipLoop`:**
   Used when a loop can skip ahead (for spec steps like "skip the next two bytes"):
-  each iteration returns `.next (nextState, skipCount)`, advancing past `skipCount` subsequent items.
+  each iteration returns `.continue_ (nextState, skipCount)`, advancing past `skipCount` subsequent items.
 
 Even when a `forEachLoop` or `While` (`let rec loop`) body never returns early, Lean requires `match loopResult with` to handle every constructor of `LoopOutcome`,
 so the generated `match` still includes `| .earlyReturn value => value` alongside `| .completed state => ...`.

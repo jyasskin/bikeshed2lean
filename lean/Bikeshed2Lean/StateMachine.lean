@@ -722,7 +722,7 @@ theorem advancesAtMost_bind {St Err Env Result Next : Type}
     · exact Or.inl rankDrops2
     · exact Or.inr ⟨rankEq2, rankEq0, Int.le_trans ptrLe1 ptrLe2⟩
 
-/-- Total structural `for each` loop inside `StepM` supporting `continue` (`next`) and `break` (`stop`).
+/-- Total structural `for each` loop inside `StepM` supporting `continue` (`continue_`) and `break` (`stop`).
 `LoopStep.ret ()` and `LoopStep.stop ()` behave identically here: both exit *only this inner
 `forEachStepM` loop*, not the enclosing state machine (which exits early via `finish` or aborts via `fail`). -/
 def forEachStepM {St Err Env Elem : Type} (items : List Elem)
@@ -731,7 +731,7 @@ def forEachStepM {St Err Env Elem : Type} (items : List Elem)
   | [] => pure ()
   | item :: rest => do
       match ← body item with
-      | .next () => forEachStepM rest body
+      | .continue_ () => forEachStepM rest body
       | .stop () => pure ()
       | .ret () => pure ()
 
@@ -747,7 +747,7 @@ theorem preservesStatePtr_forEachStepM {St Err Env Elem : Type} (items : List El
       apply preservesStatePtr_bind (bodyProof item)
       intro step
       cases step with
-      | next _ => exact restProof
+      | continue_ _ => exact restProof
       | stop _ => exact preservesStatePtr_pure ()
       | ret _ => exact preservesStatePtr_pure ()
 
@@ -1132,9 +1132,9 @@ structure InvWitness {St Err Env : Type}
       (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .fail, nextState) →
       PostInv nextState.env
 
-/-- Auxiliary well-founded driver carrying a proof of `StrongInv` across state-machine steps,
+/-- Recursive well-founded driver carrying a proof of `StrongInv` across state-machine steps,
     terminating by lexicographic decrease of `(rank state, remaining input length)`. -/
-def runStateMachineInvAux {St Err Env : Type} (rank : St → Nat)
+def runStateMachineInvLoop {St Err Env : Type} (rank : St → Nat)
     {StepInv : St → Env → Prop}
     (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
     (progressProof : StepProgressInv rank StepInv dispatch)
@@ -1170,7 +1170,7 @@ def runStateMachineInvAux {St Err Env : Type} (rank : St → Nat)
             exact Prod.Lex.right _ (by omega)
         have nextInvariantHolds : StrongInv nextState.state nextState.env :=
           preserve_ok machineState invariantHolds nextState stepRun
-        runStateMachineInvAux rank dispatch progressProof StrongInv weaken preserve_ok
+        runStateMachineInvLoop rank dispatch progressProof StrongInv weaken preserve_ok
           { nextState with pointer := nextState.pointer + 1 } nextInvariantHolds
 termination_by (rank machineState.state, (machineState.input.length - machineState.pointer).toNat)
 decreasing_by exact measureDecreases
@@ -1184,10 +1184,10 @@ def runStateMachineInv {St Err Env : Type} (rank : St → Nat)
     (machineState : StateMachineState St Err Env)
     (initProof : InitPre machineState.state machineState.env) :
     StateMachineResult Err Env :=
-  runStateMachineInvAux rank dispatch progressProof witness.StrongInv witness.weaken
+  runStateMachineInvLoop rank dispatch progressProof witness.StrongInv witness.weaken
     witness.preserve_ok machineState (witness.init machineState.state machineState.env initProof)
 
-private theorem runStateMachineInvAux_post {St Err Env : Type} (rank : St → Nat)
+private theorem runStateMachineInvLoop_post {St Err Env : Type} (rank : St → Nat)
     {StepInv : St → Env → Prop} {PostInv : Env → Prop}
     (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
     (progressProof : StepProgressInv rank StepInv dispatch)
@@ -1208,9 +1208,9 @@ private theorem runStateMachineInvAux_post {St Err Env : Type} (rank : St → Na
         PostInv nextState.env)
     (machineState : StateMachineState St Err Env)
     (invariantHolds : StrongInv machineState.state machineState.env) :
-    PostInv (runStateMachineInvAux rank dispatch progressProof StrongInv weaken preserve_ok
+    PostInv (runStateMachineInvLoop rank dispatch progressProof StrongInv weaken preserve_ok
       machineState invariantHolds).env := by
-  unfold runStateMachineInvAux
+  unfold runStateMachineInvLoop
   split
   · rename_i nextState doneRun
     exact preserve_done machineState invariantHolds nextState doneRun
@@ -1232,7 +1232,7 @@ private theorem runStateMachineInvAux_post {St Err Env : Type} (rank : St → Na
         · exact Prod.Lex.left _ _ rankDrops
         · rw [rankSame]
           exact Prod.Lex.right _ (by omega)
-      exact runStateMachineInvAux_post rank dispatch progressProof StrongInv weaken post
+      exact runStateMachineInvLoop_post rank dispatch progressProof StrongInv weaken post
         preserve_ok preserve_done preserve_fail
         { nextState with pointer := nextState.pointer + 1 }
         (preserve_ok machineState invariantHolds nextState okRun)
@@ -1248,7 +1248,7 @@ theorem runStateMachineInv_post {St Err Env : Type} (rank : St → Nat)
     (machineState : StateMachineState St Err Env)
     (initProof : InitPre machineState.state machineState.env) :
     PostInv (runStateMachineInv rank progressProof witness machineState initProof).env :=
-  runStateMachineInvAux_post rank dispatch progressProof witness.StrongInv witness.weaken witness.post
+  runStateMachineInvLoop_post rank dispatch progressProof witness.StrongInv witness.weaken witness.post
     witness.preserve_ok witness.preserve_done witness.preserve_fail machineState
     (witness.init machineState.state machineState.env initProof)
 
