@@ -53,11 +53,9 @@ def countdown (n : Nat) : Nat :=
       Bikeshed2Lean.LoopOutcome.completed n
   termination_by n
   decreasing_by all_goals (try simp_all; try omega)
-  let loopResult := loop n
-  match loopResult with
+  match loop n with
   | .earlyReturn value => value
-  | .completed n =>
-    n
+  | .completed n => n
 
 /-- Compiled from `html-reflection001.bs`:L58. -/
 inductive TblKind where

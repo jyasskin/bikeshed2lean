@@ -42,15 +42,13 @@ def runDriver {α : Type} {β : Type} (drv : Driver α β) (inp : StreamBuf α) 
   (SynthQueue.Driver.exec drv inp out pol)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L54 (`#decode-with-header`). -/
-def decodeWithHeader (buf : StreamBuf UInt8) (output : StreamBuf Char := []) : StreamBuf Char :=
+def decodeWithHeader (buf : StreamBuf UInt8) (output : StreamBuf Char := []) : StreamBuf Char := Id.run do
+  let mut buf := buf
   let hdr := ((Bikeshed2Lean.SeqLike.ofList ((SynthQueue.StreamBuf.peekN 3 buf))) : SynthQueue.OctetSeq)
   if (Bikeshed2Lean.isIdentical (hdr) ((Bikeshed2Lean.SeqLike.ofList [(0xEF : UInt8), (0xBB : UInt8), (0xBF : UInt8)]))) then
-    let (_, buf) := (SynthQueue.StreamBuf.readN 3 buf)
-    let (_, _, output) := (SynthQueue.pump (SynthQueue.Driver.mkReaderFrom SynthQueue.ModeTag.modeA (byteToChar, fun n => n + 1)) buf output .substitute runDriver)
-    output
-  else
-    let (_, _, output) := (SynthQueue.pump (SynthQueue.Driver.mkReaderFrom SynthQueue.ModeTag.modeA (byteToChar, fun n => n + 1)) buf output .substitute runDriver)
-    output
+    (_, buf) := (SynthQueue.StreamBuf.readN 3 buf)
+  let (_, _, output) := (SynthQueue.pump (SynthQueue.Driver.mkReaderFrom SynthQueue.ModeTag.modeA (byteToChar, fun n => n + 1)) buf output .substitute runDriver)
+  return output
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L64 (`#decode-or-fail`). -/
 def decodeOrFail (buf : StreamBuf UInt8) (output : StreamBuf Char := []) : Option (StreamBuf Char) :=

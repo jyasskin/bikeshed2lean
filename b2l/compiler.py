@@ -27,6 +27,7 @@ from .codegen import (
     compile_assert_prop,
     compile_declarative_definition,
     compile_state_machine_algorithm,
+    format_def_body,
     try_lower_collect_while,
 )
 from .dom import (
@@ -3070,9 +3071,8 @@ class SpecCompiler:
             blk = [
                 f"/-- Structural equality compiled from `{self.source_name}`:L{line}. -/",
                 f"instance : BEq {tname} where",
-                f"  beq {ba} {bb} :=",
+                *format_def_body(f"  beq {ba} {bb} :=", body_lines, indent="    "),
             ]
-            blk.extend("    " + ln for ln in body_lines)
             self._emit_block(blk)
             return
 
@@ -3513,9 +3513,11 @@ class SpecCompiler:
             eff_binders = self._format_effective_binders(fn_params, body_joined)
             out = [
                 doc_comment,
-                f"def {fn_name}" + (f" {eff_binders}" if eff_binders else "") + f" : {full_ret} :=",
+                *format_def_body(
+                    f"def {fn_name}" + (f" {eff_binders}" if eff_binders else "") + f" : {full_ret} :=",
+                    body_lines,
+                ),
             ]
-            out.extend("  " + ln for ln in body_lines)
 
             # Auto-emit preservation lemma for `mut-self` algorithms with a leading struct-sum predicate `Assert:`
             if effect == "mut-self" and mut_self_var and lead_assert_infos:
@@ -3546,9 +3548,14 @@ class SpecCompiler:
                             out.append(f"    {pfn_a} ({fn_name} {lem_args}) = {want_a} := by")
                             out.append(f"  have := {h_pre_src}")
                             out.append(f"  unfold {fn_name}")
-                            out.append(
-                                f"  repeat (first | (focus (simp_all +zetaDelta; done)) | (focus (simp_all +zetaDelta [{pfn_a}]; done)) | (focus split))"
-                            )
+                            if body_lines and body_lines[0] == "Id.run do":
+                                out.append(
+                                    f"  repeat (first | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure]; done)) | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure, {pfn_a}]; done)) | (focus split))"
+                                )
+                            else:
+                                out.append(
+                                    f"  repeat (first | (focus (simp_all +zetaDelta; done)) | (focus (simp_all +zetaDelta [{pfn_a}]; done)) | (focus split))"
+                                )
                             sym.unit_meta = dict(sym.unit_meta or {})
                             sym.unit_meta["preserves_lemma"] = (lem_name, pfn_a, want_a)
                         break

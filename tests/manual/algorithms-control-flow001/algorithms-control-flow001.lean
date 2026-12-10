@@ -41,19 +41,12 @@ def pickBound (from_ : Nat) (end_ : Nat) : Nat :=
     end_
 
 /-- Compiled from `algorithms-control-flow001.bs`:L33 (`#count-digits`). -/
-def countDigits (input : String) : Nat :=
-  let total := 0
-  let loopResult := Bikeshed2Lean.forEachLoop (input.toList) (fun ch total =>
+def countDigits (input : String) : Nat := Id.run do
+  let mut total := 0
+  for ch in input.toList do
     if (isDigitCp ch) then
-      let total := total + 1
-      Bikeshed2Lean.LoopStep.continue_ total
-    else
-      Bikeshed2Lean.LoopStep.continue_ total
-  ) total
-  match loopResult with
-  | .earlyReturn value => value
-  | .completed total =>
-    total
+      total := total + 1
+  return total
 
 /-- Compiled from `algorithms-control-flow001.bs`:L46 (`#countdown`). -/
 def countdown (n : Nat) : Nat :=
@@ -68,11 +61,9 @@ def countdown (n : Nat) : Nat :=
       Bikeshed2Lean.LoopOutcome.completed (rem, steps)
   termination_by rem
   decreasing_by all_goals (try simp_all; try omega)
-  let loopResult := loop rem steps
-  match loopResult with
+  match loop rem steps with
   | .earlyReturn value => value
-  | .completed (_, steps) =>
-    steps
+  | .completed (_, steps) => steps
 
 end SynthFlow
 

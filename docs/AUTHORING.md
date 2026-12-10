@@ -1603,13 +1603,15 @@ This section translates the Lean idioms that appear most frequently into web-spe
 | `Option T`, `?` / `.getD` / `!`, and `Option.elim` | `Option T` is a nullable value (`none` = null/absent/failure, `some value` = present). Identifiers ending in `?` (`weight?`, `head?`, `items[index]?`) return an `Option` via bounds-checked lookup; `.getD fallback` unwraps with a default; `items[index]!` and `.getLast!` do direct lookup only where bounds are already established; `Option.elim opt True P` means "if `opt` is non-null, `P` holds for its payload". | `Option.elim base True Gadget.Invariant` |
 | `Except Err Val` / `Except.error` | Algorithm-level error or throw return (corresponding to spec "throw an exception", distinct from `LoopOutcome` which models normal loop exits): `Except.ok value` succeeds and `Except.error err` throws `err`. | `Except String Gadget` |
 | `List T` and `::` | An ordered sequence: `[]` is empty, `head :: tail` prepends one item (or pattern-matches the first item and rest), `a ++ b` concatenates, and `items.length` is its size. | `item :: rest` |
-| `A × B × C`, `.1`/`.2`/`.2.1`, and `Prod.snd` | Multi-value tuple return types, right-nested in Lean so `.1` is the first component, `.2` (or `Prod.snd` as a function) is the rest, `.2.1` is the second component, and `.2.2` is the third. | `let (output, nextPos) := collectDigits input position` |
-| `do`, `←`, and `pure` | Sequential imperative steps inside a parser (`ParseM`) or state-machine step (`StepM`): `let value ← action` runs `action` and binds its result, `pure value` returns `value` from a `do` branch, and `pure ()` is a no-op (commonly seen in `else do pure ()`). | `let c ← Bikeshed2Lean.currentChar` |
-| `let x := ...` shadowing | Re-binding a spec variable name in place (such as `let position := position + 1`) to model mutation purely without introducing numbered copies. | `let gadget := { gadget with tag := buffer }` |
+| `A × B × C`, `.1`/`.2`/`.2.1`, and `Prod.snd` | Multi-value tuple return types, right-nested in Lean so `.1` is the first component, `.2` (or `Prod.snd` as a function) is the rest, `.2.1` is the second component, and `.2.2` is the third. Value-returning mutating helpers (like `listRemove xs pred` returning `(removed?, updatedList)`) often project `.2` to take the updated collection. | `let (output, nextPos) := collectDigits input position`; `(listRemove items ...).2` |
+| `Id.run do`, `let mut`, `:=`, and `return` | Lets a pure function use step-by-step imperative syntax; `Id.run` just returns the result, with no side effects. Mutable local variables use `let mut x := ...` and update via `x := ...` (or tuple reassignment `(_, x) := ...`), allowing flat one-armed `if` statements without duplicating subsequent steps and early `return value`. | `def countDigits (input : String) : Nat := Id.run do`; `(_, buf) := readN 3 buf` |
+| `for item in items do`, `continue`, `break` | Native Lean 4 iteration over a list or map (`for (key, value) in map do`) inside `Id.run do`: `continue` skips to the next item, `break` exits the loop, and `return value` exits the enclosing algorithm. | `for item in items do if item == 0 then break` |
+| `do`, `←`, and `pure` | Sequential imperative steps inside a parser (`ParseM`) or state-machine step (`StepM`): `let value ← action` runs `action` and binds its result, `pure value` returns `value` from a `do` branch, and `pure ()` is a no-op (also used in empty `match` arms inside `Id.run do`). | `let c ← Bikeshed2Lean.currentChar` |
+| `let x := ...` shadowing | Re-binding a spec variable name in place (such as `let position := position + 1`) to model mutation purely without introducing numbered copies (seen in `ParseM`/`StepM` code and for one-off values; inside `Id.run do`, reassigned spec variables use `let mut` + `x := ...` instead). | `let gadget := { gadget with tag := buffer }` |
 | `if cond` vs. dependent `if name : cond` | Plain `if cond then ... else ...` branches on a boolean; dependent `if isValid : cond then ... else ...` also names the proof `isValid` that `cond` holds (or fails) so the branch can construct a refined value like `⟨input, isValid⟩`. | `if isValid : isTokenText input = true then ... ⟨input, isValid⟩` |
 | `let ⟨env, joinProof⟩ : { nextEnv : ... // ... } ← if ...` | A control-flow join subtype inside a state-machine step: `{ nextEnv : WidgetEnv // P }` pairs the updated `env` returned by both branches of an `if` with a proof `joinProof` that property `P` still holds after the `if`, so later steps can rely on `P`. | `let ⟨env, joinProof⟩ : { nextEnv : WidgetEnv // ... } ← if ...` |
 | `match expr with \| pat => ...` | Branching on an enum, tagged union, `Option`, or `LoopOutcome` (analogous to "Switch on ..."). Function definitions can also pattern-match directly with equation-style `\| pat => ...` arms. | `match result with \| none => ... \| some value => ...` |
-| `⟨a, b⟩` and inline proofs | Anonymous constructor for a tuple, struct, or refinement value paired with an inline validity proof (`⟨expr, by ...⟩` or `⟨"", rfl⟩`, where `rfl` means "true by evaluation"). | `⟨"", rfl⟩` |
+| `⟨a, b⟩` and inline proofs | Anonymous constructor for a tuple, struct, or refinement value paired with an inline validity proof (`⟨expr, by ...⟩` or `⟨"", rfl⟩`, where `rfl` means "true by evaluation"). When reading generated code for behavior, the computed value is `expr` and you can skip the `, by ...` proof tactic. | `⟨"", rfl⟩`, `⟨String.ofList ..., by ...⟩` |
 | `(expr : Type)` and `.val.val` | `(0x26 : UInt8)` is a type ascription pinning an expression's type; stacked `.val.val` unwraps nested wrapper structs (such as a non-empty wrapper around a refined string). | `(0x26 : UInt8)`, `token.val.val` |
 | `Unit`, `()`, `default`, `({} : Struct)` | `Unit` is the "no return value" type whose sole value is `()`, `default` is a type's fallback value, and `({} : Struct)` creates a struct with all fields at their declared defaults. | `({} : Gadget)` |
 
@@ -1622,29 +1624,38 @@ This section translates the Lean idioms that appear most frequently into web-spe
   `fun x => expr` is an anonymous function (lambda); `(·.field)` is shorthand for `fun item => item.field`; `x |> f` applies `f x` left-to-right.
 - **Bitwise operators (in byte/codec algorithms):**
   `&&&` (bitwise AND), `|||` (bitwise OR), `<<<` (left shift), `>>>` (right shift).
-- **Naming conventions you may see in specs:**
+- **Naming conventions and common helpers you may see in specs:**
   `Loop` marks an internal recursive helper for a public function (such as `collectWhileLoop` or `natToDecListLoop`),
   a trailing `_` (as in `.continue_` or `end_`) avoids colliding with a Lean reserved keyword such as `continue` or `end` (distinct from a leading `_`, which marks an unused parameter),
   and single-letter variable names inside compiled algorithm bodies (such as `c`, `A`, `B`, `R`, `n`) intentionally mirror the upstream specification's `<var>` names.
+  Common sequence and queue helpers include `rangeExclusive start end_` (the half-open integer range `[start, end)`),
+  `StringLike.intercalate sep list` (joining `list` with separator `sep`),
+  overloaded typeclass writers such as `pushVal output item` (pushing a single item, list of items, or end-of-stream `none` depending on the argument type),
+  and handler-constructor pairs `(stepFn, fun queue state => ...)` where the second component is the termination rank measure proving queue processing finishes.
 
-#### Loops: `LoopOutcome` and `LoopStep` Instead of `break` / `return`
+#### Loops: Native `for` Loops, `LoopOutcome`, and `LoopStep`
 
-Lean functions are pure expressions and cannot jump out of a loop body with an imperative `break` or `return`.
-Instead, `Bikeshed2Lean` models loop control flow with two small types (defined in `Bikeshed2Lean/Loop.lean`), both parameterized as `(State Ret : Type)`:
+Standard `For each` loops in pure imperative algorithms compile directly to Lean 4's native `for item in items do` (or `for (key, value) in map do`) inside `Id.run do`,
+using `let mut` updates together with native `continue`, `break`, and early `return`.
 
-- **`Bikeshed2Lean.LoopStep State Ret` (what one loop iteration returns):**
+Where native `for` does not apply—skip-ahead `for each` loops (`forEachSkipLoop`), monadic `ParseM` / `StepM` loops (`forEachLoopM` / `forEachStepM`), and terminating `While` loops (`let rec loop ... termination_by ... decreasing_by ...`, since Lean's `do`-`while` is `partial` and rejected in verified specs)—`Bikeshed2Lean` models loop control flow with two small types (defined in `Bikeshed2Lean/Loop.lean`),
+both parameterized as `(State Ret : Type)`:
+
+- **`Bikeshed2Lean.LoopStep State Ret` (what one callback iteration returns):**
   - `.continue_ state` — continue to the next element with the updated loop variables `state` (the trailing `_` avoids Lean's reserved keyword `continue`).
   - `.stop state` — corresponds to spec **break**: exit the loop normally with `state` and continue with the steps after the loop.
   - `.ret value` — corresponds to an early **return `value`** from the enclosing algorithm.
 - **`Bikeshed2Lean.LoopOutcome State Ret` (what the whole loop returns):**
-  - `.earlyReturn value` — an iteration returned early from the enclosing algorithm, so the caller immediately propagates `value` (inside a nested loop, `.earlyReturn value => LoopOutcome.earlyReturn value` forwards the early return out to the enclosing loop).
+  - `.earlyReturn value` — an iteration returned early from the enclosing algorithm, so the caller immediately propagates `value` (inside a nested loop, `.earlyReturn value => ... LoopOutcome.earlyReturn value` forwards the early return out to the enclosing loop).
   - `.completed state` — the loop finished normally (reached the end of the sequence or hit `.stop`), so the steps after the loop resume with `state`.
 - **`Bikeshed2Lean.forEachSkipLoop`:**
   Used when a loop can skip ahead (for spec steps like "skip the next two bytes"):
   each iteration returns `.continue_ (nextState, skipCount)`, advancing past `skipCount` subsequent items.
 
-Even when a `forEachLoop` or `While` (`let rec loop`) body never returns early, Lean requires `match loopResult with` to handle every constructor of `LoopOutcome`,
-so the generated `match` still includes `| .earlyReturn value => value` alongside `| .completed state => ...`.
+Even when a `forEachSkipLoop`, `forEachLoopM`, or `While` (`let rec loop`) body never returns early,
+Lean requires `match` to handle every constructor of `LoopOutcome`,
+so the generated `match` still includes `| .earlyReturn value => value` (or `return value` inside `Id.run do`) alongside `| .completed state => ...`.
+Simple `While true` loops with no `break` and no trailing steps after the loop bypass `LoopOutcome` and return their algorithm's result type directly (for example, `let rec loop (i : Nat) : Bool := Id.run do ...`).
 
 #### Termination: `termination_by`, `decreasing_by`, and `<StateType>.rank`
 

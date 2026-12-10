@@ -117,13 +117,12 @@ theorem ItemRec.trimPayload_preserves_hasRaw (rec_ : ItemRec) (precondition : It
   repeat (first | (focus (simp_all +zetaDelta; done)) | (focus (simp_all +zetaDelta [ItemRec.hasRaw]; done)) | (focus split))
 
 /-- Compiled from `assert-and-invariants001.bs`:L52 (`#trim-if-tagged`). -/
-def trimIfTagged (rec_ : ItemRec) (_hinv : ItemRec.Invariant rec_) : ItemRec :=
+def trimIfTagged (rec_ : ItemRec) (_hinv : ItemRec.Invariant rec_) : ItemRec := Id.run do
+  let mut rec_ := rec_
   if branchCondition : (ItemRec.isTagged rec_) then
-    have : ItemRec.hasRaw rec_ = false := by first | (simp_all [ItemRec.hasRaw]; done) | (simp_all [ItemRec.hasRaw, ItemRec.Invariant]; done)
-    let rec_ := (ItemRec.trimPayload rec_ (by first | (simp_all +zetaDelta; done) | ((try simp_all +zetaDelta); (try split <;> simp_all +zetaDelta); (try (apply Classical.or_iff_not_imp_left.mpr; intro _; simp_all +zetaDelta)); done) | ((try simp_all +zetaDelta [ItemRec.hasRaw]); (try split <;> simp_all +zetaDelta); (try (apply Classical.or_iff_not_imp_left.mpr; intro _; simp_all +zetaDelta)); done)))
-    rec_
-  else
-    rec_
+    have : ItemRec.hasRaw rec_ = false := by first | (simp_all +zetaDelta [ItemRec.hasRaw]; done) | (simp_all +zetaDelta [ItemRec.hasRaw, ItemRec.Invariant]; done)
+    rec_ := (ItemRec.trimPayload rec_ (by first | (simp_all +zetaDelta; done) | ((try simp_all +zetaDelta); (try split <;> simp_all +zetaDelta); (try (apply Classical.or_iff_not_imp_left.mpr; intro _; simp_all +zetaDelta)); done) | ((try simp_all +zetaDelta [ItemRec.hasRaw]); (try split <;> simp_all +zetaDelta); (try (apply Classical.or_iff_not_imp_left.mpr; intro _; simp_all +zetaDelta)); done)))
+  return rec_
 
 end SynthInv
 

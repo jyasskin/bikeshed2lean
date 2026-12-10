@@ -84,12 +84,10 @@ def drainQueue (queue : List Char) (consumer : Bikeshed2Lean.QueueConsumer Char 
     else
       Bikeshed2Lean.LoopOutcome.completed (output, queue)
   termination_by queue.length
-  decreasing_by all_goals (try simp_all +zetaDelta [Option.isSome_iff_ne_none]; try omega)
-  let loopResult := loop output queue
-  match loopResult with
+  decreasing_by all_goals (try simp_all +zetaDelta [Option.isSome_iff_ne_none]; try (split <;> simp_all); try omega)
+  match loop output queue with
   | .earlyReturn value => value
-  | .completed (output, _) =>
-    output
+  | .completed (output, _) => output
 
 end SynthEff
 

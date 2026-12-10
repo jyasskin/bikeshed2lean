@@ -5943,5 +5943,466 @@ end SeqDemo
         )
 
 
+class TestPass39IdRunDoPureCodegen(unittest.TestCase):
+    """Pass 39: pure imperative algorithms compile via `Id.run do` without CPS tail duplication."""
+
+    def test_id_run_do_multi_if_decoder_zero_tail_duplication_and_rfl_reduction(self) -> None:
+        bs = make_spec(
+            """
+<section id="frame-codec" lean>
+<h2>Frame Codec</h2>
+
+<p>A <dfn export id="t-out" lean-kind="type" lean-name="FrameOut">frame output</dfn> is an outcome value.</p>
+<p>A <dfn export id="c-err" lean-kind="const" lean-name="FrameOut.err" lean-manual="FrameOut.err">fault</dfn>.</p>
+<p>A <dfn export id="c-done" lean-kind="const" lean-name="FrameOut.done" lean-manual="FrameOut.done">finished</dfn>.</p>
+<p>A <dfn export id="c-cont" lean-kind="const" lean-name="FrameOut.cont" lean-manual="FrameOut.cont">continue</dfn>.</p>
+<p>An <dfn export id="c-eof" lean-kind="const" lean-name="none" lean-manual="none">end-of-stream</dfn>.</p>
+
+<h3 id="frame-decoder" dfn algorithm export lean-name="frameDecoder" lean-state-type="FrameState" lean-params="(state : FrameState) (byte : Option UInt8)" lean-ret="FrameOut × FrameState">Frame decoder</h3>
+
+<p>A [=frame decoder=] has an associated:</p>
+<dl lean-kind="struct" lean-name="FrameState">
+  <dt><dfn id="fs-accum">accum</dfn></dt>
+  <dt><dfn id="fs-seen">seen</dfn></dt>
+  <dt><dfn id="fs-needed">needed</dfn></dt>
+  <dd>Each a number, initially 0.</dd>
+  <dt><dfn id="fs-lower">lower bound</dfn></dt>
+  <dd>A byte, initially 0x80.</dd>
+  <dt><dfn id="fs-upper">upper bound</dfn></dt>
+  <dd>A byte, initially 0xBF.</dd>
+</dl>
+
+<p>A [=frame decoder=]'s handler, given a <var>byte</var>, runs these steps:</p>
+<ol>
+  <li>If <var>byte</var> is [=end-of-stream=] and [=needed=] is not 0, then set [=needed=] to 0 and return [=fault=].</li>
+  <li>If <var>byte</var> is [=end-of-stream=], then return [=finished=].</li>
+  <li>If [=needed=] is 0, then:
+    <ol>
+      <li>If <var>byte</var> is in the range 0x00 to 0x7F, inclusive, then return <var>byte</var>.</li>
+      <li>Otherwise, if <var>byte</var> is in the range 0xE0 to 0xEF, inclusive:
+        <ol>
+          <li>If <var>byte</var> is 0xE0, then set [=lower bound=] to 0xA0.</li>
+          <li>If <var>byte</var> is 0xED, then set [=upper bound=] to 0x9F.</li>
+          <li>Set [=needed=] to 2.</li>
+          <li>Set [=accum=] to <var>byte</var> &amp; 0xF.</li>
+        </ol>
+      </li>
+      <li>Otherwise, if <var>byte</var> is in the range 0xF0 to 0xF4, inclusive:
+        <ol>
+          <li>If <var>byte</var> is 0xF0, then set [=lower bound=] to 0x90.</li>
+          <li>If <var>byte</var> is 0xF4, then set [=upper bound=] to 0x8F.</li>
+          <li>Set [=needed=] to 3.</li>
+          <li>Set [=accum=] to <var>byte</var> &amp; 0x7.</li>
+        </ol>
+      </li>
+      <li>Otherwise, return [=fault=].</li>
+      <li>Return [=continue=].</li>
+    </ol>
+  </li>
+  <li>If <var>byte</var> is not in the range [=lower bound=] to [=upper bound=], inclusive:
+    <ol>
+      <li>Set [=accum=], [=needed=], and [=seen=] to 0, set [=lower bound=] to 0x80, set [=upper bound=] to 0xBF, and return [=fault=].</li>
+    </ol>
+  </li>
+  <li>Set [=lower bound=] to 0x80 and [=upper bound=] to 0xBF.</li>
+  <li>Set [=accum=] to ([=accum=] &lt;&lt; 6) | (<var>byte</var> &amp; 0x3F).</li>
+  <li>Increase [=seen=] by 1.</li>
+  <li>If [=seen=] is not [=needed=], then return [=continue=].</li>
+  <li>Let <var>val</var> be [=accum=].</li>
+  <li>Set [=accum=], [=needed=], and [=seen=] to 0.</li>
+  <li>Return <var>val</var>.</li>
+</ol>
+</section>
+""",
+            shortname="frame-codec",
+            extra_meta="Lean-Namespace: FrameCodec\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs, source_name="frame-codec.bs")
+        self.assertIn("def frameDecoder (state : FrameState) (byte : Option UInt8) : FrameOut × FrameState := Id.run do", lean_code)
+        self.assertIn("let mut state := state", lean_code)
+        self.assertIn("else if (0xE0 ≤ byte && byte ≤ 0xEF) then", lean_code)
+        self.assertIn("else if (0xF0 ≤ byte && byte ≤ 0xF4) then", lean_code)
+        # Zero CPS tail duplication: each shared trailing state update appears exactly once.
+        self.assertEqual(lean_code.count("state := { state with needed := 2 }"), 1)
+        self.assertEqual(lean_code.count("state := { state with needed := 3 }"), 1)
+        self.assertEqual(lean_code.count("return (FrameOut.cont, state)"), 2)
+
+        preamble = """
+namespace FrameCodec
+inductive FrameOut where
+  | err
+  | done
+  | cont
+  | val (n : Nat)
+  deriving DecidableEq, Repr, Inhabited
+
+instance : Coe UInt8 FrameOut := ⟨fun b => .val b.toNat⟩
+instance : Coe Nat FrameOut := ⟨FrameOut.val⟩
+end FrameCodec
+"""
+        checks = """
+namespace FrameCodec
+example : (frameDecoder {} (some 0x41)).1 = .val 0x41 := rfl
+example :
+    let (r1, s1) := frameDecoder {} (some 0xE0)
+    let (r2, s2) := frameDecoder s1 (some 0xA0)
+    let (r3, s3) := frameDecoder s2 (some 0x80)
+    (r1, r2, r3, s3.needed) = (.cont, .cont, .val 0x800, 0) := rfl
+example :
+    let (_, s1) := frameDecoder {} (some 0xE0)
+    (frameDecoder s1 (some 0x80)).1 = .err := by decide
+example :
+    let (_, s1) := frameDecoder {} (some 0xED)
+    (frameDecoder s1 (some 0xA0)).1 = .err := rfl
+example : (frameDecoder { needed := 2 } none) = (.err, { needed := 0 }) := rfl
+example : (frameDecoder {} none) = (.done, {}) := rfl
+end FrameCodec
+"""
+        typecheck_lean(
+            lean_code.replace("namespace FrameCodec\n", preamble + "\nnamespace FrameCodec\n", 1),
+            checks=checks,
+        )
+
+    def test_id_run_do_native_for_loops_plain_fast_paths_and_keyword_mut_param(self) -> None:
+        bs = make_spec(
+            """
+<section id="do-loops" lean>
+<h2>Do Loops and Plain Fast Paths</h2>
+
+<p>A <dfn export id="t-item" lean-kind="struct" lean-name="BoxItem">box item</dfn> has an associated <dfn export for="box item" id="f-val">count</dfn> (a number, initially 0).</p>
+
+<div algorithm lean-name="doubleCount" lean-params="(n : Nat)" lean-ret="Nat">
+<p>To <dfn export id="op-double">double count</dfn> given a number <var>n</var>:</p>
+<ol>
+  <li>Let <var>out</var> be <var>n</var> + <var>n</var>.</li>
+  <li>Return <var>out</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="BoxItem.bump" lean-effect="mut-self" lean-params="(rec : BoxItem)">
+<p>To <dfn export id="op-bump">bump</dfn> a [=box item=] <var>rec</var>:</p>
+<ol>
+  <li>Increment <var>rec</var>'s [=box item/count=] by 1.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="bumpIfPos" lean-params="(rec : BoxItem) (flag : Bool)" lean-ret="BoxItem">
+<p>To <dfn export id="op-bump-if">bump if pos</dfn> given a [=box item=] <var>rec</var> and a boolean <var>flag</var>:</p>
+<ol>
+  <li>If <var>flag</var> is true, then [=bump=] <var>rec</var>.</li>
+  <li>Return <var>rec</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="sumUntilStop" lean-params="(nums : List Nat)" lean-ret="Nat">
+<p>To <dfn export id="op-sum-stop">sum until stop</dfn> given a list <var>nums</var>:</p>
+<ol>
+  <li>Let <var>acc</var> be 0.</li>
+  <li>For each <var>x</var> of <var>nums</var>:
+    <ol>
+      <li>If <var>x</var> is 0, then continue.</li>
+      <li>If <var>x</var> is 99, then break.</li>
+      <li>If <var>x</var> is 77, then return 77.</li>
+      <li>Increase <var>acc</var> by <var>x</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>acc</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="copyPairs" lean-params="(pairs : List (String × Nat))" lean-ret="List (String × Nat)">
+<p>To <dfn export id="op-copy-pairs">copy pairs</dfn> given a map <var>pairs</var>:</p>
+<ol>
+  <li>Let <var>out</var> be the empty map.</li>
+  <li>For each <var>k</var> → <var>v</var> of <var>pairs</var>:
+    <ol>
+      <li>Set <var>out</var>[<var>k</var>] to <var>v</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>out</var>.</li>
+</ol>
+</div>
+</section>
+""",
+            shortname="do-loops",
+            extra_meta="Lean-Namespace: DoLoops\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs, source_name="do-loops.bs")
+        # Straight-line functions stay plain without `Id.run do` wrapper noise.
+        self.assertIn("def doubleCount (n : Nat) : Nat :=\n  let out := (n + n)\n  out", lean_code)
+        self.assertIn("def BoxItem.bump (rec_ : BoxItem) : BoxItem :=\n", lean_code)
+        self.assertNotIn("def doubleCount (n : Nat) : Nat := Id.run do", lean_code)
+        # Reserved-keyword parameter `rec` -> `rec_` is properly marked `let mut rec_ := rec_` and mutated.
+        self.assertIn("def bumpIfPos (rec_ : BoxItem) (flag : Bool) : BoxItem := Id.run do", lean_code)
+        self.assertIn("let mut rec_ := rec_", lean_code)
+        self.assertIn("rec_ := (BoxItem.bump rec_)", lean_code)
+        # Native `for ... in ... do` with `continue`, `break`, early `return`, and map iteration; zero `forEachLoop`.
+        self.assertIn("for x in nums do", lean_code)
+        self.assertIn("continue", lean_code)
+        self.assertIn("break", lean_code)
+        self.assertIn("return 77", lean_code)
+        self.assertIn("for (k, v) in pairs do", lean_code)
+        self.assertNotIn("Bikeshed2Lean.forEachLoop", lean_code)
+
+        checks = """
+namespace DoLoops
+example : doubleCount 4 = 8 := rfl
+example : bumpIfPos { count := 2 } true = { count := 3 } := rfl
+example : bumpIfPos { count := 2 } false = { count := 2 } := rfl
+example : sumUntilStop [1, 0, 2, 99, 10] = 3 := rfl
+example : sumUntilStop [1, 77, 2] = 77 := rfl
+example : copyPairs [("a", 1), ("b", 2)] = [("a", 1), ("b", 2)] := rfl
+end DoLoops
+"""
+        typecheck_lean(lean_code, checks=checks)
+
+    def test_id_run_do_dependent_if_keeps_else_and_plain_guard_flattens(self) -> None:
+        bs = make_spec(
+            """
+<section id="dep-guards" lean>
+<h2>Dependent vs Non-Dependent Guards</h2>
+
+<p>A <dfn export id="c-lo" lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)" lean-name="isLoChar">lo char</dfn> is a code point in the range U+0061 to U+007A, inclusive.</p>
+<p>A <dfn export id="s-lo" lean-kind="predicate" lean-name="isLoString" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="LoStr">lo string</dfn> is a string whose code points are all [=lo char=]s.</p>
+
+<div algorithm lean-name="needNonEmpty" lean-params="(s : String)" lean-ret="String">
+<p>To <dfn export id="op-need-ne">need non empty</dfn> given a string <var>s</var>:</p>
+<ol>
+  <li>Assert: <var>s</var> is not the empty string.</li>
+  <li>Return <var>s</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="dependentGuard" lean-params="(s : String)" lean-ret="String">
+<p>To <dfn export id="op-dep-guard">dependent guard</dfn> given a string <var>s</var>:</p>
+<ol>
+  <li>If <var>s</var> is the empty string, then return failure.</li>
+  <li>Let <var>checked</var> be the result of [=need non empty=] given <var>s</var>.</li>
+  <li>Return <var>checked</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="flatGuard" lean-params="(s : String)" lean-ret="LoStr">
+<p>To <dfn export id="op-flat-guard">flat guard</dfn> given a string <var>s</var>:</p>
+<ol>
+  <li>If <var>s</var> is the empty string, then return failure.</li>
+  <li>If <var>s</var> is not a [=lo string=], then return failure.</li>
+  <li>Return <var>s</var>.</li>
+</ol>
+</div>
+</section>
+""",
+            shortname="dep-guards",
+            extra_meta="Lean-Namespace: DepGuards\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs, source_name="dep-guards.bs")
+        # `dependentGuard`: `rest` references `branchCondition` for `needNonEmpty`'s precondition -> explicit `else`.
+        dep_block = lean_code.split("def dependentGuard")[1].split("def flatGuard")[0]
+        self.assertIn("if branchCondition :", dep_block)
+        self.assertIn("else\n", dep_block)
+        # `flatGuard`: first guard (`s == ""`) is not needed by `rest` -> flat without `else`;
+        # second guard (`!(isLoString s)`) IS needed by `return ⟨s, ...⟩` -> dependent `if branchCondition :` with `else`.
+        flat_block = lean_code.split("def flatGuard")[1]
+        self.assertIn('if (Bikeshed2Lean.isIdentical (s) ("")) then\n    return none\n  if branchCondition :', flat_block)
+
+        checks = """
+namespace DepGuards
+example : dependentGuard "" = none := rfl
+example : dependentGuard "abc" = some "abc" := rfl
+example : (flatGuard "").isNone = true := rfl
+example : (flatGuard "ABC").isNone = true := rfl
+example : (flatGuard "abc").map LoStr.val = some "abc" := rfl
+end DepGuards
+"""
+        typecheck_lean(lean_code, checks=checks)
+
+    def test_id_run_do_nested_loops_and_while_term_var_regressions(self) -> None:
+        bs = make_spec(
+            """
+<section id="nested-regressions" lean>
+<h2>Nested Loops and Termination-Var Regressions</h2>
+
+<p>A <dfn export id="c-tag-skip" lean-kind="const" lean-ctor="skip" lean-manual="NestedReg.ModeTag.skip">skip mode</dfn> or <dfn export id="c-tag-step" lean-kind="const" lean-ctor="step" lean-value-type="Nat" lean-manual="NestedReg.ModeTag.step">step mode</dfn>.</p>
+
+<div algorithm lean-name="forInWhileTermVar" lean-params="(fast : Bool) (n : Nat) (xs : List Nat)" lean-ret="Nat × Nat">
+<p>To <dfn export id="op-for-in-while">for in while</dfn> given a boolean <var>fast</var>, a number <var>n</var>, and a list <var>xs</var>:</p>
+<ol>
+  <li>Let <var>total</var> be 0.</li>
+  <li>While <var>n</var> is greater than 0:
+    <p class="note">Termination: each iteration strictly decreases <var>n</var>.</p>
+    <ol>
+      <li>If <var>fast</var> is true:
+        <ol>
+          <li>For each <var>x</var> of <var>xs</var>:
+            <ol>
+              <li>Increase <var>total</var> by <var>x</var>.</li>
+              <li>Set <var>n</var> to 0.</li>
+            </ol>
+          </li>
+          <li>Return (<var>n</var>, <var>total</var>).</li>
+        </ol>
+      </li>
+      <li>Decrease <var>n</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return (<var>n</var>, <var>total</var>).</li>
+</ol>
+</div>
+
+<div algorithm lean-name="mapForInWhileTermVar" lean-params="(fast : Bool) (n : Nat) (pairs : List (Nat × Nat))" lean-ret="Nat × Nat">
+<p>To <dfn export id="op-map-for-in-while">map for in while</dfn> given a boolean <var>fast</var>, a number <var>n</var>, and a map <var>pairs</var>:</p>
+<ol>
+  <li>Let <var>total</var> be 0.</li>
+  <li>While <var>n</var> is greater than 0:
+    <p class="note">Termination: each iteration strictly decreases <var>n</var>.</p>
+    <ol>
+      <li>If <var>fast</var> is true:
+        <ol>
+          <li>For each <var>k</var> → <var>v</var> of <var>pairs</var>:
+            <ol>
+              <li>Increase <var>total</var> by <var>k</var> + <var>v</var>.</li>
+              <li>Set <var>n</var> to 0.</li>
+            </ol>
+          </li>
+          <li>Return (<var>n</var>, <var>total</var>).</li>
+        </ol>
+      </li>
+      <li>Decrease <var>n</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return (<var>n</var>, <var>total</var>).</li>
+</ol>
+</div>
+
+<div algorithm lean-name="variantIfInWhileTermVar" lean-params="(tag : ModeTag) (n : Nat)" lean-ret="Nat">
+<p>To <dfn export id="op-var-in-while">variant if in while</dfn> given a <var>tag</var> and a number <var>n</var>:</p>
+<ol>
+  <li>Let <var>total</var> be 0.</li>
+  <li>While <var>n</var> is greater than 0:
+    <p class="note">Termination: each iteration strictly decreases <var>n</var>.</p>
+    <ol>
+      <li>If <var>tag</var> is [=step mode=]:
+        <ol>
+          <li>Set <var>n</var> to 0.</li>
+        </ol>
+      </li>
+      <li>If <var>n</var> is 0, then return <var>total</var>.</li>
+      <li>Increase <var>total</var> by 1.</li>
+      <li>Decrease <var>n</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>total</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="nestedForInSkipLoop" lean-params="(bytes : List UInt8) (weights : List Nat) (bonuses : List (Nat × Nat))" lean-ret="Nat">
+<p>To <dfn export id="op-nested-for-skip">nested for in skip</dfn> given a list <var>bytes</var>, a list <var>weights</var>, and a map <var>bonuses</var>:</p>
+<ol>
+  <li>Let <var>total</var> be 0.</li>
+  <li>For each <var>byte</var> of <var>bytes</var>:
+    <ol>
+      <li>If <var>byte</var> is 0xFF:
+        <ol>
+          <li>Skip the next byte.</li>
+          <li>Continue.</li>
+        </ol>
+      </li>
+      <li>For each <var>w</var> of <var>weights</var>:
+        <ol>
+          <li>If <var>w</var> is 99, then return 999.</li>
+          <li>Increase <var>total</var> by <var>w</var>.</li>
+        </ol>
+      </li>
+      <li>For each <var>k</var> → <var>v</var> of <var>bonuses</var>:
+        <ol>
+          <li>Increase <var>total</var> by <var>k</var> + <var>v</var>.</li>
+        </ol>
+      </li>
+    </ol>
+  </li>
+  <li>Return <var>total</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="whileInSkipLoop" lean-params="(counts : List Nat)" lean-ret="Nat">
+<p>To <dfn export id="op-while-in-skip">while in skip</dfn> given a list <var>counts</var>:</p>
+<ol>
+  <li>Let <var>total</var> be 0.</li>
+  <li>For each <var>cnt</var> of <var>counts</var>:
+    <ol>
+      <li>If <var>cnt</var> is 99:
+        <ol>
+          <li>Skip the next item.</li>
+          <li>Continue.</li>
+        </ol>
+      </li>
+      <li>Let <var>rem</var> be <var>cnt</var>.</li>
+      <li>While <var>rem</var> is greater than 0:
+        <p class="note">Termination: each iteration strictly decreases <var>rem</var>.</p>
+        <ol>
+          <li>If <var>rem</var> is 7, then return 777.</li>
+          <li>Increase <var>total</var> by 1.</li>
+          <li>Decrease <var>rem</var> by 1.</li>
+        </ol>
+      </li>
+    </ol>
+  </li>
+  <li>Return <var>total</var>.</li>
+</ol>
+</div>
+</section>
+""",
+            shortname="nested-reg",
+            extra_meta="Lean-Namespace: NestedReg\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs, source_name="nested-reg.bs")
+        # Bug 1: `for` / `foreach_map` mutating a `termination_by` var inside `while` lowers via `forEachLoop`, never dropping updates.
+        for_while_block = lean_code.split("def forInWhileTermVar")[1].split("def mapForInWhileTermVar")[0]
+        self.assertIn("Bikeshed2Lean.forEachLoop", for_while_block)
+        self.assertNotIn("for x in xs do", for_while_block)
+        map_while_block = lean_code.split("def mapForInWhileTermVar")[1].split("def variantIfInWhileTermVar")[0]
+        self.assertIn("Bikeshed2Lean.forEachLoop", map_while_block)
+        self.assertNotIn("for (k, v) in pairs do", map_while_block)
+        # Bug 2: variant `if` (`match tag with | .step _ => ...`) inside `while` mutating `n` stays CPS (never flat `| _ => pure ()`).
+        var_while_block = lean_code.split("def variantIfInWhileTermVar")[1].split("def nestedForInSkipLoop")[0]
+        self.assertIn("match tag with", var_while_block)
+        self.assertNotIn("| _ => pure ()", var_while_block)
+        # Bug 3: non-skip `foreach` and `foreach_map` inside `forEachSkipLoop` lower via `forEachLoop` with `LoopStep.ret`, never bare `for ... in ... do`.
+        nested_skip_block = lean_code.split("def nestedForInSkipLoop")[1].split("def whileInSkipLoop")[0]
+        self.assertNotIn("for w in ", nested_skip_block)
+        self.assertNotIn("for (k, v) in ", nested_skip_block)
+        self.assertIn("Bikeshed2Lean.forEachLoop", nested_skip_block)
+        self.assertIn("| .earlyReturn value => Bikeshed2Lean.LoopStep.ret value", nested_skip_block)
+        # Bug 4: `while` nested inside `forEachSkipLoop` forwards `.earlyReturn` via `Bikeshed2Lean.LoopStep.ret value`.
+        while_skip_block = lean_code.split("def whileInSkipLoop")[1]
+        self.assertIn("| .earlyReturn value => Bikeshed2Lean.LoopStep.ret value", while_skip_block)
+
+        preamble = """
+namespace NestedReg
+inductive ModeTag where
+  | skip
+  | step (k : Nat)
+  deriving DecidableEq, Repr, Inhabited
+end NestedReg
+"""
+        checks = """
+namespace NestedReg
+#guard forInWhileTermVar true 5 [1, 2, 3] == (0, 6)
+#guard forInWhileTermVar false 5 [1, 2, 3] == (0, 0)
+#guard mapForInWhileTermVar true 4 [(1, 2), (3, 5)] == (0, 11)
+#guard variantIfInWhileTermVar (.step 1) 5 == 0
+#guard variantIfInWhileTermVar .skip 4 == 4
+example : nestedForInSkipLoop [0x01, 0xFF, 0x02, 0x03] [1, 2] [(1, 10)] = 28 := rfl
+example : nestedForInSkipLoop [0x01, 0x02] [99] [] = 999 := rfl
+#guard whileInSkipLoop [2, 99, 5, 1] == 3
+#guard whileInSkipLoop [2, 7, 1] == 777
+end NestedReg
+"""
+        typecheck_lean(
+            lean_code.replace("namespace NestedReg\n", preamble + "\nnamespace NestedReg\n", 1),
+            checks=checks,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
