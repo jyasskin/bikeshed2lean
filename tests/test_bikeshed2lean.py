@@ -4260,7 +4260,7 @@ theorem keepText_preserves_tinyString (s : String) (h : isTinyString s = true) :
 theorem wrapSingleton_preserves_tinyString (s : String) (d : Char) (h : isTinyString s = true) :
     ∀ t ∈ wrapSingleton s d, isTinyString t = true := by
   intro t ht
-  simp only [wrapSingleton, List.mem_append, List.not_mem_nil, false_or, List.mem_singleton] at ht
+  simp only [wrapSingleton, Id.run, pure, Pure.pure, List.mem_append, List.not_mem_nil, false_or, List.mem_singleton] at ht
   subst ht
   exact h
 
@@ -6118,10 +6118,9 @@ end FrameCodec
             extra_meta="Lean-Namespace: DoLoops\n",
         )
         lean_code, _, _ = compile_spec_text(bs_source, source_name="do-loops.bs")
-        # Straight-line functions stay plain without `Id.run do` wrapper noise.
-        self.assertIn("def doubleCount (n : Nat) : Nat :=\n  let out := (n + n)\n  out", lean_code)
-        self.assertIn("def BoxItem.bump (rec_ : BoxItem) : BoxItem :=\n", lean_code)
-        self.assertNotIn("def doubleCount (n : Nat) : Nat := Id.run do", lean_code)
+        # All pure imperative algorithms uniformly compile in `Id.run do`.
+        self.assertIn("def doubleCount (n : Nat) : Nat := Id.run do\n  let out := (n + n)\n  return out", lean_code)
+        self.assertIn("def BoxItem.bump (rec_ : BoxItem) : BoxItem := Id.run do\n", lean_code)
         # Reserved-keyword parameter `rec` -> `rec_` is properly marked `let mut rec_ := rec_` and mutated.
         self.assertIn("def bumpIfPos (rec_ : BoxItem) (flag : Bool) : BoxItem := Id.run do", lean_code)
         self.assertIn("let mut rec_ := rec_", lean_code)
@@ -6357,15 +6356,15 @@ end DepGuards
         var_while_block = lean_code.split("def variantIfInWhileTermVar")[1].split("def nestedForInSkipLoop")[0]
         self.assertIn("match tag with", var_while_block)
         self.assertNotIn("| _ => pure ()", var_while_block)
-        # Bug 3: non-skip `foreach` and `foreach_map` inside `forEachSkipLoop` lower via `forEachLoop` with `LoopStep.ret`, never bare `for ... in ... do`.
+        # Bug 3: `forEachSkipLoop` callback compiles in `Id.run do`, so inner non-skip `foreach` and `foreach_map` use native `for ... in ... do` + `return Bikeshed2Lean.LoopStep.ret`.
         nested_skip_block = lean_code.split("def nestedForInSkipLoop")[1].split("def whileInSkipLoop")[0]
-        self.assertNotIn("for w in ", nested_skip_block)
-        self.assertNotIn("for (k, v) in ", nested_skip_block)
-        self.assertIn("Bikeshed2Lean.forEachLoop", nested_skip_block)
-        self.assertIn("| .earlyReturn value => Bikeshed2Lean.LoopStep.ret value", nested_skip_block)
-        # Bug 4: `while` nested inside `forEachSkipLoop` forwards `.earlyReturn` via `Bikeshed2Lean.LoopStep.ret value`.
+        self.assertIn("for w in weights do", nested_skip_block)
+        self.assertIn("for (k, v) in bonuses do", nested_skip_block)
+        self.assertNotIn("Bikeshed2Lean.forEachLoop ", nested_skip_block)
+        self.assertIn("return Bikeshed2Lean.LoopStep.ret (999)", nested_skip_block)
+        # Bug 4: `while` nested inside `forEachSkipLoop` forwards `.earlyReturn` via `return Bikeshed2Lean.LoopStep.ret value`.
         while_skip_block = lean_code.split("def whileInSkipLoop")[1]
-        self.assertIn("| .earlyReturn value => Bikeshed2Lean.LoopStep.ret value", while_skip_block)
+        self.assertIn("| .earlyReturn value => return Bikeshed2Lean.LoopStep.ret value", while_skip_block)
 
         preamble = """
 namespace NestedReg
@@ -7063,6 +7062,101 @@ namespace ParseEdge
 #guard (whileSwitchContinue "abc") == { value := some 2, errors := [.badItem] }
 #guard (whileSwitchContinue "a") == { value := some 0, errors := [.badItem] }
 end ParseEdge
+"""
+        typecheck_lean(lean_code, checks=checks)
+
+
+class TestPass43UniformIdRunDoAndSkipLoopGuards(unittest.TestCase):
+    """Tests that `forEachSkipLoop` `Id.run do` callbacks preserve `_skip_n` across non-tail `if`, tail `if`, and `switch`."""
+
+    def test_skip_items_preserved_across_non_tail_if_tail_if_and_switch(self) -> None:
+        bs_source = make_spec(
+            """
+<section id="s-skip-guards" lean>
+<h2>Skip Loop Guards</h2>
+
+<div algorithm lean-name="skipNonTailFallthrough" lean-params="(bytes : List UInt8)" lean-ret="List UInt8">
+<p>To <dfn export id="op-skip-nontail">skip non-tail fallthrough</dfn> given a list <var>bytes</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty list.</li>
+  <li>For each <var>byte</var> of <var>bytes</var>:
+    <ol>
+      <li>If <var>byte</var> is 0x25:
+        <ol>
+          <li>Append 0x00 to <var>output</var>.</li>
+          <li>Skip the next two bytes.</li>
+        </ol>
+      </li>
+      <li>Append <var>byte</var> to <var>output</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="skipTailOneArmed" lean-params="(bytes : List UInt8)" lean-ret="List UInt8">
+<p>To <dfn export id="op-skip-tail">skip tail one-armed</dfn> given a list <var>bytes</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty list.</li>
+  <li>For each <var>byte</var> of <var>bytes</var>:
+    <ol>
+      <li>Append <var>byte</var> to <var>output</var>.</li>
+      <li>If <var>byte</var> is 0x25:
+        <ol>
+          <li>Append 0x00 to <var>output</var>.</li>
+          <li>Skip the next byte.</li>
+        </ol>
+      </li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="skipInSwitch" lean-params="(bytes : List UInt8)" lean-ret="Nat × List UInt8">
+<p>To <dfn export id="op-skip-switch">skip in switch</dfn> given a list <var>bytes</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty list.</li>
+  <li>Let <var>steps</var> be 0.</li>
+  <li>For each <var>byte</var> of <var>bytes</var>:
+    <ol>
+      <li>Switch on <var>byte</var>:
+        <dl class="switch">
+          <dt>0x25</dt>
+          <dd>
+            <ol>
+              <li>Append 0x00 to <var>output</var>.</li>
+              <li>Skip the next byte.</li>
+            </ol>
+          </dd>
+          <dt>Otherwise</dt>
+          <dd>Append <var>byte</var> to <var>output</var>.</dd>
+        </dl>
+      </li>
+      <li>Increase <var>steps</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return (<var>steps</var>, <var>output</var>).</li>
+</ol>
+</div>
+</section>
+""",
+            shortname="skip-guards",
+            extra_meta="Lean-Namespace: SkipGuards\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="skip-guards.bs")
+        self.assertIn("Bikeshed2Lean.forEachSkipLoop", lean_code)
+        self.assertIn("=> Id.run do", lean_code)
+        self.assertIn("LoopStep.continue_ (output, 2)", lean_code)
+        self.assertIn("LoopStep.continue_ (output, 1)", lean_code)
+        self.assertIn("LoopStep.continue_ ((output, steps), 1)", lean_code)
+
+        checks = """
+namespace SkipGuards
+#guard skipNonTailFallthrough [0x01, 0x25, 0xAA, 0xBB, 0x02] == [0x01, 0x00, 0x25, 0x02]
+#guard skipTailOneArmed [0x01, 0x25, 0xAA, 0x02] == [0x01, 0x25, 0x00, 0x02]
+#guard skipInSwitch [0x01, 0x25, 0xAA, 0x02] == (3, [0x01, 0x00, 0x02])
+end SkipGuards
 """
         typecheck_lean(lean_code, checks=checks)
 

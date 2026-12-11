@@ -1188,7 +1188,6 @@ def _resolve_sum_payload_type(
     tokens: list[Tok],
     registry: SymbolRegistry,
     line: int,
-    source: str,
 ) -> tuple[str | None, bool]:
     """Resolve payload type `(type_str_or_None, is_list)` from a sum-type alternative token slice."""
     text_lower = " ".join(token.val.lower() for token in tokens if token.kind in ("text", "ref"))
@@ -1262,7 +1261,7 @@ def parse_sum_ctors(
                 or bs_lean.deriveSumCtorName(alt_dfn.val, sum_primary)
             )
             after_dfn_idx = alt.index(alt_dfn) + 1
-            payload_type, is_list = _resolve_sum_payload_type(alt[after_dfn_idx:], registry, line, source)
+            payload_type, is_list = _resolve_sum_payload_type(alt[after_dfn_idx:], registry, line)
             ctors.append(
                 CtorSpec(
                     spec_id=variant_id,
@@ -1281,7 +1280,7 @@ def parse_sum_ctors(
                 v_symbol.return_type = symbol.local_name
                 v_symbol.unit_meta = {"payload_type": payload_type, "is_list": is_list}
         else:
-            payload_type, is_list = _resolve_sum_payload_type(alt, registry, line, source)
+            payload_type, is_list = _resolve_sum_payload_type(alt, registry, line)
             if payload_type is None:
                 raise CompileError(
                     f"Cannot resolve payload type for sum-type alternative in '{symbol.local_name}': {tokens_to_str(alt)}",

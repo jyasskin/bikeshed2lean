@@ -34,11 +34,10 @@ def foldLower (input : String) : String :=
   String.ofList (input.toList.map foldLowerChar)
 
 /-- Compiled from `algorithms-control-flow001.bs`:L25 (`#pick-bound`). -/
-def pickBound (from_ : Nat) (end_ : Nat) : Nat :=
+def pickBound (from_ : Nat) (end_ : Nat) : Nat := Id.run do
   if (from_ < end_) then
-    from_
-  else
-    end_
+    return from_
+  return end_
 
 /-- Compiled from `algorithms-control-flow001.bs`:L33 (`#count-digits`). -/
 def countDigits (input : String) : Nat := Id.run do
@@ -49,21 +48,21 @@ def countDigits (input : String) : Nat := Id.run do
   return total
 
 /-- Compiled from `algorithms-control-flow001.bs`:L46 (`#countdown`). -/
-def countdown (n : Nat) : Nat :=
+def countdown (n : Nat) : Nat := Id.run do
   let rem := n
   let steps := 0
-  let rec loop (rem : Nat) (steps : Nat) : Bikeshed2Lean.LoopOutcome (Nat × Nat) (Nat) :=
+  let rec loop (rem : Nat) (steps : Nat) : Bikeshed2Lean.LoopOutcome (Nat × Nat) (Nat) := Id.run do
     if (rem > 0) then
       let rem := rem - 1
       let steps := steps + 1
-      loop rem steps
+      return loop rem steps
     else
-      Bikeshed2Lean.LoopOutcome.completed (rem, steps)
+      return Bikeshed2Lean.LoopOutcome.completed (rem, steps)
   termination_by rem
   decreasing_by all_goals (try simp_all; try omega)
   match loop rem steps with
-  | .earlyReturn value => value
-  | .completed (_, steps) => steps
+  | .earlyReturn value => return value
+  | .completed (_, steps) => return steps
 
 end SynthFlow
 

@@ -28,14 +28,14 @@ def packetEncoder (_unused : Pipe Char) (cp : Option Char) : FrameOut UInt8 := I
       return (UInt8.ofNat cp.toNat)
     let (count, offset) := if (0x0080 ≤ cp.toNat && cp.toNat ≤ 0x07FF) then (1, (0xC0 : Nat)) else if (0x0800 ≤ cp.toNat && cp.toNat ≤ 0xFFFF) then (2, (0xE0 : Nat)) else (3, (0xF0 : Nat))
     let bytes := [UInt8.ofNat ((cp.toNat >>> (6 * count)) + offset)]
-    let rec loop (bytes : List UInt8) (count : Nat) : Bikeshed2Lean.LoopOutcome (List UInt8 × Nat) (FrameOut UInt8) :=
+    let rec loop (bytes : List UInt8) (count : Nat) : Bikeshed2Lean.LoopOutcome (List UInt8 × Nat) (FrameOut UInt8) := Id.run do
       if (count > 0) then
         let temp := (cp.toNat >>> (6 * (count - 1)))
         let bytes := (bytes ++ [(UInt8.ofNat ((0x80 : Nat) ||| (temp &&& (0x3F : Nat))))])
         let count := count - 1
-        loop bytes count
+        return loop bytes count
       else
-        Bikeshed2Lean.LoopOutcome.completed (bytes, count)
+        return Bikeshed2Lean.LoopOutcome.completed (bytes, count)
     termination_by count
     decreasing_by all_goals (try simp_all; try omega)
     match loop bytes count with
@@ -68,8 +68,8 @@ def stepOne {α : Type} {β : Type} {σ : Type} [PipePush β Char] [PipePush β 
   return (FrameOut.cont, input, output, runner)
 
 /-- Compiled from `bitwise-and-switch001.bs`:L100 (`#pack-nibble`). -/
-def packNibble (hi : UInt8) (lo : UInt8) : Nat :=
-  ((((hi.toNat) &&& (0x0F : Nat)) <<< 4) ||| ((lo.toNat) % 16))
+def packNibble (hi : UInt8) (lo : UInt8) : Nat := Id.run do
+  return ((((hi.toNat) &&& (0x0F : Nat)) <<< 4) ||| ((lo.toNat) % 16))
 
 end SynthBits
 

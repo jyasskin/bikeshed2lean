@@ -1048,20 +1048,6 @@ class SymbolRegistry:
     def find_by_type_name(self, name: str) -> Symbol | None:
         return self.by_lean_name.get(name) or self.by_local_name.get(name)
 
-    def find_enum_ctor_for_type(self, enum_type: str | None, token: Tok) -> CtorSpec | None:
-        symbol = self.resolve_token(token, 0, required=False)
-        if symbol is not None and symbol.ctor:
-            if enum_type is None or symbol.member_of in (enum_type, enum_type.split(".")[-1]):
-                return CtorSpec(spec_id=symbol.id, text=symbol.link_texts[0] if symbol.link_texts else token.val, ctor=symbol.ctor)
-        if enum_type:
-            enum_symbol = self.find_by_type_name(enum_type)
-            if enum_symbol and enum_symbol.ctors:
-                key = (token.lt or token.val).lower().strip()
-                for ctor in enum_symbol.ctors:
-                    if ctor.text.lower() == key or ctor.ctor.lower() == key:
-                        return ctor
-        return None
-
     def build_manifest(
         self,
         *,

@@ -22,19 +22,18 @@ inductive WrapErr where
 instance : Bikeshed2Lean.ValueIdentity WrapErr where
 
 /-- Compiled from `wrapper-types001.bs`:L27 (`#tag-len`). -/
-def tagLen (t : SmallTag) : Nat :=
-  (t.length)
+def tagLen (t : SmallTag) : Nat := Id.run do
+  return (t.length)
 
 /-- Compiled from `wrapper-types001.bs`:L34 (`#measure-wrapper`). -/
-def measureWrapper (w : NonEmptyTag) : Nat :=
-  (tagLen w.val)
+def measureWrapper (w : NonEmptyTag) : Nat := Id.run do
+  return (tagLen w.val)
 
 /-- Compiled from `wrapper-types001.bs`:L41 (`#choose-tag`). -/
-def chooseTag (flag : Bool) : NonEmptyTag :=
+def chooseTag (flag : Bool) : NonEmptyTag := Id.run do
   if (Bikeshed2Lean.isIdentical (flag) (true)) then
-    (SynthWrap.NonEmptyTag.mk ⟨"yes", rfl⟩ (by decide))
-  else
-    (SynthWrap.NonEmptyTag.mk ⟨"no", rfl⟩ (by decide))
+    return (SynthWrap.NonEmptyTag.mk ⟨"yes", rfl⟩ (by decide))
+  return (SynthWrap.NonEmptyTag.mk ⟨"no", rfl⟩ (by decide))
 
 /-- Compiled from `wrapper-types001.bs`:L49 (`#strict-norm`). -/
 def strictNorm (s : String) : Bikeshed2Lean.ParseOutcome WrapErr NonEmptyTag :=

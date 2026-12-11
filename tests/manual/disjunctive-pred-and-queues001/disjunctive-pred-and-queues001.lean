@@ -19,27 +19,26 @@ def isWideMode (m : ModeTag) : Bool :=
   (Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.modeB)) || (Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.modeC))
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L38 (`#normalize-mode`). -/
-def normalizeMode (m : ModeTag) : ModeTag :=
+def normalizeMode (m : ModeTag) : ModeTag := Id.run do
   if (Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.fallback)) || (isWideMode m) then
-    SynthQueue.ModeTag.modeA
-  else
-    m
+    return SynthQueue.ModeTag.modeA
+  return m
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L110 (`#byte-to-char`). -/
-def byteToChar (b : UInt8) : Char :=
-  (Char.ofNat (b.toNat))
+def byteToChar (b : UInt8) : Char := Id.run do
+  return (Char.ofNat (b.toNat))
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L117 (`#char-to-byte`). -/
-def charToByte (c : Char) : UInt8 :=
-  (UInt8.ofNat c.toNat)
+def charToByte (c : Char) : UInt8 := Id.run do
+  return (UInt8.ofNat c.toNat)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L46 (`#require-writer`). -/
-def requireWriter (m : ModeTag) (_precondition : Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.fallback) = false ∧ isWideMode m = false) : Driver Char UInt8 :=
-  (SynthQueue.Driver.mkWriterFrom m charToByte)
+def requireWriter (m : ModeTag) (_precondition : Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.fallback) = false ∧ isWideMode m = false) : Driver Char UInt8 := Id.run do
+  return (SynthQueue.Driver.mkWriterFrom m charToByte)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L124 (`#run-driver`). -/
-def runDriver {α : Type} {β : Type} (drv : Driver α β) (inp : StreamBuf α) (out : StreamBuf β) (pol : FaultPolicy) : Status β × StreamBuf α × StreamBuf β :=
-  (SynthQueue.Driver.exec drv inp out pol)
+def runDriver {α : Type} {β : Type} (drv : Driver α β) (inp : StreamBuf α) (out : StreamBuf β) (pol : FaultPolicy) : Status β × StreamBuf α × StreamBuf β := Id.run do
+  return (SynthQueue.Driver.exec drv inp out pol)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L54 (`#decode-with-header`). -/
 def decodeWithHeader (buf : StreamBuf UInt8) (output : StreamBuf Char := []) : StreamBuf Char := Id.run do
@@ -51,41 +50,41 @@ def decodeWithHeader (buf : StreamBuf UInt8) (output : StreamBuf Char := []) : S
   return output
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L64 (`#decode-or-fail`). -/
-def decodeOrFail (buf : StreamBuf UInt8) (output : StreamBuf Char := []) : Option (StreamBuf Char) :=
+def decodeOrFail (buf : StreamBuf UInt8) (output : StreamBuf Char := []) : Option (StreamBuf Char) := Id.run do
   let (status, _, output) := (SynthQueue.pump (SynthQueue.Driver.mkReaderFrom SynthQueue.ModeTag.modeA (byteToChar, fun n => n + 1)) buf output .abort runDriver)
   match status with
   | .fault _ =>
-    none
+    return none
   | _ =>
-    some (output)
+    return some (output)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L73 (`#encode-stream`). -/
-def encodeStream (buf : StreamBuf Char) (m : ModeTag) (output : StreamBuf UInt8 := []) : StreamBuf UInt8 :=
+def encodeStream (buf : StreamBuf Char) (m : ModeTag) (output : StreamBuf UInt8 := []) : StreamBuf UInt8 := Id.run do
   let w := (SynthQueue.Driver.mkWriterFrom m charToByte)
   let (_, _, output) := (SynthQueue.pump w buf output .numeric runDriver)
-  output
+  return output
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L82 (`#fast-encode`). -/
 def fastEncode (buf : StreamBuf Char) (output : StreamBuf UInt8 := []) : StreamBuf UInt8 :=
   (encodeStream buf SynthQueue.ModeTag.modeA output)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L86 (`#encode-chunk-or-fail`). -/
-def encodeChunkOrFail (buf : StreamBuf Char) (w : Driver Char UInt8) (output : StreamBuf UInt8) : Option Nat × StreamBuf UInt8 × StreamBuf Char :=
+def encodeChunkOrFail (buf : StreamBuf Char) (w : Driver Char UInt8) (output : StreamBuf UInt8) : Option Nat × StreamBuf UInt8 × StreamBuf Char := Id.run do
   let (status, buf, output) := (SynthQueue.pump w buf output .abort runDriver)
   let output := SynthQueue.StreamBuf.pushOpt output (none : Option UInt8)
   match status with
   | .fault payload =>
-    ((some (((payload.getD default).toNat))), output, buf)
+    return ((some (((payload.getD default).toNat))), output, buf)
   | _ =>
-    (none, output, buf)
+    return (none, output, buf)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L96 (`#encode-text`). -/
-def encodeText (s : String) : List UInt8 :=
-  (fastEncode (s.toList))
+def encodeText (s : String) : List UInt8 := Id.run do
+  return (fastEncode (s.toList))
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L103 (`#decode-text`). -/
-def decodeText (bs : List UInt8) : String :=
-  (String.ofList (decodeWithHeader bs))
+def decodeText (bs : List UInt8) : String := Id.run do
+  return (String.ofList (decodeWithHeader bs))
 
 end SynthQueue
 

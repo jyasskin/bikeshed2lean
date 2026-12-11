@@ -18,8 +18,6 @@ from .symbols import (
     SymbolRegistry,
     char_to_nat_expr,
     code_point_literal_expr,
-    env_char_like_set,
-    env_string_like_map,
     explicit_params,
     extract_text_typeclasses,
     instantiate_symbol_return_type,
@@ -71,16 +69,8 @@ class ExprCompiler:
     def _var_type(self, name: str, env: dict[str, str]) -> str:
         return env.get(f"_ty_{name}") or env.get(f"_ty_{sanitize_ident(name)}") or ""
 
-    def _ptr(self, env: dict[str, str]) -> str:
-        return env.get("_ptr", env.get("pointer", "pointer"))
-
     def _cs(self, env: dict[str, str]) -> str:
         return env.get("_cs", "cs")
-
-    def _ch_val(self, env: dict[str, str]) -> str:
-        if "_ch" in env:
-            return env["_ch"]
-        return f"({self._cs(env)}[{self._ptr(env)}]?.getD '\\x00')"
 
     def _default_seq_var(self, env: dict[str, str]) -> str | None:
         if "_default_seq" in env:

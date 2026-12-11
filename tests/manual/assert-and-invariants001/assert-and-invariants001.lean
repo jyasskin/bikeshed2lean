@@ -56,8 +56,8 @@ def rawDecode (input : List UInt8) : String :=
   String.ofList (input.map (fun byte => Char.ofNat byte.toNat))
 
 /-- Compiled from `assert-and-invariants001.bs`:L24 (`#decode-small`). -/
-def decodeSmall (input : List UInt8) (precondition : input.all isSmallByte = true) : SmallStr :=
-  ⟨(rawDecode input), by simp only [rawDecode, isSmallByte, isSmallString, isSmallChar, Bikeshed2Lean.StringLike.toChars_string, Bikeshed2Lean.CharLike.toNat_char, String.toList_ofList, List.all_eq_true, List.mem_map, Bikeshed2Lean.uint8_le_iff_toNat, Bool.and_eq_true, decide_eq_true_eq] at precondition ⊢; rintro _ ⟨byte, byteMem, rfl⟩; rw [Bikeshed2Lean.char_ofNat_uint8_toNat]; have byteValid := precondition byte byteMem; simp at byteValid; omega⟩
+def decodeSmall (input : List UInt8) (precondition : input.all isSmallByte = true) : SmallStr := Id.run do
+  return ⟨(rawDecode input), by simp only [rawDecode, isSmallByte, isSmallString, isSmallChar, Bikeshed2Lean.StringLike.toChars_string, Bikeshed2Lean.CharLike.toNat_char, String.toList_ofList, List.all_eq_true, List.mem_map, Bikeshed2Lean.uint8_le_iff_toNat, Bool.and_eq_true, decide_eq_true_eq] at precondition ⊢; rintro _ ⟨byte, byteMem, rfl⟩; rw [Bikeshed2Lean.char_ofNat_uint8_toNat]; have byteValid := precondition byte byteMem; simp at byteValid; omega⟩
 
 /-- Compiled from `assert-and-invariants001.bs`:L31 (`#item-payload`). -/
 inductive ItemPayload where
@@ -102,19 +102,19 @@ def ItemRec.hasRaw (value : ItemRec) : Bool :=
   (ItemPayload.isRaw value.payload)
 
 /-- Compiled from `assert-and-invariants001.bs`:L43 (`#item-trim`). -/
-def ItemRec.trimPayload (rec_ : ItemRec) (_precondition : ItemRec.hasRaw rec_ = false) : ItemRec :=
+def ItemRec.trimPayload (rec_ : ItemRec) (_precondition : ItemRec.hasRaw rec_ = false) : ItemRec := Id.run do
   match caseProof : rec_.payload with
   | .raw _ => False.elim (by first | (simp_all +zetaDelta; done) | (dup_prop_hyps; (try simp +zetaDelta at *); simp_all +zetaDelta; done) | (simp_all +zetaDelta [ItemRec.hasRaw]; done) | (dup_prop_hyps; (try simp +zetaDelta [ItemRec.hasRaw] at *); simp_all +zetaDelta; done) | (dup_prop_hyps; (try simp +zetaDelta [ItemRec.Invariant, ItemRec.isTagged] at *); simp_all +zetaDelta; done) | (dup_prop_hyps; (try simp +zetaDelta [ItemRec.hasRaw, ItemRec.Invariant, ItemRec.isTagged] at *); simp_all +zetaDelta; done))
   | .list items =>
     let items := items.dropLast
     let rec_ := { rec_ with payload := .list items }
-    rec_
+    return rec_
 
 theorem ItemRec.trimPayload_preserves_hasRaw (rec_ : ItemRec) (precondition : ItemRec.hasRaw rec_ = false) :
     ItemRec.hasRaw (ItemRec.trimPayload rec_ precondition) = false := by
   have := precondition
   unfold ItemRec.trimPayload
-  repeat (first | (focus (simp_all +zetaDelta; done)) | (focus (simp_all +zetaDelta [ItemRec.hasRaw]; done)) | (focus split))
+  repeat (first | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure]; done)) | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure, ItemRec.hasRaw]; done)) | (focus split))
 
 /-- Compiled from `assert-and-invariants001.bs`:L52 (`#trim-if-tagged`). -/
 def trimIfTagged (rec_ : ItemRec) (_hinv : ItemRec.Invariant rec_) : ItemRec := Id.run do

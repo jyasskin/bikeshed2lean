@@ -1690,9 +1690,9 @@ both parameterized as `(State Ret : Type)`:
   Used when a loop can skip ahead (for spec steps like "skip the next two bytes"):
   each iteration returns `.continue_ (nextState, skipCount)`, advancing past `skipCount` subsequent items.
 
-Even when a `forEachSkipLoop`, `forEachLoopM`, or `While` (`let rec loop`) body never returns early,
+Even when a `forEachSkipLoop`, `forEachLoop`, `forEachLoopM`, or `While` (`let rec loop`) body never returns early,
 Lean requires `match` to handle every constructor of `LoopOutcome`,
-so the generated `match` still includes `| .earlyReturn value => value` (or `return value` inside `Id.run do`) alongside `| .completed state => ...`.
+so the generated `match` still includes `| .earlyReturn value => return value` alongside `| .completed state => ...`.
 Simple `While true` loops with no `break` and no trailing steps after the loop bypass `LoopOutcome` and return their algorithm's result type directly (for example, `let rec loop (i : Nat) : Bool := Id.run do ...`).
 
 #### Termination: `termination_by`, `decreasing_by`, and `<StateType>.rank`

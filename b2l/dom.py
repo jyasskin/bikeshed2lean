@@ -448,10 +448,6 @@ class Tok:
         return normalize_prose_quotes(self.meta.get("bs-lt") or self.meta.get("data-lt") or "").strip()
 
     @property
-    def link_for(self) -> str:
-        return (self.meta.get("bs-link-for") or self.meta.get("data-dfn-for") or "").strip()
-
-    @property
     def href(self) -> str:
         return (self.meta.get("href") or "").strip()
 

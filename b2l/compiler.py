@@ -3453,7 +3453,7 @@ class SpecCompiler:
                         if unit.following and unit.following[0].tag == "ol":
                             ol = unit.following[0]
                             self._consumed_elements.add(id(ol))
-                            self._emit_imperative_function(el, dfn, ol, symbol, unit)
+                            self._emit_imperative_function(el, dfn, ol, symbol)
                         else:
                             tail = [x for x in unit.following if x.tag == "ul"][:1]
                             for table_el in tail:
@@ -3500,7 +3500,7 @@ class SpecCompiler:
             if ol_el is not None:
                 if header_p is not None:
                     self._consumed_elements.add(id(header_p))
-                self._emit_imperative_function(header_p if header_p is not None else heading_el, heading_el, ol_el, symbol, unit, container_el=heading_el)
+                self._emit_imperative_function(header_p if header_p is not None else heading_el, heading_el, ol_el, symbol, container_el=heading_el)
             elif header_p is not None:
                 self._consumed_elements.add(id(header_p))
                 self._emit_block(compile_declarative_definition(header_p, heading_el, symbol, [], self.registry, self.ignored, self.source_name))
@@ -3713,7 +3713,7 @@ class SpecCompiler:
             if eq_parsed is not None:
                 eq_type_symbol, _, eq_tail = eq_parsed
                 if ol_els:
-                    self._emit_imperative_function(header_paragraphs[0], div, ol_els[0], symbol, unit, container_el=div)
+                    self._emit_imperative_function(header_paragraphs[0], div, ol_els[0], symbol, container_el=div)
                 else:
                     cond_expr, binder_a, binder_b = self._compile_equality_p_body(eq_type_symbol, eq_tail, line)
                     self._emit_block(
@@ -3732,13 +3732,13 @@ class SpecCompiler:
                 )
                 return
             if ol_els:
-                self._emit_imperative_function(header_paragraphs[0] if header_paragraphs else div, div, ol_els[0], symbol, unit, container_el=div)
+                self._emit_imperative_function(header_paragraphs[0] if header_paragraphs else div, div, ol_els[0], symbol, container_el=div)
             elif header_paragraphs:
                 p_tokens = tokenize_inline(header_paragraphs[0], self.ignored)
                 p_text = " ".join(token.val.lower() for token in p_tokens if token.kind == "text")
                 if "steps are to" in p_text:
                     action_tokens = ExprCompiler._tokens_after_regex(p_tokens, r"\bsteps\s+are\s+to\b")
-                    self._emit_imperative_function(header_paragraphs[0], div, None, symbol, unit, container_el=div, inline_tokens=action_tokens)
+                    self._emit_imperative_function(header_paragraphs[0], div, None, symbol, container_el=div, inline_tokens=action_tokens)
                 else:
                     self._emit_block(compile_declarative_definition(header_paragraphs[0], div, symbol, [], self.registry, self.ignored, self.source_name))
             else:
@@ -3751,7 +3751,7 @@ class SpecCompiler:
             if symbol is None or symbol.manual is not None:
                 continue
             if ol_els:
-                self._emit_imperative_function(header_paragraphs[0] if header_paragraphs else div, dfn, ol_els[0], symbol, unit, container_el=div)
+                self._emit_imperative_function(header_paragraphs[0] if header_paragraphs else div, dfn, ol_els[0], symbol, container_el=div)
             elif header_paragraphs:
                 self._emit_block(compile_declarative_definition(header_paragraphs[0], dfn, symbol, [], self.registry, self.ignored, self.source_name))
 
@@ -3761,7 +3761,6 @@ class SpecCompiler:
         dfn_el: Element,
         ol_el: Element | None,
         symbol: Symbol,
-        unit: ScopedUnit,
         *,
         container_el: Element | None = None,
         inline_tokens: list[Any] | None = None,
@@ -4150,14 +4149,9 @@ class SpecCompiler:
                             out.append(f"    {assert_pred_fn} ({fn_name} {lem_args}) = {expected_bool_str} := by")
                             out.append(f"  have := {h_pre_src}")
                             out.append(f"  unfold {fn_name}")
-                            if body_lines and body_lines[0] == "Id.run do":
-                                out.append(
-                                    f"  repeat (first | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure]; done)) | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure, {assert_pred_fn}]; done)) | (focus split))"
-                                )
-                            else:
-                                out.append(
-                                    f"  repeat (first | (focus (simp_all +zetaDelta; done)) | (focus (simp_all +zetaDelta [{assert_pred_fn}]; done)) | (focus split))"
-                                )
+                            out.append(
+                                f"  repeat (first | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure]; done)) | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure, {assert_pred_fn}]; done)) | (focus split))"
+                            )
                             symbol.unit_meta = dict(symbol.unit_meta or {})
                             symbol.unit_meta["preserves_lemma"] = (lem_name, assert_pred_fn, expected_bool_str)
                         break

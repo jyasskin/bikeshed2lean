@@ -30,32 +30,30 @@ def sectionNumber : Nat :=
   12
 
 /-- Compiled from `html-reflection001.bs`:L30 (`#op-check-alpha`). -/
-def checkAlpha (c : Char) : Bool :=
+def checkAlpha (c : Char) : Bool := Id.run do
   if (isAlphaRune c) then
-    true
-  else
-    false
+    return true
+  return false
 
 /-- Compiled from `html-reflection001.bs`:L37 (`#anon-check`). -/
-def checkDirect (c : Char) : Bool :=
+def checkDirect (c : Char) : Bool := Id.run do
   if (isDirectRune c) then
-    true
-  else
-    false
+    return true
+  return false
 
 /-- Compiled from `html-reflection001.bs`:L46 (`#op-countdown`). -/
-def countdown (n : Nat) : Nat :=
-  let rec loop (n : Nat) : Bikeshed2Lean.LoopOutcome (Nat) (Nat) :=
+def countdown (n : Nat) : Nat := Id.run do
+  let rec loop (n : Nat) : Bikeshed2Lean.LoopOutcome (Nat) (Nat) := Id.run do
     if (n > 0) then
       let n := n - 1
-      loop n
+      return loop n
     else
-      Bikeshed2Lean.LoopOutcome.completed n
+      return Bikeshed2Lean.LoopOutcome.completed n
   termination_by n
   decreasing_by all_goals (try simp_all; try omega)
   match loop n with
-  | .earlyReturn value => value
-  | .completed n => n
+  | .earlyReturn value => return value
+  | .completed n => return n
 
 /-- Compiled from `html-reflection001.bs`:L58. -/
 inductive TblKind where

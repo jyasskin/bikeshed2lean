@@ -1150,13 +1150,6 @@ class GrammarCompiler:
             )
         return blocks
 
-    def emit_all(self) -> list[str]:
-        lines: list[str] = []
-        for block in self.emit_blocks():
-            lines.extend(block)
-            lines.append("")
-        return lines
-
     def _call_rule(self, target_id: str, s_arg: str, local_arg: str | None = None) -> str:
         target_entry = self.entries[target_id]
         args = [param.name for param in target_entry.context_params]

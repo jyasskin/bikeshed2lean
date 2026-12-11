@@ -38,15 +38,15 @@ def DocRoute.isList : DocRoute → Bool
   cases value <;> rfl
 
 /-- Compiled from `sum-types001.bs`:L22 (`#make-raw-route`). -/
-def makeRawRoute (s : String) : DocRoute :=
-  (DocRoute.raw (s))
+def makeRawRoute (s : String) : DocRoute := Id.run do
+  return (DocRoute.raw (s))
 
 /-- Compiled from `sum-types001.bs`:L29 (`#route-count`). -/
-def routeCount (route : DocRoute) : Nat :=
+def routeCount (route : DocRoute) : Nat := Id.run do
   if branchCondition : ((DocRoute.isRaw route)) then
-    1
+    return 1
   else
-    ((match caseProof : route with | .list items => items | .raw _ => False.elim (by simp_all +zetaDelta)).length)
+    return ((match caseProof : route with | .list items => items | .raw _ => False.elim (by simp_all +zetaDelta)).length)
 
 end SynthSum
 

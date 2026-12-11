@@ -22,10 +22,10 @@ structure Gadget where
   deriving Repr, Inhabited
 
 /-- Compiled from `structs-and-fields001.bs`:L26 (`#make-gadget`). -/
-def makeGadget (lbl : String) : Gadget :=
+def makeGadget (lbl : String) : Gadget := Id.run do
   let g := ({} : Gadget)
   let g := { g with label := lbl }
-  g
+  return g
 
 end SynthStructs
 

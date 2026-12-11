@@ -20,8 +20,8 @@ def isHexOrDash (char : Char) : Bool :=
   UpstreamCore.isHexCp char || char == '-'
 
 /-- Compiled from `cross-spec-imports001.bs`:L48 (`#clip-record`). -/
-def clipRecord (rec_ : UpstreamCore.UpRecord) : String :=
-  (ExtCodec.clip rec_.label rec_.limit)
+def clipRecord (rec_ : UpstreamCore.UpRecord) : String := Id.run do
+  return (ExtCodec.clip rec_.label rec_.limit)
 
 end SynthCross
 
