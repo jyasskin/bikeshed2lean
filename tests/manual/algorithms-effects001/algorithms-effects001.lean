@@ -46,11 +46,10 @@ def checkNonZero (n : Nat) : Except String Nat :=
 /-- Compiled from `algorithms-effects001.bs`:L45 (`#parse-nonempty`). -/
 def parseNonEmpty (input : String) : Bikeshed2Lean.ParseOutcome EffErr String :=
   Bikeshed2Lean.runParseM (do
-    if (Bikeshed2Lean.isIdentical (input) ("")) then do
+    if (Bikeshed2Lean.isIdentical (input) ("")) then
       Bikeshed2Lean.MonadParse.recordError .badInput
       Bikeshed2Lean.MonadParse.fail
-    else do
-      pure (input)
+    return (input)
   ) input.toList
 
 /-- Compiled from `algorithms-effects001.bs`:L53 (`#collect-alpha`). -/

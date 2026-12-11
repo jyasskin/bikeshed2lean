@@ -50,6 +50,30 @@ instance {Err : Type} : MonadParse Err (ParseM Err) where
   getParseState := get
   modifyParseState update := modify update
 
+/-- Lift `MonadParse` through `StateT` (used by `let mut` inside `ParseM` `do`-blocks). -/
+instance (priority := low) {Err σ : Type} {m : Type → Type} [Monad m] [MonadParse Err m] :
+    MonadParse Err (StateT σ m) where
+  recordError err := liftM (m := m) (MonadParse.recordError err)
+  fail := liftM (m := m) MonadParse.fail
+  getParseState := liftM (m := m) MonadParse.getParseState
+  modifyParseState update := liftM (m := m) (MonadParse.modifyParseState update)
+
+/-- Lift `MonadParse` through `ExceptT` (used by `return` / `break` inside `for` loops in `ParseM` `do`-blocks). -/
+instance (priority := low) {Err ε : Type} {m : Type → Type} [Monad m] [MonadParse Err m] :
+    MonadParse Err (ExceptT ε m) where
+  recordError err := liftM (m := m) (MonadParse.recordError err)
+  fail := liftM (m := m) MonadParse.fail
+  getParseState := liftM (m := m) MonadParse.getParseState
+  modifyParseState update := liftM (m := m) (MonadParse.modifyParseState update)
+
+/-- Lift `MonadParse` through `OptionT` (used by `do`-notation control-flow transformers). -/
+instance (priority := low) {Err : Type} {m : Type → Type} [Monad m] [MonadParse Err m] :
+    MonadParse Err (OptionT m) where
+  recordError err := liftM (m := m) (MonadParse.recordError err)
+  fail := liftM (m := m) MonadParse.fail
+  getParseState := liftM (m := m) MonadParse.getParseState
+  modifyParseState update := liftM (m := m) (MonadParse.modifyParseState update)
+
 /-- Execute a `ParseM` parser action on `input` starting at pointer `0`,
     returning both the optional result and all recorded errors. -/
 def runParseM {Err Result : Type} (action : ParseM Err Result) (input : List Char) :

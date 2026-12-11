@@ -40,11 +40,11 @@ def chooseTag (flag : Bool) : NonEmptyTag :=
 def strictNorm (s : String) : Bikeshed2Lean.ParseOutcome WrapErr NonEmptyTag :=
   Bikeshed2Lean.runParseM (do
     match (SynthWrap.normalizeTag s true) with
-    | none => do
+    | none =>
       Bikeshed2Lean.MonadParse.recordError .emptyTag
       Bikeshed2Lean.MonadParse.fail
-    | some res => do
-      pure (res)
+    | some res =>
+      return (res)
   ) s.toList
 
 end SynthWrap

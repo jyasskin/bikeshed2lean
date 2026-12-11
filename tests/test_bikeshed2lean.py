@@ -6820,5 +6820,252 @@ end InvGrp
             dup_compiler.close()
 
 
+class TestPass42UnifiedParseMDoCompiler(unittest.TestCase):
+    """Pass 42: unified Pure/`ParseM` `do`-block compiler with `let mut`, `:=`, `return`, and native `for ... in ... do`."""
+
+    def test_parsem_let_mut_native_for_record_error_fail_early_return_and_while_bound_proof(self) -> None:
+        bs_source = make_spec(
+            """
+<h2 id="scan" lean>Scanner</h2>
+<p>The current code point is <dfn id="cur-c" lean-kind="const" lean-manual="c">c</dfn>.</p>
+<table lean-kind="enum" lean-name="ScanErr">
+  <tr><td><dfn export id="err-zero-item">zero-item</dfn></td></tr>
+  <tr><td><dfn export id="err-bad-item">bad-item</dfn></td></tr>
+  <tr><td><dfn export id="err-overflow">overflow</dfn></td></tr>
+</table>
+
+<div algorithm lean-name="scanTotals" lean-effect="parse" lean-params="(input : String) (items : List Nat)" lean-ret="Nat">
+<p>To <dfn export id="scan-totals">scan totals</dfn>, given a string <var>input</var> and a list of numbers <var>items</var>:</p>
+<ol>
+  <li>Let <var>total</var> be 0.</li>
+  <li>
+    For each <var>item</var> of <var>items</var>:
+    <ol>
+      <li>If <var>item</var> is 0, then [=zero-item=] error, continue.</li>
+      <li>If <var>item</var> is 99, then [=bad-item=] error, return failure.</li>
+      <li>If <var>item</var> is 42, then return <var>total</var>.</li>
+      <li>Increase <var>total</var> by <var>item</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>total</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="scanBounded" lean-effect="parse" lean-params="(input : String)" lean-ret="List Nat">
+<p>To <dfn export id="scan-bounded">scan bounded</dfn>, given a string <var>input</var>:</p>
+<ol>
+  <li>Let <var>slots</var> be « ».</li>
+  <li>Let <var>slotIndex</var> be 0.</li>
+  <li>Let <var>flag</var> be false.</li>
+  <li>Let <var>pointer</var> be a pointer for <var>input</var>.</li>
+  <li>
+    If [=c=] is U+003A (:):
+    <ol>
+      <li>Increase <var>pointer</var> by 1.</li>
+      <li>Increase <var>slotIndex</var> by 1.</li>
+      <li>Set <var>flag</var> to true.</li>
+    </ol>
+  </li>
+  <li>
+    While [=c=] is not the EOF code point:
+    <p class="note">Termination: each iteration strictly decreases 4 - <var>slotIndex</var>.</p>
+    <ol>
+      <li>If <var>slotIndex</var> is 4, then [=overflow=] error, return failure.</li>
+      <li>Append 7 to <var>slots</var>.</li>
+      <li>Increase <var>slotIndex</var> by 1.</li>
+      <li>Increase <var>pointer</var> by 1.</li>
+    </ol>
+  </li>
+  <li>
+    If <var>flag</var> is true:
+    <ol>
+      <li>Set <var>slots</var>[0] to 9.</li>
+    </ol>
+  </li>
+  <li>Return <var>slots</var>.</li>
+</ol>
+</div>
+""",
+            shortname="parse-do",
+            extra_meta="Lean-Namespace: ParseDo\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs_source)
+
+        # Native `for ... in ... do`, `let mut`, `:=`, `return`, and ZERO `forEachLoopM`!
+        self.assertIn("for item in items do", lean_code)
+        self.assertIn("let mut total := 0", lean_code)
+        self.assertIn("total := total + item", lean_code)
+        self.assertIn("return (total)", lean_code)
+        self.assertNotIn("forEachLoopM", lean_code)
+        # `boundProof` subtype join for `slotIndex` alongside `let mut flag` / `let mut pointer` / `let mut slots`!
+        self.assertIn("let ⟨slotIndex, boundProof⟩ : { nextState : Nat // nextState ≤ 4 } ← if", lean_code)
+        self.assertIn("let mut slots : List Nat := []", lean_code)
+        self.assertIn("let mut pointer : Int := 0", lean_code)
+        self.assertIn("let mut flag := false", lean_code)
+
+        checks = """
+namespace ParseDo
+#guard (scanTotals "" [1, 0, 2, 3]) == { value := some 6, errors := [.zeroItem] }
+#guard (scanTotals "" [1, 0, 42, 99]) == { value := some 1, errors := [.zeroItem] }
+#guard (scanTotals "" [1, 0, 99, 2]) == { value := none, errors := [.zeroItem, .badItem] }
+#guard (scanBounded "abcd") == { value := some [7, 7, 7, 7], errors := [] }
+#guard (scanBounded ":ab") == { value := some [9, 7], errors := [] }
+#guard (scanBounded "abcde") == { value := none, errors := [.overflow] }
+example : (scanTotals "" [2, 3]).value = some 5 := rfl
+example : (scanTotals "" [0, 99]).errors = [.zeroItem, .badItem] := rfl
+end ParseDo
+"""
+        typecheck_lean(lean_code, checks=checks)
+
+    def test_parsem_edge_cases_bound_for_dead_none_and_while_switch(self) -> None:
+        bs_source = make_spec(
+            """
+<h2 id="scan-edge" lean>Scanner Edge Cases</h2>
+<p>The current code point is <dfn id="edge-c" lean-kind="const" lean-manual="c">c</dfn>.</p>
+<table lean-kind="enum" lean-name="EdgeErr">
+  <tr><td><dfn export id="edge-bad-item">bad-item</dfn></td></tr>
+</table>
+
+<div algorithm lean-name="forBeforeWhileBound" lean-effect="parse" lean-params="(input : String) (items : List Nat)" lean-ret="Nat">
+<p>To <dfn export id="for-before-while-bound">for before while bound</dfn>, given a string <var>input</var> and a list of numbers <var>items</var>:</p>
+<ol>
+  <li>Let <var>slotIndex</var> be 0.</li>
+  <li>Let <var>pointer</var> be a pointer for <var>input</var>.</li>
+  <li>
+    For each <var>item</var> of <var>items</var>:
+    <ol>
+      <li>If <var>item</var> is 99, then [=bad-item=] error, return failure.</li>
+      <li>Increase <var>slotIndex</var> by 1.</li>
+    </ol>
+  </li>
+  <li>
+    While [=c=] is not the EOF code point and <var>slotIndex</var> is less than 4:
+    <p class="note">Termination: each iteration strictly decreases 4 - <var>slotIndex</var>.</p>
+    <ol>
+      <li>Increase <var>slotIndex</var> by 1.</li>
+      <li>Increase <var>pointer</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>slotIndex</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="deadNoneThenFor" lean-effect="parse" lean-params="(input : String) (flag : Bool) (items : List Nat)" lean-ret="Nat">
+<p>To <dfn export id="dead-none-then-for">dead none then for</dfn>, given a string <var>input</var>, a boolean <var>flag</var>, and a list of numbers <var>items</var>:</p>
+<ol>
+  <li>Let <var>acc</var> be null.</li>
+  <li>If <var>flag</var> is true, then set <var>acc</var> to 1.</li>
+  <li>Otherwise, set <var>acc</var> to 2.</li>
+  <li>
+    For each <var>item</var> of <var>items</var>:
+    <ol>
+      <li>If <var>item</var> is 99, then [=bad-item=] error, return failure.</li>
+      <li>Increase <var>acc</var> by <var>item</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>acc</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="whileSwitchReturn" lean-effect="parse" lean-params="(input : String)" lean-ret="Nat">
+<p>To <dfn export id="while-switch-return">while switch return</dfn>, given a string <var>input</var>:</p>
+<ol>
+  <li>Let <var>count</var> be 0.</li>
+  <li>Let <var>pointer</var> be a pointer for <var>input</var>.</li>
+  <li>
+    While [=c=] is not the EOF code point:
+    <p class="note">Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.</p>
+    <ol>
+      <li>
+        Switch on [=c=]:
+        <dl class="switch">
+          <dt>U+0021 (!)</dt>
+          <dd>Return <var>count</var>.</dd>
+          <dt>U+003F (?)</dt>
+          <dd>
+            <ol>
+              <li>[=bad-item=] error.</li>
+              <li>Return failure.</li>
+            </ol>
+          </dd>
+          <dt>Otherwise</dt>
+          <dd>
+            <ol>
+              <li>Increase <var>count</var> by 1.</li>
+              <li>Increase <var>pointer</var> by 1.</li>
+            </ol>
+          </dd>
+        </dl>
+      </li>
+    </ol>
+  </li>
+  <li>Return <var>count</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="whileSwitchContinue" lean-effect="parse" lean-params="(input : String)" lean-ret="Nat">
+<p>To <dfn export id="while-switch-continue">while switch continue</dfn>, given a string <var>input</var>:</p>
+<ol>
+  <li>Let <var>count</var> be 0.</li>
+  <li>Let <var>hits</var> be 0.</li>
+  <li>Let <var>pointer</var> be a pointer for <var>input</var>.</li>
+  <li>
+    While [=c=] is not the EOF code point:
+    <p class="note">Termination: each iteration strictly decreases the number of remaining code points in <var>input</var>.</p>
+    <ol>
+      <li>Increase <var>pointer</var> by 1.</li>
+      <li>
+        Switch on <var>count</var>:
+        <dl class="switch">
+          <dt>0</dt>
+          <dd>
+            <ol>
+              <li>[=bad-item=] error.</li>
+              <li>Increase <var>count</var> by 1.</li>
+              <li>Continue.</li>
+            </ol>
+          </dd>
+          <dt>Otherwise</dt>
+          <dd>Increase <var>hits</var> by 1.</dd>
+        </dl>
+      </li>
+      <li>Increase <var>count</var> by 1.</li>
+    </ol>
+  </li>
+  <li>Return <var>hits</var>.</li>
+</ol>
+</div>
+""",
+            shortname="parse-edge",
+            extra_meta="Lean-Namespace: ParseEdge\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs_source)
+
+        # Bug #1a: pre-while bound_var mutated in `for` falls back to `forEachLoopM` instead of silently dropping updates.
+        self.assertIn("Bikeshed2Lean.forEachLoopM (items)", lean_code)
+        # Bug #1b: dead-none `acc` promoted to `let mut acc := acc` after its initializing `if`/`else`, then updated in native `for`.
+        self.assertIn("let mut acc := acc", lean_code)
+        self.assertIn("for item in items do", lean_code)
+        # Bug #2: `while` with `switch` arm `Return` uses `LoopOutcome`.
+        self.assertIn("Bikeshed2Lean.LoopOutcome.earlyReturn", lean_code)
+
+        checks = """
+namespace ParseEdge
+#guard (forBeforeWhileBound "a" [1, 2]) == { value := some 3, errors := [] }
+#guard (forBeforeWhileBound "abcd" [1, 2]) == { value := some 4, errors := [] }
+#guard (forBeforeWhileBound "a" [1, 99]) == { value := none, errors := [.badItem] }
+#guard (deadNoneThenFor "" true [10, 5]) == { value := some 16, errors := [] }
+#guard (deadNoneThenFor "" false [10, 5]) == { value := some 17, errors := [] }
+#guard (deadNoneThenFor "" true [10, 99]) == { value := none, errors := [.badItem] }
+#guard (whileSwitchReturn "ab!cd") == { value := some 2, errors := [] }
+#guard (whileSwitchReturn "ab?cd") == { value := none, errors := [.badItem] }
+#guard (whileSwitchReturn "abc") == { value := some 3, errors := [] }
+#guard (whileSwitchContinue "abc") == { value := some 2, errors := [.badItem] }
+#guard (whileSwitchContinue "a") == { value := some 0, errors := [.badItem] }
+end ParseEdge
+"""
+        typecheck_lean(lean_code, checks=checks)
+
+
 if __name__ == "__main__":
     unittest.main()

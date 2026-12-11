@@ -1164,8 +1164,8 @@ def format_def_body(header: str, body_lines: list[str], indent: str = "  ") -> l
 
 
 @dataclass(frozen=True)
-class _PureContext:
-    """Compilation context threaded through pure / `Id.run do` statement sequences."""
+class _DoContext:
+    """Compilation context threaded through pure / `Id.run do` and monadic `ParseM` statement sequences."""
 
     in_do: bool = False
     in_for_loop: bool = False
@@ -1173,14 +1173,6 @@ class _PureContext:
     scope_muts: frozenset[str] = frozenset()
     active_muts: frozenset[str] = frozenset()
     term_vars: frozenset[str] = frozenset()
-    in_loop_ret: str | None = None
-    loop_state_vars: list[str] | None = None
-
-
-@dataclass(frozen=True)
-class _ParseContext:
-    """Compilation context threaded through monadic `ParseM` statement sequences."""
-
     in_loop_ret: str | None = None
     loop_state_vars: list[str] | None = None
     end_return_vars: list[str] | None = None
@@ -1655,6 +1647,29 @@ class ImperativeCompiler:
 
         return needs_do(stmts, falls_through_end)
 
+    def _is_dead_none_let(self, stmt: Stmt, rest: list[Stmt]) -> str | None:
+        """Return the variable name if `stmt` is an untyped `let x := none` unconditionally overwritten by an immediately following `if`/`else`."""
+        vars_: list[str] = stmt.data.get("vars", [])
+        var_types: dict[str, str] = stmt.data.get("var_types", {})
+        if len(vars_) != 1 or var_types.get(vars_[0]):
+            return None
+        expr_tokens: list[Tok] = stmt.data.get("expr", [])
+        text = " ".join(token.val.lower() for token in expr_tokens if token.kind in ("text", "ref")).strip(" .")
+        if text not in ("null", "nothing"):
+            return None
+        v = vars_[0]
+        if (
+            rest
+            and rest[0].kind == "if"
+            and rest[0].data["then"]
+            and rest[0].data["else"]
+            and not _cond_mentions_var(rest[0].data["cond"], v)
+            and self._branch_sets_var_first(rest[0].data["then"], v)
+            and self._branch_sets_var_first(rest[0].data["else"], v)
+        ):
+            return v
+        return None
+
     def _find_do_mut_vars(
         self,
         stmts: list[Stmt],
@@ -1711,10 +1726,18 @@ class ImperativeCompiler:
 
         def scan(seq: list[Stmt], visible: set[str], end_falls_through: bool) -> None:
             cur_visible = set(visible)
+            activate_after: dict[int, set[str]] = {}
             for idx, stmt in enumerate(seq):
                 k = stmt.kind
                 has_cont = (idx < len(seq) - 1) or end_falls_through
                 if k == "let":
+                    if self.effect == "parse":
+                        dead_var = self._is_dead_none_let(stmt, seq[idx + 1 :])
+                        if dead_var is not None:
+                            # Stay invisible during the immediately following initializing `if`/`else`,
+                            # then become visible so later loops/branches can promote `let mut` after the join.
+                            activate_after.setdefault(idx + 1, set()).add(sanitize_ident(dead_var))
+                            continue
                     record_let_alias(stmt)
                     for v in stmt.data.get("vars", []):
                         cur_visible.add(sanitize_ident(v))
@@ -1751,6 +1774,8 @@ class ImperativeCompiler:
                         if arm_falls:
                             muts.update(v for v in block_muts(arm) if v in cur_visible)
                         scan(arm, cur_visible, arm_falls)
+                if idx in activate_after:
+                    cur_visible.update(activate_after[idx])
 
         scan(stmts, declared, falls_through_end)
 
@@ -1770,62 +1795,62 @@ class ImperativeCompiler:
         raw_var: str,
         lean_v: str,
         rhs: str,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
         lines: list[str],
         *,
         ty_ann: str = "",
         force_let: bool = False,
-    ) -> _PureContext:
-        """Emit `x := rhs`, `let mut x := rhs`, or `let x := rhs` according to `_PureCtx`."""
-        if pure_ctx.in_do and not force_let:
-            if lean_v in pure_ctx.active_muts:
+    ) -> _DoContext:
+        """Emit `x := rhs`, `let mut x := rhs`, or `let x := rhs` according to `_DoContext`."""
+        if do_ctx.in_do and not force_let:
+            if lean_v in do_ctx.active_muts:
                 lines.append(f"{lean_v} := {rhs}")
-                return pure_ctx
-            if lean_v in pure_ctx.scope_muts or sanitize_ident(raw_var) in pure_ctx.scope_muts:
+                return do_ctx
+            if lean_v in do_ctx.scope_muts or sanitize_ident(raw_var) in do_ctx.scope_muts:
                 lines.append(f"let mut {lean_v}{ty_ann} := {rhs}")
-                return replace(pure_ctx, active_muts=pure_ctx.active_muts | {lean_v})
+                return replace(do_ctx, active_muts=do_ctx.active_muts | {lean_v})
         lines.append(f"let {lean_v}{ty_ann} := {rhs}")
-        return pure_ctx
+        return do_ctx
 
     def _emit_tuple_assign(
         self,
         slots: list[tuple[str | None, str]],
         rhs_expr: str,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
         lines: list[str],
-    ) -> _PureContext:
+    ) -> _DoContext:
         """Emit tuple destructuring into a mix of new `let`/`let mut` bindings and active `let mut` vars."""
-        if not pure_ctx.in_do:
+        if not do_ctx.in_do:
             patterns = [lean_var if raw is not None else "_" for raw, lean_var in slots]
             lines.append(f"let ({', '.join(patterns)}) := {rhs_expr}")
-            return pure_ctx
+            return do_ctx
         non_wild = [(raw, lean_var) for raw, lean_var in slots if raw is not None]
-        if non_wild and all(lean_var in pure_ctx.active_muts for _, lean_var in non_wild):
+        if non_wild and all(lean_var in do_ctx.active_muts for _, lean_var in non_wild):
             patterns = [lean_var if raw is not None else "_" for raw, lean_var in slots]
             lines.append(f"({', '.join(patterns)}) := {rhs_expr}")
-            return pure_ctx
+            return do_ctx
         patterns = []
         post_assigns: list[tuple[str, str]] = []
         new_muts: list[str] = []
         for raw, lean_var in slots:
             if raw is None:
                 patterns.append("_")
-            elif lean_var in pure_ctx.active_muts:
+            elif lean_var in do_ctx.active_muts:
                 temp_var = f"next{lean_var[0].upper()}{lean_var[1:]}"
                 patterns.append(temp_var)
                 post_assigns.append((lean_var, temp_var))
             else:
                 patterns.append(lean_var)
-                if lean_var in pure_ctx.scope_muts or sanitize_ident(raw) in pure_ctx.scope_muts:
+                if lean_var in do_ctx.scope_muts or sanitize_ident(raw) in do_ctx.scope_muts:
                     new_muts.append(lean_var)
         lines.append(f"let ({', '.join(patterns)}) := {rhs_expr}")
         for lean_var, temp_var in post_assigns:
             lines.append(f"{lean_var} := {temp_var}")
-        new_active = set(pure_ctx.active_muts)
+        new_active = set(do_ctx.active_muts)
         for lean_var in new_muts:
             lines.append(f"let mut {lean_var} := {lean_var}")
             new_active.add(lean_var)
-        return replace(pure_ctx, active_muts=frozenset(new_active))
+        return replace(do_ctx, active_muts=frozenset(new_active))
 
     def _invalidate_mutated_env(self, env: dict[str, str], mutated_vars: set[str]) -> dict[str, str]:
         """Invalidate tracked struct-field values and direct invariant hyps for vars mutated in a branch/loop."""
@@ -1847,7 +1872,6 @@ class ImperativeCompiler:
         else_lines: list[str] | None,
         *,
         is_else_if_stmt: bool = False,
-        do_keyword: str = "",
     ) -> list[str]:
         """Format `if ... then ... [else [if] ...]` with clean `else if` collapsing."""
         out = [if_header]
@@ -1858,8 +1882,25 @@ class ImperativeCompiler:
             out.append("else " + else_lines[0])
             out.extend(else_lines[1:])
         else:
-            out.append(f"else{do_keyword}")
+            out.append("else")
             out.extend("  " + lean_line for lean_line in (else_lines or ["pure ()"]))
+        return out
+
+    @staticmethod
+    def _emit_option_match(
+        scrutinee: str,
+        none_lines: list[str],
+        some_pat: str,
+        some_lines: list[str],
+        *,
+        some_first: bool = False,
+    ) -> list[str]:
+        """Format a two-arm `match <scrutinee> with` on `Option`."""
+        arms = [(f"some {some_pat}", some_lines), ("none", none_lines)] if some_first else [("none", none_lines), (f"some {some_pat}", some_lines)]
+        out = [f"match {scrutinee} with"]
+        for pat, body_lines in arms:
+            out.append(f"| {pat} =>")
+            out.extend("  " + lean_line for lean_line in (body_lines or ["pure ()"]))
         return out
 
     def _compile_append_rhs(
@@ -2057,19 +2098,22 @@ class ImperativeCompiler:
         # Set `_given_value` when a second non-context param exists (WebIDL setter convention)
         if len(self.non_ctx_params) >= 2 and "_given_value" not in env:
             env["_given_value"] = self.non_ctx_params[1].name
-        if self.effect == "parse":
-            return self._compile_parse_seq(stmts, env)
         if self.effect == "state-machine":
             return self._compile_step_seq(stmts, env, env_dirty=True)
-        if in_loop_ret is None and self._should_use_id_run_do(
-            stmts,
-            falls_through_end=(self.effect in ("mut-self", "mut-pos")),
-        ):
+        is_parse = self.effect == "parse"
+        falls_through_end = self.effect in ("mut-self", "mut-pos")
+        if is_parse or (in_loop_ret is None and self._should_use_id_run_do(stmts, falls_through_end=falls_through_end)):
+            exclude_vars = (
+                frozenset(sanitize_ident(v) for v in self._find_bound_var_in_stmts(stmts))
+                if is_parse
+                else frozenset()
+            )
             scope_muts = frozenset(
                 self._find_do_mut_vars(
                     stmts,
                     env,
-                    falls_through_end=(self.effect in ("mut-self", "mut-pos")),
+                    exclude_vars=exclude_vars,
+                    falls_through_end=falls_through_end,
                 )
             )
             sanitized_to_lean_var: dict[str, str] = {}
@@ -2093,17 +2137,19 @@ class ImperativeCompiler:
                     if lean_var not in active_muts:
                         init_mut_lines.append(f"let mut {lean_var} := {lean_var}")
                         active_muts.add(lean_var)
-            pure_ctx = _PureContext(
+            do_ctx = _DoContext(
                 in_do=True,
                 scope_muts=scope_muts,
                 active_muts=frozenset(active_muts),
             )
-            body_lines = self._compile_pure_seq(stmts, env, pure_ctx=pure_ctx)
+            body_lines = self._compile_seq(stmts, env, do_ctx=do_ctx)
+            if is_parse:
+                return init_mut_lines + body_lines
             return ["Id.run do"] + ["  " + lean_line for lean_line in init_mut_lines + body_lines]
-        return self._compile_pure_seq(
+        return self._compile_seq(
             stmts,
             env,
-            pure_ctx=_PureContext(in_loop_ret=in_loop_ret, loop_state_vars=loop_state_vars),
+            do_ctx=_DoContext(in_loop_ret=in_loop_ret, loop_state_vars=loop_state_vars),
         )
 
     def _emit_mid_assert(self, stmt: Stmt, env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
@@ -2307,158 +2353,221 @@ class ImperativeCompiler:
             f"exact Bikeshed2Lean.all_drop _ _ {n} valueValid⟩ : {ref_type})"
         )
 
-    def _compile_pure_seq(
+    def _enter_match_arm_ctx(
+        self,
+        arm_stmts: list[Stmt],
+        arm_env: dict[str, str],
+        bound_var: str | None,
+        do_ctx: _DoContext,
+    ) -> tuple[list[str], _DoContext]:
+        """Compute updated `_DoContext` and optional `let mut` promotion for a `match` arm binding `bound_var`."""
+        if not do_ctx.in_do:
+            return [], do_ctx
+        exclude_vars = do_ctx.term_vars
+        if self.effect == "parse":
+            exclude_vars = exclude_vars | frozenset(sanitize_ident(v) for v in self._find_bound_var_in_stmts(arm_stmts))
+        local_muts = self._find_do_mut_vars(
+            arm_stmts,
+            arm_env,
+            exclude_vars=exclude_vars,
+            falls_through_end=(do_ctx.is_subblock or do_ctx.in_for_loop or self.effect in ("mut-self", "mut-pos")),
+        )
+        sub_scope = do_ctx.scope_muts | frozenset(local_muts)
+        sub_active = set(do_ctx.active_muts)
+        pre_mut_lines: list[str] = []
+        if bound_var is not None and bound_var in sub_scope and bound_var not in sub_active:
+            pre_mut_lines.append(f"let mut {bound_var} := {bound_var}")
+            sub_active.add(bound_var)
+        return pre_mut_lines, replace(do_ctx, scope_muts=sub_scope, active_muts=frozenset(sub_active))
+
+    def _format_while_recurse(self, env: dict[str, str], do_ctx: _DoContext) -> str:
+        """Emit the tail-recursive call back to the enclosing `let rec` `while` loop."""
+        assert self._while_rec is not None
+        loop_fn, mvars, _, _ = self._while_rec
+        args_s = " ".join(env.get(v, sanitize_ident(v)) for v in mvars)
+        if self.effect == "parse":
+            if self._while_bound_invariant is not None:
+                args_s += " (by (try simp_all +zetaDelta); try omega)"
+            return f"{loop_fn} {args_s}"
+        if self._while_skip_invariant is not None:
+            skip_pred, skip_seq, skip_pos, _ = self._while_skip_invariant
+            last_skip = env.get(f"_last_skip_prev_{skip_pos}")
+            if last_skip:
+                args_s += f" (fun inBounds => Bikeshed2Lean.collectWhile_stop ({skip_pred}) {skip_seq} {last_skip} inBounds)"
+        return f"return {loop_fn} {args_s}" if do_ctx.in_do else f"{loop_fn} {args_s}"
+
+    def _format_return_stmt(self, value_expr: str, do_ctx: _DoContext, *, parenthesize: bool = False) -> str:
+        """Wrap `value_expr` for `return` / `throw` inside top-level, `while`, `for`, or `LoopStep` contexts."""
+        wrapped = f"({value_expr})" if parenthesize else value_expr
+        if self._while_rec is not None:
+            _, _, direct_ret, _ = self._while_rec
+            result_expr = wrapped if direct_ret else f"Bikeshed2Lean.LoopOutcome.earlyReturn ({value_expr})"
+            return f"return {result_expr}" if do_ctx.in_do else result_expr
+        if do_ctx.in_do:
+            return f"return {wrapped}"
+        if do_ctx.in_loop_ret is not None:
+            step = f"Bikeshed2Lean.LoopStep.ret ({value_expr})"
+            return f"pure ({step})" if self.effect == "parse" else step
+        return wrapped
+
+    def _compile_seq(
         self,
         stmts: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         if not stmts:
-            if pure_ctx.in_do and (pure_ctx.is_subblock or pure_ctx.in_for_loop):
+            if do_ctx.end_return_vars is not None:
+                tuple_expr = self._state_tuple(do_ctx.end_return_vars, env)
+                if do_ctx.end_subtype_proof:
+                    return [f"pure ⟨{tuple_expr}, by (try simp_all +zetaDelta); try omega⟩"]
+                return [f"pure {tuple_expr}"]
+            if do_ctx.in_do and (do_ctx.is_subblock or do_ctx.in_for_loop):
                 return []
             if self._while_rec is not None:
-                loop_fn, mvars, _, _ = self._while_rec
-                args_s = " ".join(env.get(v, sanitize_ident(v)) for v in mvars)
-                if self._while_skip_invariant is not None:
-                    skip_pred, skip_seq, skip_pos, _ = self._while_skip_invariant
-                    last_skip = env.get(f"_last_skip_prev_{skip_pos}")
-                    if last_skip:
-                        args_s += f" (fun inBounds => Bikeshed2Lean.collectWhile_stop ({skip_pred}) {skip_seq} {last_skip} inBounds)"
-                return [f"return {loop_fn} {args_s}"] if pure_ctx.in_do else [f"{loop_fn} {args_s}"]
-            if pure_ctx.in_loop_ret is not None and pure_ctx.loop_state_vars is not None:
-                state_tuple = self._state_tuple(pure_ctx.loop_state_vars, env)
+                return [self._format_while_recurse(env, do_ctx)]
+            if do_ctx.in_loop_ret is not None and do_ctx.loop_state_vars is not None:
+                state_tuple = self._state_tuple(do_ctx.loop_state_vars, env)
+                if self.effect == "parse":
+                    return [f"pure (Bikeshed2Lean.LoopStep.continue_ {state_tuple})"]
                 if env.get("_skip_loop") == "1":
                     return [f"Bikeshed2Lean.LoopStep.continue_ ({state_tuple}, {env.get('_skip_n', '0')})"]
                 return [f"Bikeshed2Lean.LoopStep.continue_ {state_tuple}"]
+            if self.effect == "parse":
+                return ["pure ()"]
             if self.effect == "mut-self" and self.mut_self_var:
                 ret_expr = self._lookup_env_var(env, self.mut_self_var)
             elif self.effect == "mut-pos" and self.mut_pos_var:
                 ret_expr = self._lookup_env_var(env, self.mut_pos_var)
             else:
                 ret_expr = self._wrap_return(None, env)
-            return [f"return {ret_expr}"] if pure_ctx.in_do else [ret_expr]
+            return [f"return {ret_expr}"] if do_ctx.in_do else [ret_expr]
 
         stmt = stmts[0]
         rest = stmts[1:]
         k = stmt.kind
         line = stmt.line
 
+        if k == "record_error":
+            return [f"Bikeshed2Lean.MonadParse.recordError .{stmt.data['ctor']}"] + self._compile_seq(rest, env, do_ctx=do_ctx)
+
         if k == "return":
             expr_tokens = stmt.data.get("expr")
-            val_expr = self._compile_expr_with_int_hint(expr_tokens, env, line) if expr_tokens else None
+            if self.effect == "parse":
+                if expr_tokens is None:
+                    val_expr = "()"
+                else:
+                    if self._find_call_with_effect(expr_tokens, "parse", line) is not None:
+                        parse_call = self.expr.compile_expr(expr_tokens, env, line)
+                        return [
+                            f"let parseResult := {parse_call}",
+                            "Bikeshed2Lean.recordErrors parseResult.errors",
+                            "match parseResult.value with",
+                            "| none => Bikeshed2Lean.MonadParse.fail",
+                            f"| some value => {self._format_return_stmt('value', do_ctx)}",
+                        ]
+                    val_expr = self.expr.compile_expr(expr_tokens, env, line)
+                    if self.ret_type and self.ret_type not in ("Unit", ""):
+                        val_expr = _coerce_rhs_to_type(val_expr, expr_tokens, self.ret_type, env, self.expr, line)
+                return [self._format_return_stmt(val_expr, do_ctx, parenthesize=True)]
+            val_expr_opt = self._compile_expr_with_int_hint(expr_tokens, env, line) if expr_tokens else None
             if (
-                val_expr is not None
+                val_expr_opt is not None
                 and expr_tokens
                 and len(expr_tokens) == 1
                 and expr_tokens[0].kind == "var"
                 and env.get(f"_cu_acc_{expr_tokens[0].val}") == "1"
                 and self.ret_type == "String"
             ):
-                val_expr = f"(Bikeshed2Lean.fromUTF16CodeUnits {val_expr})"
-            wrapped = self._wrap_return(val_expr, env, expr_tokens=expr_tokens, line=line)
-            if self._while_rec is not None:
-                _, _, direct_ret, _ = self._while_rec
-                result_expr = wrapped if direct_ret else f"Bikeshed2Lean.LoopOutcome.earlyReturn ({wrapped})"
-                return [f"return {result_expr}"] if pure_ctx.in_do else [result_expr]
-            if pure_ctx.in_do:
-                return [f"return {wrapped}"]
-            if pure_ctx.in_loop_ret is not None:
-                return [f"Bikeshed2Lean.LoopStep.ret ({wrapped})"]
-            return [wrapped]
+                val_expr_opt = f"(Bikeshed2Lean.fromUTF16CodeUnits {val_expr_opt})"
+            wrapped = self._wrap_return(val_expr_opt, env, expr_tokens=expr_tokens, line=line)
+            return [self._format_return_stmt(wrapped, do_ctx)]
 
         if k in ("return_failure", "throw"):
-            wrapped = self._wrap_failure(env)
-            if self._while_rec is not None:
-                _, _, direct_ret, _ = self._while_rec
-                result_expr = wrapped if direct_ret else f"Bikeshed2Lean.LoopOutcome.earlyReturn ({wrapped})"
-                return [f"return {result_expr}"] if pure_ctx.in_do else [result_expr]
-            if pure_ctx.in_do:
-                return [f"return {wrapped}"]
-            if pure_ctx.in_loop_ret is not None:
-                return [f"Bikeshed2Lean.LoopStep.ret ({wrapped})"]
-            return [wrapped]
+            if self.effect == "parse":
+                return ["Bikeshed2Lean.MonadParse.fail"]
+            return [self._format_return_stmt(self._wrap_failure(env), do_ctx)]
 
         if k == "skip_items":
             next_env = dict(env)
             prev_n = int(env.get("_skip_n", "0"))
             next_env["_skip_n"] = str(prev_n + int(stmt.data.get("n", 1)))
-            return self._compile_pure_seq(rest, next_env, pure_ctx=pure_ctx)
+            return self._compile_seq(rest, next_env, do_ctx=do_ctx)
 
         if k == "continue":
-            if pure_ctx.in_do and pure_ctx.in_for_loop:
+            if do_ctx.in_do and do_ctx.in_for_loop:
                 return ["continue"]
             if self._while_rec is not None:
-                loop_fn, mvars, _, _ = self._while_rec
-                args_s = " ".join(env.get(v, sanitize_ident(v)) for v in mvars)
-                if self._while_skip_invariant is not None:
-                    skip_pred, skip_seq, skip_pos, _ = self._while_skip_invariant
-                    last_skip = env.get(f"_last_skip_prev_{skip_pos}")
-                    if last_skip:
-                        args_s += f" (fun inBounds => Bikeshed2Lean.collectWhile_stop ({skip_pred}) {skip_seq} {last_skip} inBounds)"
-                return [f"return {loop_fn} {args_s}"] if pure_ctx.in_do else [f"{loop_fn} {args_s}"]
-            if pure_ctx.loop_state_vars is None:
+                return [self._format_while_recurse(env, do_ctx)]
+            if do_ctx.loop_state_vars is None:
                 raise CompileError("`continue` outside loop.", source=self.source, line=line)
-            state_tuple = self._state_tuple(pure_ctx.loop_state_vars, env)
+            state_tuple = self._state_tuple(do_ctx.loop_state_vars, env)
+            if self.effect == "parse":
+                return [f"pure (Bikeshed2Lean.LoopStep.continue_ {state_tuple})"]
             if env.get("_skip_loop") == "1":
                 return [f"Bikeshed2Lean.LoopStep.continue_ ({state_tuple}, {env.get('_skip_n', '0')})"]
             return [f"Bikeshed2Lean.LoopStep.continue_ {state_tuple}"]
 
         if k == "break":
-            if pure_ctx.in_do and pure_ctx.in_for_loop:
+            if do_ctx.in_do and do_ctx.in_for_loop:
                 return ["break"]
             if self._while_rec is not None:
-                _, mvars, _, return_type = self._while_rec
+                _, mvars, direct_ret, return_type = self._while_rec
+                if self.effect == "parse" and direct_ret:
+                    return [f"return {self._state_tuple(mvars, env)}"]
                 break_expr = f"(Bikeshed2Lean.LoopOutcome.completed {self._state_tuple(mvars, env)} : Bikeshed2Lean.LoopOutcome _ ({return_type}))"
-                return [f"return {break_expr}"] if pure_ctx.in_do else [break_expr]
-            if pure_ctx.loop_state_vars is None:
+                return [f"return {break_expr}"] if do_ctx.in_do else [break_expr]
+            if do_ctx.loop_state_vars is None:
                 raise CompileError("`break` outside loop.", source=self.source, line=line)
-            state_tuple = self._state_tuple(pure_ctx.loop_state_vars, env)
+            state_tuple = self._state_tuple(do_ctx.loop_state_vars, env)
+            if self.effect == "parse":
+                return [f"pure (Bikeshed2Lean.LoopStep.stop {state_tuple})"]
             if env.get("_skip_loop") == "1":
                 return [f"Bikeshed2Lean.LoopStep.stop ({state_tuple}, 0)"]
             return [f"Bikeshed2Lean.LoopStep.stop {state_tuple}"]
 
         if k == "assert":
             assert_lines, next_env = self._emit_mid_assert(stmt, env)
-            return assert_lines + self._compile_pure_seq(rest, next_env, pure_ctx=pure_ctx)
+            return assert_lines + self._compile_seq(rest, next_env, do_ctx=do_ctx)
 
         if k == "let":
-            return self._compile_pure_let(stmt, rest, env, pure_ctx=pure_ctx)
+            return self._compile_let(stmt, rest, env, do_ctx=do_ctx)
 
         if k == "set":
-            return self._compile_pure_set(stmt, rest, env, pure_ctx=pure_ctx)
+            return self._compile_set(stmt, rest, env, do_ctx=do_ctx)
 
         if k in ("append", "prepend"):
-            return self._compile_pure_append(stmt, rest, env, pure_ctx=pure_ctx, is_prepend=(k == "prepend"))
+            return self._compile_append(stmt, rest, env, do_ctx=do_ctx, is_prepend=(k == "prepend"))
 
         if k in ("inc", "dec"):
-            return self._compile_pure_inc_dec(stmt, rest, env, is_inc=(k == "inc"), pure_ctx=pure_ctx)
+            return self._compile_inc_dec(stmt, rest, env, is_inc=(k == "inc"), do_ctx=do_ctx)
 
         if k in ("remove_first", "remove_last", "remove_trim", "remove_all", "empty_list", "replace_at", "swap"):
-            return self._compile_pure_mut_op(stmt, rest, env, pure_ctx=pure_ctx)
+            return self._compile_mut_op(stmt, rest, env, do_ctx=do_ctx)
 
         if k == "call_stmt":
-            return self._compile_pure_call_stmt(stmt, rest, env, pure_ctx=pure_ctx)
+            return self._compile_call_stmt(stmt, rest, env, do_ctx=do_ctx)
 
         if k == "if":
-            return self._compile_pure_if(stmt, rest, env, pure_ctx=pure_ctx)
+            return self._compile_if(stmt, rest, env, do_ctx=do_ctx)
 
         if k == "switch":
-            return self._compile_pure_switch(stmt, rest, env, pure_ctx=pure_ctx)
+            return self._compile_switch(stmt, rest, env, do_ctx=do_ctx)
 
         if k == "switch_assign":
-            return self._compile_pure_switch_assign(stmt, rest, env, pure_ctx=pure_ctx)
+            return self._compile_switch_assign(stmt, rest, env, do_ctx=do_ctx)
 
         if k == "foreach":
-            return self._compile_pure_foreach(stmt, rest, env, pure_ctx=pure_ctx)
+            return self._compile_foreach(stmt, rest, env, do_ctx=do_ctx)
 
         if k == "foreach_map":
-            return self._compile_pure_foreach_map(stmt, rest, env, pure_ctx=pure_ctx)
+            return self._compile_foreach_map(stmt, rest, env, do_ctx=do_ctx)
 
         if k == "while":
-            return self._compile_pure_while(stmt, rest, env, pure_ctx=pure_ctx)
+            return self._compile_while(stmt, rest, env, do_ctx=do_ctx)
 
-        raise CompileError(f"Unsupported statement kind '{k}' in pure function.", source=self.source, line=line)
+        raise CompileError(f"Unsupported statement kind '{k}'.", source=self.source, line=line)
 
     def _compile_expr_with_int_hint(self, tokens: list[Tok], env: dict[str, str], line: int, *, force_int: bool = False) -> str:
         if force_int:
@@ -2518,29 +2627,48 @@ class ImperativeCompiler:
                         return instantiate_symbol_return_type(symbol, arg_tys, arg_exprs)
         return ""
 
-    def _compile_pure_let(
+    def _compile_let(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         vars_: list[str] = stmt.data["vars"]
         var_types: dict[str, str] = stmt.data.get("var_types", {})
         expr_tokens: list[Tok] = stmt.data["expr"]
         line = stmt.line
         next_env = dict(env)
+        full_text = " ".join(token.val.lower() for token in expr_tokens if token.kind in ("text", "ref"))
+
+        # Local pointer declaration in `ParseM`: `Let pointer be a pointer for <seq>`
+        if self.effect == "parse" and len(vars_) == 1 and vars_[0] == "pointer" and "pointer for" in full_text:
+            seq_v = next((token.val for token in expr_tokens if token.kind == "var"), "input")
+            seq_expr = env.get(seq_v, sanitize_ident(seq_v))
+            seq_type = env.get(f"_ty_{seq_v}", "String")
+            chars_var = "inputChars"
+            chars_expr = f"{seq_expr}.toList" if seq_type == "String" else seq_expr
+            chars_type = "List Char" if seq_type == "String" else (seq_type if seq_type else "")
+            chars_ann = f" : {chars_type}" if chars_type else ""
+            pointer_var = "pointer"
+            next_env["_local_ptr_cs"] = chars_var
+            next_env["_local_ptr_cs_expr"] = chars_expr
+            self._refresh_local_ptr(next_env, pointer_var)
+            lines = [f"let {chars_var}{chars_ann} := {chars_expr}"]
+            next_ctx = self._emit_assign("pointer", pointer_var, "0", do_ctx, lines, ty_ann=" : Int")
+            lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
+            return lines
 
         # Check if RHS calls a `mut-pos` function (e.g. `result of collecting ... given position`)
         mut_pos_symbol = self._find_call_with_effect(expr_tokens, "mut-pos", line)
         if mut_pos_symbol is not None and len(vars_) == 1:
-            return self._compile_mut_pos_let(vars_[0], expr_tokens, mut_pos_symbol, rest, env, line, pure_ctx=pure_ctx)
+            return self._compile_mut_pos_let(vars_[0], expr_tokens, mut_pos_symbol, rest, env, line, do_ctx=do_ctx)
 
         # Check if RHS calls a `mut-queue` (`QueueConsumer`) function
         mut_queue_symbol = self._find_call_with_effect(expr_tokens, "mut-queue", line)
         if mut_queue_symbol is not None and len(vars_) == 1:
-            return self._compile_mut_queue_let(vars_[0], expr_tokens, mut_queue_symbol, rest, env, line, pure_ctx=pure_ctx)
+            return self._compile_mut_queue_let(vars_[0], expr_tokens, mut_queue_symbol, rest, env, line, do_ctx=do_ctx)
 
         # Check if RHS calls a `state-machine` (e.g. `Let parsed be the result of running the machine parser on ...`)
         sm_symbol = next(
@@ -2574,25 +2702,25 @@ class ImperativeCompiler:
             ):
                 fail_expr = self._wrap_failure(next_env)
                 next_env[vars_[0]] = lean_var
-                if pure_ctx.in_do:
+                if do_ctx.in_do:
                     lines.append(f"if !{machine_result_var}.succeeded then")
-                    lines.append(f"  return {fail_expr}")
-                    next_ctx = self._emit_assign(vars_[0], lean_var, f"{machine_result_var}.env.{env_field}", pure_ctx, lines)
-                    lines.extend(self._compile_pure_seq(rest[1:], next_env, pure_ctx=next_ctx))
+                    lines.append("  Bikeshed2Lean.MonadParse.fail" if self.effect == "parse" else f"  return {fail_expr}")
+                    next_ctx = self._emit_assign(vars_[0], lean_var, f"{machine_result_var}.env.{env_field}", do_ctx, lines)
+                    lines.extend(self._compile_seq(rest[1:], next_env, do_ctx=next_ctx))
                     return lines
                 lines.append(f"if !{machine_result_var}.succeeded then")
                 lines.append(f"  {fail_expr}")
                 lines.append("else")
                 lines.append(f"  let {lean_var} := {machine_result_var}.env.{env_field}")
-                sub = self._compile_pure_seq(rest[1:], next_env, pure_ctx=pure_ctx)
+                sub = self._compile_seq(rest[1:], next_env, do_ctx=do_ctx)
                 lines.extend("  " + lean_line for lean_line in sub)
                 return lines
             next_env[vars_[0]] = lean_var
-            next_ctx = self._emit_assign(vars_[0], lean_var, f"if {machine_result_var}.succeeded then some {machine_result_var}.env.{env_field} else none", pure_ctx, lines)
-            lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+            next_ctx = self._emit_assign(vars_[0], lean_var, f"if {machine_result_var}.succeeded then some {machine_result_var}.env.{env_field} else none", do_ctx, lines)
+            lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
             return lines
 
-        # Check if RHS calls a `parse`-effect sub-parser inside a `pure`/`option` function (e.g. a validator calling a parser)
+        # Check if RHS calls a `parse`-effect sub-parser (propagates errors in `ParseM`, unwraps failure into `match`)
         parse_symbol = self._find_call_with_effect(expr_tokens, "parse", line)
         if parse_symbol is not None and len(vars_) == 1:
             parse_call = self.expr.compile_expr(expr_tokens, env, line)
@@ -2600,17 +2728,29 @@ class ImperativeCompiler:
             lean_var = sanitize_ident(vars_[0])
             next_env["_last_errors"] = f"{parse_result_var}.errors"
             lines = [f"let {parse_result_var} := {parse_call}"]
-            # If the next statement checks `If <v> is failure, then return ...`, unwrap directly into `match`!
-            if (
-                rest
+            if self.effect == "parse":
+                lines.append(f"Bikeshed2Lean.recordErrors {parse_result_var}.errors")
+            # If the next statement checks `If <v> is failure, then ...`, unwrap directly into `match`!
+            fuse_parse_if = (
+                bool(rest)
                 and rest[0].kind == "if"
                 and not rest[0].data["else"]
-                and len(rest[0].data["then"]) == 1
-                and rest[0].data["then"][0].kind in ("return", "return_failure", "throw")
                 and _cond_mentions_var(rest[0].data["cond"], vars_[0])
-            ):
-                none_lines = self._compile_pure_seq(rest[0].data["then"], dict(next_env), pure_ctx=pure_ctx)
-                if pure_ctx.in_do and lean_var in pure_ctx.active_muts:
+                and (
+                    (
+                        self.effect == "parse"
+                        and self._always_exits(rest[0].data["then"])
+                        and any(s.kind == "return_failure" for s in rest[0].data["then"])
+                    )
+                    or (
+                        len(rest[0].data["then"]) == 1
+                        and rest[0].data["then"][0].kind in ("return", "return_failure", "throw")
+                    )
+                )
+            )
+            if fuse_parse_if:
+                none_lines = self._compile_seq(rest[0].data["then"], dict(next_env), do_ctx=do_ctx)
+                if do_ctx.in_do and lean_var in do_ctx.active_muts:
                     lean_var = f"parsed{lean_var[0].upper()}{lean_var[1:]}"
                 next_env[vars_[0]] = lean_var
                 if parse_symbol.return_type:
@@ -2619,31 +2759,56 @@ class ImperativeCompiler:
                 lines.append(f"match {parse_result_var}.value with")
                 lines.append(f"| none => {self._indent_expr(none_lines, '  ')}")
                 lines.append(f"| some {lean_var} =>")
-                sub_pure_ctx = pure_ctx
-                parse_pre_mut_lines: list[str] = []
-                if pure_ctx.in_do:
-                    local_muts = self._find_do_mut_vars(
-                        rest[1:],
-                        next_env,
-                        exclude_vars=pure_ctx.term_vars,
-                        falls_through_end=(pure_ctx.is_subblock or pure_ctx.in_for_loop or self.effect in ("mut-self", "mut-pos")),
-                    )
-                    sub_scope = pure_ctx.scope_muts | frozenset(local_muts)
-                    sub_active = set(pure_ctx.active_muts)
-                    if lean_var in sub_scope and lean_var not in sub_active:
-                        parse_pre_mut_lines.append(f"let mut {lean_var} := {lean_var}")
-                        sub_active.add(lean_var)
-                    sub_pure_ctx = replace(pure_ctx, scope_muts=sub_scope, active_muts=frozenset(sub_active))
-                sub = parse_pre_mut_lines + self._compile_pure_seq(rest[1:], next_env, pure_ctx=sub_pure_ctx)
-                lines.extend("  " + lean_line for lean_line in sub)
+                parse_pre_mut_lines, sub_do_ctx = self._enter_match_arm_ctx(rest[1:], next_env, lean_var, do_ctx)
+                sub = parse_pre_mut_lines + self._compile_seq(rest[1:], next_env, do_ctx=sub_do_ctx)
+                lines.extend("  " + lean_line for lean_line in (sub or ["pure ()"]))
                 return lines
             next_env[vars_[0]] = lean_var
             if parse_symbol.return_type:
                 next_env[f"_ty_{vars_[0]}"] = f"Option {parse_symbol.return_type}"
                 next_env[f"_ty_{lean_var}"] = f"Option {parse_symbol.return_type}"
-            next_ctx = self._emit_assign(vars_[0], lean_var, f"{parse_result_var}.value", pure_ctx, lines)
-            lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+            next_ctx = self._emit_assign(vars_[0], lean_var, f"{parse_result_var}.value", do_ctx, lines)
+            lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
             return lines
+
+        # Option-returning call in `ParseM` followed immediately by `If <v> is [not] failure, ...`
+        if self.effect == "parse" and len(vars_) == 1:
+            opt_symbol = self._find_call_with_effect(expr_tokens, "option", line)
+            if opt_symbol is not None:
+                call_expr = self.expr.compile_expr(expr_tokens, env, line)
+                lean_var = sanitize_ident(vars_[0])
+                opt_ret_type = self._infer_expr_type(expr_tokens, env, None) or opt_symbol.return_type
+                if opt_ret_type.startswith("Option "):
+                    opt_ret_type = opt_ret_type[len("Option ") :].strip()
+                if (
+                    rest
+                    and rest[0].kind == "if"
+                    and not rest[0].data["else"]
+                    and self._always_exits(rest[0].data["then"])
+                    and _cond_mentions_var(rest[0].data["cond"], vars_[0])
+                ):
+                    if do_ctx.in_do and lean_var in do_ctx.active_muts:
+                        lean_var = f"parsed{lean_var[0].upper()}{lean_var[1:]}"
+                    cond_is_not_fail = _cond_has_text(rest[0].data["cond"], "not")
+                    if cond_is_not_fail or any(s.kind == "return_failure" for s in rest[0].data["then"]):
+                        some_stmts, none_stmts = (rest[0].data["then"], rest[1:]) if cond_is_not_fail else (rest[1:], rest[0].data["then"])
+                        env_some = dict(next_env)
+                        env_some[vars_[0]] = lean_var
+                        if opt_ret_type:
+                            env_some[f"_ty_{vars_[0]}"] = opt_ret_type
+                            env_some[f"_ty_{lean_var}"] = opt_ret_type
+                        some_pre, some_ctx = self._enter_match_arm_ctx(some_stmts, env_some, lean_var, do_ctx)
+                        some_lines = some_pre + self._compile_seq(some_stmts, env_some, do_ctx=some_ctx)
+                        none_lines = self._compile_seq(none_stmts, dict(next_env), do_ctx=do_ctx)
+                        return self._emit_option_match(call_expr, none_lines, lean_var, some_lines, some_first=cond_is_not_fail)
+                next_env[vars_[0]] = lean_var
+                if opt_ret_type:
+                    next_env[f"_ty_{vars_[0]}"] = f"Option {opt_ret_type}"
+                    next_env[f"_ty_{lean_var}"] = f"Option {opt_ret_type}"
+                lines = []
+                next_ctx = self._emit_assign(vars_[0], lean_var, call_expr, do_ctx, lines)
+                lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
+                return lines
 
         # Check if RHS is `result of dequeuing from <queue>` / `dequeue from <queue>`
         rhs_text_lower = " ".join(token.val.lower() for token in expr_tokens if token.kind in ("text", "ref"))
@@ -2657,9 +2822,9 @@ class ImperativeCompiler:
                 item_v = sanitize_ident(vars_[0])
                 queue_sanitized = sanitize_ident(queue_var)
                 queue_used = (
-                    (pure_ctx.in_do and (pure_ctx.is_subblock or pure_ctx.in_for_loop) and queue_sanitized in pure_ctx.active_muts)
+                    (do_ctx.in_do and (do_ctx.is_subblock or do_ctx.in_for_loop) and queue_sanitized in do_ctx.active_muts)
                     or _stmts_mention_var(rest, queue_var)
-                    or (pure_ctx.loop_state_vars is not None and queue_var in pure_ctx.loop_state_vars)
+                    or (do_ctx.loop_state_vars is not None and queue_var in do_ctx.loop_state_vars)
                 )
                 if queue_used:
                     next_queue = f"rest{queue_sanitized[0].upper()}{queue_sanitized[1:]}" if queue_sanitized == item_v else queue_sanitized
@@ -2677,10 +2842,10 @@ class ImperativeCompiler:
                 next_ctx = self._emit_tuple_assign(
                     [(vars_[0], item_v), (queue_var if queue_used else None, next_queue)],
                     f"match {queue_expr} with | [] => (none, []) | head :: tail => (some head, tail)",
-                    pure_ctx,
+                    do_ctx,
                     lines,
                 )
-                lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+                lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
                 return lines
 
         # Check if RHS calls a tuple-returning function whose trailing slots update in-scope vars/state
@@ -2694,7 +2859,7 @@ class ImperativeCompiler:
                     rest,
                     env,
                     line,
-                    pure_ctx=pure_ctx,
+                    do_ctx=do_ctx,
                 )
                 if unpacked is not None:
                     return unpacked
@@ -2734,7 +2899,7 @@ class ImperativeCompiler:
                         other_ctor = next((ctor for ctor in sum_symbol.ctors if not ctor.is_list), None)
                         if list_ctor is not None and other_ctor is not None:
                             lean_v = sanitize_ident(var0)
-                            if pure_ctx.in_do and lean_v in pure_ctx.active_muts:
+                            if do_ctx.in_do and lean_v in do_ctx.active_muts:
                                 lean_v = f"narrowed{lean_v[0].upper()}{lean_v[1:]}"
                             match_hyp = "caseProof"
                             other_pat = f".{other_ctor.ctor} _" if other_ctor.payload_type else f".{other_ctor.ctor}"
@@ -2744,22 +2909,8 @@ class ImperativeCompiler:
                             if list_ctor.payload_type:
                                 next_env[f"_ty_{var0}"] = list_ctor.payload_type
                                 next_env[f"_ty_{lean_v}"] = list_ctor.payload_type
-                            sub_pure_ctx = pure_ctx
-                            pre_mut_lines: list[str] = []
-                            if pure_ctx.in_do:
-                                local_muts = self._find_do_mut_vars(
-                                    rest,
-                                    next_env,
-                                    exclude_vars=pure_ctx.term_vars,
-                                    falls_through_end=(pure_ctx.is_subblock or pure_ctx.in_for_loop or self.effect in ("mut-self", "mut-pos")),
-                                )
-                                sub_scope = pure_ctx.scope_muts | frozenset(local_muts)
-                                sub_active = set(pure_ctx.active_muts)
-                                if lean_v in sub_scope and lean_v not in sub_active:
-                                    pre_mut_lines.append(f"let mut {lean_v} := {lean_v}")
-                                    sub_active.add(lean_v)
-                                sub_pure_ctx = replace(pure_ctx, scope_muts=sub_scope, active_muts=frozenset(sub_active))
-                            sub = pre_mut_lines + self._compile_pure_seq(rest, next_env, pure_ctx=sub_pure_ctx)
+                            pre_mut_lines, sub_do_ctx = self._enter_match_arm_ctx(rest, next_env, lean_v, do_ctx)
+                            sub = pre_mut_lines + self._compile_seq(rest, next_env, do_ctx=sub_do_ctx)
                             match_lines = [
                                 f"match {match_hyp} : {obj_expr}.{field_symbol.field_name} with",
                                 f"| {other_pat} => {impossible_proof}",
@@ -2770,13 +2921,38 @@ class ImperativeCompiler:
                     next_env[f"_alias_{var0}"] = f"{obj_v}:{field_symbol.field_name}"
 
         let_lines: list[str] = []
-        next_ctx = pure_ctx
+        next_ctx = do_ctx
+        skipped_dead_none = False
         for v in vars_:
             lean_v = sanitize_ident(v)
             v_type = "Int" if force_int else (
                 self._infer_expr_type(expr_tokens, env, var_types.get(v))
                 or self.expr._infer_tokens_type(expr_tokens, env, line)
             )
+            if self.effect == "parse":
+                # Infer type for `let x := none` from subsequent assignments in `rest`.
+                # If the next `if`/`else` unconditionally assigns `x` before any read on both branches,
+                # give `x` the unwrapped inner type `T` (so `let x := none` drops cleanly as dead).
+                skip_dead_none = False
+                if rhs_expr == "none" and not v_type:
+                    inferred_opt = self._infer_null_var_type(v, rest, next_env, line)
+                    if inferred_opt:
+                        if self._is_dead_none_let(stmt, rest) == v:
+                            v_type = inferred_opt
+                            skip_dead_none = True
+                            skipped_dead_none = True
+                        else:
+                            v_type = f"Option {inferred_opt}"
+                if rhs_expr == "[]" and v_type in ("", "List"):
+                    inferred_elem = self._infer_empty_list_elem_type(v, rest, next_env, line)
+                    if inferred_elem:
+                        v_type = f"List {inferred_elem}"
+                if skip_dead_none:
+                    next_env[v] = lean_v
+                    if v_type:
+                        next_env[f"_ty_{v}"] = v_type
+                        next_env[f"_ty_{lean_v}"] = v_type
+                    continue
             if rhs_expr in ('""', "StringLike.empty") and _var_appends_code_units(v, rest):
                 acc_type = self.ret_type if (self.ret_type and self.ret_type != "String") else "List UInt16"
                 init_empty = (
@@ -2819,7 +2995,12 @@ class ImperativeCompiler:
             if v_type:
                 next_env[f"_ty_{v}"] = v_type
                 next_env[f"_ty_{lean_v}"] = v_type
-        let_lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+        sub = self._compile_seq(rest, next_env, do_ctx=next_ctx)
+        if self.effect == "parse" and not skipped_dead_none and len(vars_) == 1 and rhs_expr == "none":
+            initial_lean_var = next_env[vars_[0]]
+            if not any(re.search(rf"\b{re.escape(initial_lean_var)}\b", lean_line) for lean_line in sub):
+                return sub
+        let_lines.extend(sub)
         return let_lines
 
     @staticmethod
@@ -2834,6 +3015,10 @@ class ImperativeCompiler:
                 or ImperativeCompiler._stmts_return_var(stmt.data["else"], var_name)
             ):
                 return True
+            elif stmt.kind == "switch" and any(
+                ImperativeCompiler._stmts_return_var(arm["body"], var_name) for arm in stmt.data["arms"]
+            ):
+                return True
             elif stmt.kind in ("while", "foreach", "foreach_map") and ImperativeCompiler._stmts_return_var(stmt.data["body"], var_name):
                 return True
         return False
@@ -2844,8 +3029,8 @@ class ImperativeCompiler:
         new_val_expr: str,
         next_env: dict[str, str],
         lines: list[str],
-        pure_ctx: _PureContext,
-    ) -> _PureContext:
+        do_ctx: _DoContext,
+    ) -> _DoContext:
         """If `var_name` aliases a struct field (`_alias_v = obj:fld[:.ctor]`) or another var (`_var_alias_v = orig`), write back."""
         # Shadowing `var_name` invalidates any direct parameter invariant hypothesis on its initial value;
         # keep `_inv_hyp_<v>` in `env2` so `_inv_proof()` can still derive the updated invariant from it.
@@ -2858,19 +3043,19 @@ class ImperativeCompiler:
             obj_expr = next_env.get(obj_var, sanitize_ident(obj_var))
             new_obj = sanitize_ident(obj_var)
             val_expr = f"{ctor_wrap} {new_val_expr}" if ctor_wrap else new_val_expr
-            pure_ctx = self._emit_assign(obj_var, new_obj, f"{{ {obj_expr} with {field_name} := {val_expr} }}", pure_ctx, lines)
+            do_ctx = self._emit_assign(obj_var, new_obj, f"{{ {obj_expr} with {field_name} := {val_expr} }}", do_ctx, lines)
             next_env[obj_var] = new_obj
             next_env[f"_inv_stale_{sanitize_ident(obj_var)}"] = "1"
         var_alias = next_env.get(f"_var_alias_{var_name}")
         if var_alias:
             alias_lean_var = sanitize_ident(var_alias)
-            if pure_ctx.in_do and alias_lean_var in pure_ctx.active_muts:
+            if do_ctx.in_do and alias_lean_var in do_ctx.active_muts:
                 lines.append(f"{alias_lean_var} := {new_val_expr}")
                 next_env[var_alias] = alias_lean_var
             else:
                 next_env[var_alias] = new_val_expr
             next_env[f"_inv_stale_{alias_lean_var}"] = "1"
-        return pure_ctx
+        return do_ctx
 
     def _find_call_with_effect(self, tokens: list[Tok], effect: str, line: int) -> Symbol | None:
         for token in tokens:
@@ -2964,7 +3149,7 @@ class ImperativeCompiler:
         env: dict[str, str],
         line: int,
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str] | None:
         """Unpack a tuple-returning call `R × T_1 × ... × T_k`, updating in-scope mutable vars matching `T_1..T_k`."""
         if call_symbol.effect in ("mut-pos", "mut-queue", "state-machine", "parse"):
@@ -3016,9 +3201,9 @@ class ImperativeCompiler:
         used_names: set[str] = set()
         # Slot 0: primary return value
         if bind_var is not None and (
-            pure_ctx.is_subblock
-            or pure_ctx.in_for_loop
-            or self._var_is_live_after(bind_var, rest, env, pure_ctx.loop_state_vars)
+            do_ctx.is_subblock
+            or do_ctx.in_for_loop
+            or self._var_is_live_after(bind_var, rest, env, do_ctx.loop_state_vars)
         ):
             lean_var = sanitize_ident(bind_var)
             slots.append((bind_var, lean_var))
@@ -3034,8 +3219,8 @@ class ImperativeCompiler:
         writebacks: list[tuple[str, str]] = []
         for mut_var in slot_matches:
             live_mut_var = mut_var is not None and (
-                (pure_ctx.in_do and (pure_ctx.is_subblock or pure_ctx.in_for_loop) and sanitize_ident(mut_var) in pure_ctx.active_muts)
-                or self._var_is_live_after(mut_var, rest, env, pure_ctx.loop_state_vars)
+                (do_ctx.in_do and (do_ctx.is_subblock or do_ctx.in_for_loop) and sanitize_ident(mut_var) in do_ctx.active_muts)
+                or self._var_is_live_after(mut_var, rest, env, do_ctx.loop_state_vars)
             )
             if mut_var is not None and live_mut_var:
                 next_var = sanitize_ident(mut_var)
@@ -3050,10 +3235,10 @@ class ImperativeCompiler:
             else:
                 slots.append((None, "_"))
 
-        next_ctx = self._emit_tuple_assign(slots, call_expr, pure_ctx, lines)
+        next_ctx = self._emit_tuple_assign(slots, call_expr, do_ctx, lines)
         for mut_var, next_var in writebacks:
             next_ctx = self._emit_alias_writeback(mut_var, next_var, next_env, lines, next_ctx)
-        lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+        lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
         return lines
 
     def _compile_mut_pos_let(
@@ -3065,7 +3250,7 @@ class ImperativeCompiler:
         env: dict[str, str],
         line: int,
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         """Compile `Let <var> be the result of <mut-pos-call> ... given <pos>` updating `pos`."""
         var_names = [token.val for token in expr_tokens if token.kind == "var"]
@@ -3102,11 +3287,11 @@ class ImperativeCompiler:
         else:
             call = f"{fn} {seq_expr} {pos_expr}"
 
-        next_ctx = pure_ctx
+        next_ctx = do_ctx
         if is_collect_while and collect_while_pred and self._while_rec is not None:
             seq_list_expr = to_chars_expr(seq_expr, seq_type, env)
             lines = [f"let collected := {call}"]
-            next_ctx = self._emit_assign(var_name, res_v, "collected.1", pure_ctx, lines)
+            next_ctx = self._emit_assign(var_name, res_v, "collected.1", do_ctx, lines)
             lines.extend([
                 f"let {new_pos} := collected.2",
                 f"have : {pos_expr} ≤ {new_pos} := Bikeshed2Lean.collectWhile_ge ({collect_while_pred}) {seq_list_expr} {pos_expr}",
@@ -3119,19 +3304,19 @@ class ImperativeCompiler:
                     )
         else:
             pos_used = (
-                (pure_ctx.in_do and (pure_ctx.is_subblock or pure_ctx.in_for_loop) and pos_base in pure_ctx.active_muts)
+                (do_ctx.in_do and (do_ctx.is_subblock or do_ctx.in_for_loop) and pos_base in do_ctx.active_muts)
                 or _stmts_mention_var(rest, pos_var)
-                or (pure_ctx.loop_state_vars is not None and pos_var in pure_ctx.loop_state_vars)
+                or (do_ctx.loop_state_vars is not None and pos_var in do_ctx.loop_state_vars)
                 or (self.effect == "mut-pos" and pos_var == self.mut_pos_var)
             )
             lines = []
             next_ctx = self._emit_tuple_assign(
                 [(var_name, res_v), (pos_var if pos_used else None, new_pos)],
                 call,
-                pure_ctx,
+                do_ctx,
                 lines,
             )
-        lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+        lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
         return lines
 
     def _extract_inline_char_pred(self, tokens: list[Tok], env: dict[str, str], line: int) -> str | None:
@@ -3192,7 +3377,7 @@ class ImperativeCompiler:
         env: dict[str, str],
         line: int,
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         """Compile a `QueueConsumer` (`effect=mut-queue`) step, binding output, optional error, remaining queue, and progress proof."""
         var_names = [token.val for token in expr_tokens if token.kind == "var"]
@@ -3222,10 +3407,10 @@ class ImperativeCompiler:
             f"have := (({cons_expr}).progress {queue_expr}).1",
             f"have := (({cons_expr}).progress {queue_expr}).2",
         ]
-        next_ctx = self._emit_assign(out_var, new_out, f"{out_expr} ++ {result_var}.1", pure_ctx, lines)
+        next_ctx = self._emit_assign(out_var, new_out, f"{out_expr} ++ {result_var}.1", do_ctx, lines)
         next_ctx = self._emit_assign(var_name, next_err_var, f"{result_var}.2.1", next_ctx, lines)
         next_ctx = self._emit_assign(queue_var, next_queue, f"{result_var}.2.2", next_ctx, lines)
-        lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+        lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
         return lines
 
     def _var_checked_null(self, var_name: str, stmts: list[Stmt]) -> bool:
@@ -3233,9 +3418,16 @@ class ImperativeCompiler:
             if isinstance(cond, tuple) and len(cond) == 2:
                 tag, val = cond
                 if tag == "raw":
-                    text = " ".join(token.val.lower() for token in val if isinstance(token, Tok) and token.kind == "text")
-                    if ("null" in text or "non-null" in text) and any(isinstance(token, Tok) and token.kind == "var" and token.val == var_name for token in val):
-                        return True
+                    for idx, token in enumerate(val):
+                        if isinstance(token, Tok) and token.kind == "var" and token.val == var_name:
+                            next_tok = val[idx + 1] if idx + 1 < len(val) else None
+                            if isinstance(next_tok, Tok) and next_tok.kind == "text":
+                                if re.match(r"^\s*is\s+(?:not\s+)?(?:null|non-null)\b", next_tok.val, flags=re.I):
+                                    return True
+                                if re.match(r"^\s*is(?:\s+not)?\s*$", next_tok.val, flags=re.I):
+                                    after_tok = val[idx + 2] if idx + 2 < len(val) else None
+                                    if isinstance(after_tok, Tok) and after_tok.val.strip().lower() in ("null", "non-null"):
+                                        return True
                 elif tag in ("and", "or"):
                     return any(_cond_checks_null(s) for s in val)
             return False
@@ -3268,13 +3460,13 @@ class ImperativeCompiler:
                     return True
         return False
 
-    def _compile_pure_set(
+    def _compile_set(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         target_tokens: list[Tok] = stmt.data["target"]
         expr_tokens: list[Tok] = stmt.data["expr"]
@@ -3290,7 +3482,7 @@ class ImperativeCompiler:
                 rest,
                 env,
                 line,
-                pure_ctx=pure_ctx,
+                do_ctx=do_ctx,
             )
 
         rhs_expr = self.expr.compile_expr(expr_tokens, env, line)
@@ -3315,8 +3507,8 @@ class ImperativeCompiler:
                 next_env[state_var] = next_state
                 next_env[f"_field_val_{next_state}_{field_symbol.field_name}"] = coerced_rhs
                 lines: list[str] = []
-                next_ctx = self._emit_assign(state_var, next_state, f"{{ {state_expr} with {field_symbol.field_name} := {coerced_rhs} }}", pure_ctx, lines)
-                lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+                next_ctx = self._emit_assign(state_var, next_state, f"{{ {state_expr} with {field_symbol.field_name} := {coerced_rhs} }}", do_ctx, lines)
+                lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
                 return lines
 
         # Normalize `<a>this</a>'s <slot-ref>[...]` into `[Tok("var", slot_var)] + tail`
@@ -3345,57 +3537,111 @@ class ImperativeCompiler:
             next_env[obj_var] = new_v
             next_env[f"_field_val_{new_v}_{field_name}"] = coerced_rhs
             lines = []
-            next_ctx = self._emit_assign(obj_var, new_v, f"{{ {obj_expr} with {field_name} := {coerced_rhs} }}", pure_ctx, lines)
+            next_ctx = self._emit_assign(obj_var, new_v, f"{{ {obj_expr} with {field_name} := {coerced_rhs} }}", do_ctx, lines)
             next_ctx = self._emit_alias_writeback(obj_var, new_v, next_env, lines, next_ctx)
-            lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+            lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
             return lines
 
-        # Map / indexed list assignment: `<map>[<key>]`
-        if len(target_tokens) >= 3 and target_tokens[0].kind == "var" and target_tokens[1].kind == "text" and "[" in target_tokens[1].val:
-            map_var = target_tokens[0].val
-            map_expr = env.get(map_var, sanitize_ident(map_var))
-            key_expr = self.expr.compile_expr([target_tokens[2]], env, line)
-            new_v = sanitize_ident(map_var)
-            next_env = dict(env)
-            next_env[map_var] = new_v
-            lines = []
-            next_ctx = self._emit_assign(
-                map_var,
-                new_v,
-                f"if {map_expr}.any (fun entry => entry.1 == {key_expr}) then {map_expr}.map (fun entry => if entry.1 == {key_expr} then ({key_expr}, {rhs_expr}) else entry) else {map_expr} ++ [({key_expr}, {rhs_expr})]",
-                pure_ctx,
-                lines,
-            )
-            next_ctx = self._emit_alias_writeback(map_var, new_v, next_env, lines, next_ctx)
-            lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
-            return lines
+        # Indexed list assignment (`<arr>[<idx>]`) vs map assignment (`<map>[<key>]`)
+        if len(target_tokens) >= 2 and target_tokens[0].kind == "var" and target_tokens[1].kind == "text" and "[" in target_tokens[1].val:
+            arr_var = target_tokens[0].val
+            arr_expr = env.get(arr_var, sanitize_ident(arr_var))
+            arr_type = env.get(f"_ty_{arr_var}", "")
+            is_indexed_list = self.effect == "parse" or (arr_type.startswith("List ") and "×" not in arr_type)
+            if is_indexed_list and target_tokens[1].val.startswith("["):
+                idx_expr = self._extract_bracket_index_expr(target_tokens, env, line)
+                elem_type = arr_type[5:].strip() if arr_type.startswith("List ") else ""
+                list_rhs = _coerce_rhs_to_type(rhs_expr, expr_tokens, elem_type, env, self.expr, line) if elem_type else rhs_expr
+                new_v = sanitize_ident(arr_var)
+                next_env = dict(env)
+                next_env[arr_var] = new_v
+                lines = []
+                next_ctx = self._emit_assign(arr_var, new_v, f"{arr_expr}.set ({idx_expr}) ({list_rhs})", do_ctx, lines)
+                next_ctx = self._emit_alias_writeback(arr_var, new_v, next_env, lines, next_ctx)
+                lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
+                return lines
+            if len(target_tokens) >= 3:
+                key_expr = self.expr.compile_expr([target_tokens[2]], env, line)
+                new_v = sanitize_ident(arr_var)
+                next_env = dict(env)
+                next_env[arr_var] = new_v
+                lines = []
+                next_ctx = self._emit_assign(
+                    arr_var,
+                    new_v,
+                    f"if {arr_expr}.any (fun entry => entry.1 == {key_expr}) then {arr_expr}.map (fun entry => if entry.1 == {key_expr} then ({key_expr}, {rhs_expr}) else entry) else {arr_expr} ++ [({key_expr}, {rhs_expr})]",
+                    do_ctx,
+                    lines,
+                )
+                next_ctx = self._emit_alias_writeback(arr_var, new_v, next_env, lines, next_ctx)
+                lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
+                return lines
 
         v = next((token.val for token in target_tokens if token.kind == "var"), None)
         if v is None:
             raise CompileError(f"Expected `<var>` on LHS of Set: {tokens_to_str(target_tokens)}", source=self.source, line=line)
         target_type = env.get(f"_ty_{v}", "")
+        # In `ParseM`, fuse `set v := opt_expr; if v is failure/null then <exit>` into `match opt_expr with | none => <exit> | some v => ...`
+        if self.effect == "parse":
+            rhs_type = self.expr._infer_tokens_type(expr_tokens, env, line)
+            if (
+                rhs_type.startswith("Option ")
+                and rest
+                and rest[0].kind == "if"
+                and not rest[0].data["else"]
+                and self._always_exits(rest[0].data["then"])
+                and _cond_mentions_var(rest[0].data["cond"], v)
+            ):
+                chk_env = dict(env)
+                chk_env[v] = "__chk__"
+                chk_cond = self.expr.compile_cond(rest[0].data["cond"], chk_env, rest[0].line)
+                if chk_cond.strip() in ("(__chk__.isNone)", "__chk__.isNone"):
+                    new_v = sanitize_ident(v)
+                    inner_type = rhs_type[len("Option ") :].strip()
+                    eff_inner = target_type if (target_type and not target_type.startswith("Option ")) else inner_type
+                    fail_lines = self._compile_seq(rest[0].data["then"], dict(env), do_ctx=do_ctx)
+                    next_env = dict(env)
+                    pre_lines: list[str] = []
+                    if do_ctx.in_do and new_v in do_ctx.active_muts:
+                        bound_v = f"unwrapped{new_v[0].upper()}{new_v[1:]}"
+                        assign_rhs = f"some {bound_v}" if target_type.startswith("Option ") else bound_v
+                        pre_lines.append(f"{new_v} := {assign_rhs}")
+                        next_env[v] = new_v
+                        sub_ctx = do_ctx
+                    else:
+                        bound_v = new_v
+                        next_env[v] = new_v
+                        if eff_inner:
+                            next_env[f"_ty_{v}"] = eff_inner
+                            next_env[f"_ty_{new_v}"] = eff_inner
+                        pre_lines, sub_ctx = self._enter_match_arm_ctx(rest[1:], next_env, bound_v, do_ctx)
+                    sub = pre_lines + self._compile_seq(rest[1:], next_env, do_ctx=sub_ctx)
+                    some_pat = f"({bound_v} : {eff_inner})" if (eff_inner and inner_type != eff_inner and "if " in inner_type) else bound_v
+                    return self._emit_option_match(rhs_expr, fail_lines, some_pat, sub)
         rhs_expr = _coerce_rhs_to_type(rhs_expr, expr_tokens, target_type, env, self.expr, line)
         new_v = sanitize_ident(v)
         next_env = dict(env)
         next_env[v] = new_v
-        if not target_type:
+        if target_type:
+            next_env[f"_ty_{new_v}"] = target_type
+        else:
             inf_type = self.expr._infer_tokens_type(expr_tokens, env, line) or self._infer_expr_type(expr_tokens, env, None)
             if inf_type:
                 next_env[f"_ty_{v}"] = inf_type
                 next_env[f"_ty_{new_v}"] = inf_type
         lines = []
-        next_ctx = self._emit_assign(v, new_v, rhs_expr, pure_ctx, lines)
+        next_ctx = self._emit_assign(v, new_v, rhs_expr, do_ctx, lines)
         next_ctx = self._emit_alias_writeback(v, new_v, next_env, lines, next_ctx)
-        lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+        lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
         return lines
 
-    def _compile_pure_append(
+    def _compile_append(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
         is_prepend: bool = False,
     ) -> list[str]:
         expr_tokens: list[Tok] = stmt.data["expr"]
@@ -3415,19 +3661,19 @@ class ImperativeCompiler:
 
         rhs = self._compile_append_rhs(target_expr, target_type, val_expr, expr_tokens, symbol, env, line, is_prepend=is_prepend)
         lines: list[str] = []
-        next_ctx = self._emit_assign(target_var, new_v, rhs, pure_ctx, lines)
+        next_ctx = self._emit_assign(target_var, new_v, rhs, do_ctx, lines)
         next_ctx = self._emit_alias_writeback(target_var, new_v, next_env, lines, next_ctx)
-        lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+        lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
         return lines
 
-    def _compile_pure_inc_dec(
+    def _compile_inc_dec(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
         is_inc: bool,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         target_tokens: list[Tok] = stmt.data["target"]
         expr_tokens: list[Tok] = stmt.data["expr"]
@@ -3452,8 +3698,8 @@ class ImperativeCompiler:
                 next_env = dict(env)
                 next_env[state_var] = next_state
                 lines: list[str] = []
-                next_ctx = self._emit_assign(state_var, next_state, f"{{ {state_expr} with {field_symbol.field_name} := {state_expr}.{field_symbol.field_name} {op} {delta} }}", pure_ctx, lines)
-                lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+                next_ctx = self._emit_assign(state_var, next_state, f"{{ {state_expr} with {field_symbol.field_name} := {state_expr}.{field_symbol.field_name} {op} {delta} }}", do_ctx, lines)
+                lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
                 return lines
 
         # Possessive struct field inc/dec (`Increase <obj>'s <field> by <delta>`)
@@ -3473,9 +3719,9 @@ class ImperativeCompiler:
             next_env = dict(env)
             next_env[obj_var] = new_obj
             lines = []
-            next_ctx = self._emit_assign(obj_var, new_obj, f"{{ {obj_expr} with {field_name} := {obj_expr}.{field_name} {op} {delta} }}", pure_ctx, lines)
+            next_ctx = self._emit_assign(obj_var, new_obj, f"{{ {obj_expr} with {field_name} := {obj_expr}.{field_name} {op} {delta} }}", do_ctx, lines)
             next_ctx = self._emit_alias_writeback(obj_var, new_obj, next_env, lines, next_ctx)
-            lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+            lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
             return lines
 
         v = next((token.val for token in target_tokens if token.kind == "var"), None)
@@ -3486,25 +3732,29 @@ class ImperativeCompiler:
         next_env = dict(env)
         next_env[v] = new_v
         lines = []
-        next_ctx = self._emit_assign(v, new_v, f"{var_expr} {op} {delta}", pure_ctx, lines)
-        lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+        if self.effect == "parse" and v == "pointer" and "_local_ptr_cs" in next_env:
+            next_ctx = self._emit_assign(v, new_v, f"{var_expr} {op} ({delta} : Int)", do_ctx, lines, ty_ann=" : Int")
+            self._refresh_local_ptr(next_env, new_v)
+        else:
+            next_ctx = self._emit_assign(v, new_v, f"{var_expr} {op} {delta}", do_ctx, lines)
+        lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
         return lines
 
-    def _compile_pure_mut_op(
+    def _compile_mut_op(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         v, new_v, rhs = self._compile_mut_op_rhs(stmt, env)
         next_env = dict(env)
         next_env[v] = new_v
         lines: list[str] = []
-        next_ctx = self._emit_assign(v, new_v, rhs, pure_ctx, lines)
+        next_ctx = self._emit_assign(v, new_v, rhs, do_ctx, lines)
         next_ctx = self._emit_alias_writeback(v, new_v, next_env, lines, next_ctx)
-        lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+        lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
         return lines
 
     def _extract_bracket_index_expr(self, tokens: list[Tok], env: dict[str, str], line: int) -> str:
@@ -3520,13 +3770,13 @@ class ImperativeCompiler:
             return f"({idx_expr}.getD 0)"
         return idx_expr
 
-    def _compile_pure_call_stmt(
+    def _compile_call_stmt(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         symbol: Symbol = stmt.data["sym"]
         tokens: list[Tok] = stmt.data["toks"]
@@ -3554,7 +3804,7 @@ class ImperativeCompiler:
             raw_call = f"{fn} ({pred_expr}) {seq_expr} {pos_expr}" if pred_expr is not None else f"{fn} {seq_expr} {pos_expr}"
             call_expr = f"({raw_call}).2" if symbol.return_type not in ("", "Unit") else raw_call
             lines: list[str] = []
-            next_ctx = self._emit_assign(pos_var, new_pos, call_expr, pure_ctx, lines, force_let=bool(skip_pred))
+            next_ctx = self._emit_assign(pos_var, new_pos, call_expr, do_ctx, lines, force_let=bool(skip_pred))
             if skip_pred:
                 seq_type = env.get(f"_ty_{seq_var}", "")
                 seq_list_expr = to_chars_expr(seq_expr, seq_type, env)
@@ -3565,7 +3815,7 @@ class ImperativeCompiler:
                     lines.append(
                         f"have : {pos_expr} ≤ {new_pos} := Bikeshed2Lean.collectWhile_ge ({skip_pred}) {seq_list_expr} {pos_expr}"
                     )
-            lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+            lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
             return lines
 
         # State-machine call with named args: `<call> <input> with <e1> as <p1> and <e2> as <p2>`
@@ -3575,7 +3825,7 @@ class ImperativeCompiler:
             env_field = (symbol.unit_meta or {}).get("primary_env_field") or (target_var or "record")
             lines = [f"let {machine_result_var} := {call_expr}"]
             next_env["_last_errors"] = f"{machine_result_var}.errors"
-            next_ctx = pure_ctx
+            next_ctx = do_ctx
             if target_var:
                 next_target = sanitize_ident(target_var)
                 next_ctx = self._emit_assign(target_var, next_target, f"{machine_result_var}.env.{env_field}", next_ctx, lines)
@@ -3586,7 +3836,7 @@ class ImperativeCompiler:
                 next_target = sanitize_ident(p0)
                 next_ctx = self._emit_assign(p0, next_target, f"{machine_result_var}.env.{env_field}", next_ctx, lines)
                 next_env[p0] = next_target
-            lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+            lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
             return lines
 
         # `<op-ref> <val_expr> to <tgt_var>` (e.g. `Push <expr> to <queue>`, `Restore <item> to <queue>`)
@@ -3622,9 +3872,9 @@ class ImperativeCompiler:
                 new_v = sanitize_ident(call_target_var)
                 next_env[call_target_var] = new_v
                 lines = []
-                next_ctx = self._emit_assign(call_target_var, new_v, call_expr, pure_ctx, lines)
+                next_ctx = self._emit_assign(call_target_var, new_v, call_expr, do_ctx, lines)
                 next_ctx = self._emit_alias_writeback(call_target_var, new_v, next_env, lines, next_ctx)
-                lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+                lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
                 return lines
 
         # Tuple-returning imperative call (e.g. `read N items from <queue>`, `process a queue with ...`)
@@ -3635,7 +3885,7 @@ class ImperativeCompiler:
             rest,
             env,
             line,
-            pure_ctx=pure_ctx,
+            do_ctx=do_ctx,
         )
         if unpacked is not None:
             return unpacked
@@ -3654,9 +3904,9 @@ class ImperativeCompiler:
                 new_v = sanitize_ident(call_target_var)
                 next_env[call_target_var] = new_v
                 lines = []
-                next_ctx = self._emit_assign(call_target_var, new_v, call_expr, pure_ctx, lines)
+                next_ctx = self._emit_assign(call_target_var, new_v, call_expr, do_ctx, lines)
                 next_ctx = self._emit_alias_writeback(call_target_var, new_v, next_env, lines, next_ctx)
-                lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+                lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
                 return lines
 
         if len(var_names) >= 1:
@@ -3672,9 +3922,9 @@ class ImperativeCompiler:
             new_v = sanitize_ident(call_target_var)
             next_env[call_target_var] = new_v
             lines = []
-            next_ctx = self._emit_assign(call_target_var, new_v, call_expr, pure_ctx, lines)
+            next_ctx = self._emit_assign(call_target_var, new_v, call_expr, do_ctx, lines)
             next_ctx = self._emit_alias_writeback(call_target_var, new_v, next_env, lines, next_ctx)
-            lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+            lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
             return lines
 
         raise CompileError(f"Unsupported call statement for '{symbol.local_name}': {tokens_to_str(tokens)}", source=self.source, line=line)
@@ -3944,7 +4194,7 @@ class ImperativeCompiler:
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str] | None:
         """Unwrap `Option T` via `match v with | none => <then> | some v' => <rest>` when `If <v> is <none-const>, <exit>`."""
         cond = stmt.data["cond"]
@@ -3974,48 +4224,45 @@ class ImperativeCompiler:
         is_none = False
         if rhs_text in ("null", "nothing") and not rhs_refs:
             is_none = True
+        elif self.effect == "parse" and rhs_text == "failure" and not rhs_refs:
+            is_none = True
         elif len(rhs_refs) == 1 and not any(token.kind in ("var", "code", "cp", "byte") for token in rhs_tokens):
             resolved_symbol = self.registry.resolve_token(rhs_refs[0], stmt.line, required=False)
-            if resolved_symbol is not None and resolved_symbol.manual == "none":
+            if (resolved_symbol is not None and resolved_symbol.manual == "none") or (
+                self.effect == "parse" and rhs_refs[0].val.strip().lower() in ("null", "nothing", "failure")
+            ):
+                is_none = True
+        if not is_none and self.effect == "parse":
+            var_expr_check = env.get(v, sanitize_ident(v))
+            compiled_cond = self.expr.compile_cond(cond, env, stmt.line).strip()
+            if compiled_cond in (f"({var_expr_check}.isNone)", f"{var_expr_check}.isNone"):
                 is_none = True
         if not is_none:
             return None
 
         var_expr = env.get(v, sanitize_ident(v))
         inner_type = v_type[len("Option ") :].strip()
-        none_lines = self._compile_pure_seq(then_body, dict(env), pure_ctx=pure_ctx)
+        none_lines = self._compile_seq(then_body, dict(env), do_ctx=do_ctx)
         some_env = dict(env)
-        some_pure_ctx = pure_ctx
+        some_do_ctx = do_ctx
         pre_mut_lines: list[str] = []
-        if _stmts_mention_var(rest, v) or (pure_ctx.loop_state_vars is not None and v in pure_ctx.loop_state_vars):
+        if (
+            _stmts_mention_var(rest, v)
+            or (do_ctx.loop_state_vars is not None and v in do_ctx.loop_state_vars)
+            or (do_ctx.end_return_vars is not None and v in do_ctx.end_return_vars)
+        ):
             unwrapped = sanitize_ident(v)
-            if pure_ctx.in_do and unwrapped in pure_ctx.active_muts:
+            if do_ctx.in_do and unwrapped in do_ctx.active_muts:
                 unwrapped = f"unwrapped{unwrapped[0].upper()}{unwrapped[1:]}"
             some_env[v] = unwrapped
             some_env[f"_ty_{v}"] = inner_type
             some_env[f"_ty_{unwrapped}"] = inner_type
             some_pat = unwrapped
-            if pure_ctx.in_do:
-                local_muts = self._find_do_mut_vars(
-                    rest,
-                    some_env,
-                    exclude_vars=pure_ctx.term_vars,
-                    falls_through_end=(pure_ctx.is_subblock or pure_ctx.in_for_loop or self.effect in ("mut-self", "mut-pos")),
-                )
-                sub_scope = pure_ctx.scope_muts | frozenset(local_muts)
-                sub_active = set(pure_ctx.active_muts)
-                if unwrapped in local_muts and unwrapped not in sub_active:
-                    pre_mut_lines.append(f"let mut {unwrapped} := {unwrapped}")
-                    sub_active.add(unwrapped)
-                some_pure_ctx = replace(pure_ctx, scope_muts=sub_scope, active_muts=frozenset(sub_active))
+            pre_mut_lines, some_do_ctx = self._enter_match_arm_ctx(rest, some_env, unwrapped, do_ctx)
         else:
             some_pat = "_"
-        some_lines = pre_mut_lines + self._compile_pure_seq(rest, some_env, pure_ctx=some_pure_ctx)
-        out = [f"match {var_expr} with", "| none =>"]
-        out.extend("  " + lean_line for lean_line in (none_lines or ["pure ()"]))
-        out.append(f"| some {some_pat} =>")
-        out.extend("  " + lean_line for lean_line in (some_lines or ["pure ()"]))
-        return out
+        some_lines = pre_mut_lines + self._compile_seq(rest, some_env, do_ctx=some_do_ctx)
+        return self._emit_option_match(var_expr, none_lines, some_pat, some_lines)
 
     @staticmethod
     def _stmts_use_payload(stmts: list[Stmt]) -> bool:
@@ -4038,7 +4285,7 @@ class ImperativeCompiler:
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str] | None:
         """Emit `match <var> with | .<ctor> [<payload>] => ... | _ => ...` for inductive/variant constructor guards."""
         cond = stmt.data["cond"]
@@ -4106,12 +4353,14 @@ class ImperativeCompiler:
                 state_struct_type=self.state_struct_type,
             )
         }
-        # In `Id.run do`, compile non-tail variant `if` flat so subsequent statements are never duplicated or staircased,
-        # except inside `while` when a branch mutates a `termination_by` var (which must stay CPS).
+        # In `do`-blocks, compile non-tail variant `if` flat so subsequent statements are never duplicated or staircased,
+        # except when a branch mutates a `termination_by` var or non-`let mut` live outer var, or tail-calls `ParseM` `while` via `continue`.
         flat_do = (
-            pure_ctx.in_do
+            do_ctx.in_do
             and bool(rest)
-            and not (self._while_rec is not None and bool(muts_in & pure_ctx.term_vars))
+            and not (self._while_rec is not None and bool(muts_in & do_ctx.term_vars))
+            and not self._has_non_mut_outer_mutation(then_body + else_body, env, do_ctx, live_rest=rest)
+            and not (self.effect == "parse" and self._while_rec is not None and self._stmts_have_direct_continue(then_body + else_body))
             and not (not else_body and then_exits and len(rest) == 1 and rest[0].kind in ("return", "return_failure", "throw"))
         )
         if flat_do:
@@ -4140,8 +4389,8 @@ class ImperativeCompiler:
             elif payload_mode == "rebind":
                 if _stmts_mention_var(then_stmts, v):
                     rebound_var = sanitize_ident(v)
-                    active_vals = {val for k, val in env.items() if not k.startswith("_")} | set(pure_ctx.active_muts)
-                    if rebound_var == var_expr or rebound_var in pure_ctx.active_muts:
+                    active_vals = {val for k, val in env.items() if not k.startswith("_")} | set(do_ctx.active_muts)
+                    if rebound_var == var_expr or rebound_var in do_ctx.active_muts:
                         # Avoid shadowing the matched scrutinee or an active `let mut` var.
                         candidate = sanitize_ident(ctor_name) if ctor_name else ""
                         if candidate and candidate != var_expr and candidate not in active_vals:
@@ -4162,14 +4411,22 @@ class ImperativeCompiler:
                 pat_str = f".{ctor_name} _"
 
         if flat_do:
-            then_local_muts = self._find_do_mut_vars(then_stmts, then_env, exclude_vars=pure_ctx.term_vars, falls_through_end=True)
-            else_local_muts = self._find_do_mut_vars(else_stmts, else_env, exclude_vars=pure_ctx.term_vars, falls_through_end=True)
-            then_lines = self._compile_pure_seq(then_stmts, then_env, pure_ctx=replace(pure_ctx, is_subblock=True, scope_muts=pure_ctx.scope_muts | frozenset(then_local_muts)))
-            else_lines = self._compile_pure_seq(else_stmts, else_env, pure_ctx=replace(pure_ctx, is_subblock=True, scope_muts=pure_ctx.scope_muts | frozenset(else_local_muts)))
+            then_local_muts = self._find_do_mut_vars(then_stmts, then_env, exclude_vars=do_ctx.term_vars, falls_through_end=True)
+            else_local_muts = self._find_do_mut_vars(else_stmts, else_env, exclude_vars=do_ctx.term_vars, falls_through_end=True)
+            then_lines = self._compile_seq(
+                then_stmts,
+                then_env,
+                do_ctx=replace(do_ctx, is_subblock=True, end_return_vars=None, end_subtype_proof=False, scope_muts=do_ctx.scope_muts | frozenset(then_local_muts)),
+            )
+            else_lines = self._compile_seq(
+                else_stmts,
+                else_env,
+                do_ctx=replace(do_ctx, is_subblock=True, end_return_vars=None, end_subtype_proof=False, scope_muts=do_ctx.scope_muts | frozenset(else_local_muts)),
+            )
         else:
-            then_lines = self._compile_pure_seq(then_stmts, then_env, pure_ctx=pure_ctx)
-            else_lines = self._compile_pure_seq(else_stmts, else_env, pure_ctx=pure_ctx)
-        if pure_ctx.in_do:
+            then_lines = self._compile_seq(then_stmts, then_env, do_ctx=do_ctx)
+            else_lines = self._compile_seq(else_stmts, else_env, do_ctx=do_ctx)
+        if do_ctx.in_do:
             if not then_lines:
                 then_lines = ["pure ()"]
             if not else_lines:
@@ -4188,21 +4445,21 @@ class ImperativeCompiler:
                 out.append("| _ =>")
                 out.extend("  " + lean_line for lean_line in else_lines)
         if flat_do:
-            out.extend(self._compile_pure_seq(rest, self._invalidate_mutated_env(env, muts_in), pure_ctx=pure_ctx))
+            out.extend(self._compile_seq(rest, self._invalidate_mutated_env(env, muts_in), do_ctx=do_ctx))
         return out
 
-    def _compile_pure_if(
+    def _compile_if(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
-        option_match_lines = self._try_compile_option_none_if(stmt, rest, env, pure_ctx=pure_ctx)
+        option_match_lines = self._try_compile_option_none_if(stmt, rest, env, do_ctx=do_ctx)
         if option_match_lines is not None:
             return option_match_lines
-        variant_match_lines = self._try_compile_variant_if(stmt, rest, env, pure_ctx=pure_ctx)
+        variant_match_lines = self._try_compile_variant_if(stmt, rest, env, do_ctx=do_ctx)
         if variant_match_lines is not None:
             return variant_match_lines
         cond_expr = self.expr.compile_cond(stmt.data["cond"], env, stmt.line)
@@ -4210,63 +4467,175 @@ class ImperativeCompiler:
         else_body: list[Stmt] = stmt.data["else"]
         use_dite, dite_info = _extract_dite_refinements(stmt.data["cond"], env, self.expr, self.registry, stmt.line)
         has_branch_assert = any(s.kind == "assert" for s in then_body) or any(s.kind == "assert" for s in else_body)
+        parse_force_dite = self.effect == "parse" and (self._while_rec is not None or do_ctx.end_subtype_proof)
         then_env = dict(env)
         else_env = dict(env)
-        branch_hyp = self._pick_branch_cond_name(env) if (use_dite or has_branch_assert) else ""
+        branch_hyp = self._pick_branch_cond_name(env) if (use_dite or has_branch_assert or parse_force_dite) else ""
         if dite_info:
             self._apply_dite_branches(dite_info, branch_hyp, then_env, else_env)
 
-        def make_header(lean_lines: list[str]) -> str:
-            return f"if {branch_hyp} : ({cond_expr}) then" if (branch_hyp and self._branches_need_cond_proof(branch_hyp, lean_lines)) else f"if {cond_expr} then"
+        def make_header(lean_lines: list[str], *, force_dite: bool = False) -> str:
+            if branch_hyp and (force_dite or parse_force_dite or self._branches_need_cond_proof(branch_hyp, lean_lines)):
+                return f"if {branch_hyp} : ({cond_expr}) then"
+            return f"if {cond_expr} then"
 
-        if pure_ctx.in_do:
-            def sub_ctx_for(sub_stmts: list[Stmt], sub_env: dict[str, str], is_subblock_flag: bool) -> _PureContext:
+        if do_ctx.in_do:
+            def sub_ctx_for(
+                sub_stmts: list[Stmt],
+                sub_env: dict[str, str],
+                is_subblock_flag: bool,
+                *,
+                clear_end: bool | None = None,
+            ) -> _DoContext:
+                exclude_vars = do_ctx.term_vars
+                if self.effect == "parse":
+                    exclude_vars = exclude_vars | frozenset(sanitize_ident(v) for v in self._find_bound_var_in_stmts(sub_stmts))
                 local_muts = self._find_do_mut_vars(
                     sub_stmts,
                     sub_env,
-                    exclude_vars=pure_ctx.term_vars,
-                    falls_through_end=is_subblock_flag or pure_ctx.in_for_loop or self.effect in ("mut-self", "mut-pos"),
+                    exclude_vars=exclude_vars,
+                    falls_through_end=is_subblock_flag or do_ctx.in_for_loop or self.effect in ("mut-self", "mut-pos"),
                 )
-                return replace(pure_ctx, is_subblock=is_subblock_flag, scope_muts=pure_ctx.scope_muts | frozenset(local_muts))
+                drop_end = is_subblock_flag if clear_end is None else clear_end
+                return replace(
+                    do_ctx,
+                    is_subblock=is_subblock_flag,
+                    end_return_vars=None if drop_end else do_ctx.end_return_vars,
+                    end_subtype_proof=False if drop_end else do_ctx.end_subtype_proof,
+                    scope_muts=do_ctx.scope_muts | frozenset(local_muts),
+                )
 
-            branch_muts = {
-                sanitize_ident(v)
-                for v in _split_top_vars(
-                    then_body + else_body,
-                    self.registry,
-                    state_struct_var=self.state_struct_var,
-                    state_struct_type=self.state_struct_type,
-                )
-            }
+            raw_branch_muts = _split_top_vars(
+                then_body + else_body,
+                self.registry,
+                state_struct_var=self.state_struct_var,
+                state_struct_type=self.state_struct_type,
+            )
+            branch_muts = {sanitize_ident(v) for v in raw_branch_muts}
             # Inside a `while` `let rec loop`, keep CPS branching whenever a branch mutates a `termination_by` var
             # so `decreasing_by` retains exact branch equations rather than an opaque `let mut` join point.
-            if self._while_rec is not None and (branch_muts & pure_ctx.term_vars):
+            if self._while_rec is not None and (branch_muts & do_ctx.term_vars):
                 then_stmts = then_body if (not rest or self._always_exits(then_body)) else (then_body + rest)
                 else_stmts = else_body if not rest else (else_body + rest)
-                then_lines = self._compile_pure_seq(then_stmts, then_env, pure_ctx=sub_ctx_for(then_stmts, then_env, pure_ctx.is_subblock))
-                else_lines = self._compile_pure_seq(else_stmts, else_env, pure_ctx=sub_ctx_for(else_stmts, else_env, pure_ctx.is_subblock))
+                then_lines = self._compile_seq(then_stmts, then_env, do_ctx=sub_ctx_for(then_stmts, then_env, do_ctx.is_subblock))
+                else_lines = self._compile_seq(else_stmts, else_env, do_ctx=sub_ctx_for(else_stmts, else_env, do_ctx.is_subblock))
                 is_else_if = not rest and len(else_body) == 1 and else_body[0].kind == "if"
                 return self._emit_if_else_lines(make_header(then_lines + else_lines), then_lines, else_lines, is_else_if_stmt=is_else_if)
+
+            # Inside `ParseM` `while` loops or subtype-proof joins, keep exiting `if` guards in `else` with
+            # `branchCondition :` so `decreasing_by` and `boundProof` retain negated branch hypotheses.
+            if parse_force_dite and rest and self._always_exits(then_body) and not self._always_exits(else_body) and branch_hyp:
+                then_lines = self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, False, clear_end=True))
+                else_stmts = else_body + rest
+                else_lines = self._compile_seq(else_stmts, else_env, do_ctx=sub_ctx_for(else_stmts, else_env, do_ctx.is_subblock))
+                return self._emit_if_else_lines(f"if {branch_hyp} : ({cond_expr}) then", then_lines, else_lines)
+
+            # In `ParseM`, preserve subtype bound witnesses (`boundProof`) and non-mutable value joins
+            # (e.g. dead-`none` dropped vars or `termination_by N - v` bound vars excluded from `let mut`).
+            if (
+                self.effect == "parse"
+                and rest
+                and not self._has_loop_ctrl_or_return(then_body)
+                and not self._has_loop_ctrl_or_return(else_body)
+            ):
+                if_muts = sorted(v for v in raw_branch_muts if v in env)
+                live_non_mut_vars = [
+                    v
+                    for v in if_muts
+                    if sanitize_ident(v) not in do_ctx.active_muts
+                    and (
+                        _stmts_mention_var(rest, v)
+                        or (do_ctx.loop_state_vars is not None and v in do_ctx.loop_state_vars)
+                        or (do_ctx.end_return_vars is not None and v in do_ctx.end_return_vars)
+                    )
+                ]
+                sub_prop: str | None = None
+                future_bounds = self._find_bound_var_in_stmts(rest)
+                for mut_idx, mut_var in enumerate(live_non_mut_vars):
+                    if mut_var in future_bounds:
+                        num_muts = len(live_non_mut_vars)
+                        projection = "nextState" if num_muts == 1 else "nextState" + (".2" * mut_idx) + (".1" if mut_idx < num_muts - 1 else "")
+                        sub_prop = f"{projection} ≤ {future_bounds[mut_var]}"
+                        break
+                if sub_prop is None and self._while_bound_invariant is not None:
+                    bound_var, bound_val, _ = self._while_bound_invariant
+                    if self._stmt_checks_var_with_fail(stmt, bound_var):
+                        bound_var_expr = env.get(bound_var, sanitize_ident(bound_var))
+                        sub_prop = f"{bound_var_expr} < {bound_val}"
+                need_subtype = sub_prop is not None
+                if need_subtype or live_non_mut_vars:
+                    join_exclude = do_ctx.term_vars | frozenset(sanitize_ident(v) for v in live_non_mut_vars)
+                    def compile_join_arm(arm_body: list[Stmt], arm_env: dict[str, str]) -> list[str]:
+                        arm_muts = self._find_do_mut_vars(arm_body, arm_env, exclude_vars=join_exclude, falls_through_end=True)
+                        arm_ctx = replace(
+                            do_ctx,
+                            is_subblock=False,
+                            in_for_loop=False,
+                            end_return_vars=live_non_mut_vars,
+                            end_subtype_proof=need_subtype,
+                            scope_muts=(do_ctx.scope_muts - join_exclude) | frozenset(arm_muts),
+                        )
+                        return self._compile_seq(arm_body, arm_env, do_ctx=arm_ctx)
+                    then_lines = compile_join_arm(then_body, then_env)
+                    else_lines = compile_join_arm(else_body, else_env)
+                    next_env = self._invalidate_mutated_env(env, branch_muts)
+                    new_names = [sanitize_ident(v) for v in live_non_mut_vars]
+                    for v, next_var in zip(live_non_mut_vars, new_names):
+                        next_env[v] = next_var
+                        if v == "pointer":
+                            self._refresh_local_ptr(next_env, next_var)
+                    if_header = make_header(then_lines + else_lines, force_dite=need_subtype)
+                    pat = "()" if not live_non_mut_vars else (new_names[0] if len(new_names) == 1 else "(" + ", ".join(new_names) + ")")
+                    if need_subtype:
+                        if not live_non_mut_vars:
+                            subtype_str = f"{{ _nextState : Unit // {sub_prop} }}"
+                        else:
+                            mut_types = [env.get(f"_ty_{v}", "") for v in live_non_mut_vars]
+                            if all(mut_type and not is_bare_type_ctor(mut_type, self.registry) for mut_type in mut_types):
+                                tuple_type = " × ".join(f"({mut_type})" if " " in mut_type else mut_type for mut_type in mut_types)
+                                subtype_str = f"{{ nextState : {tuple_type} // {sub_prop} }}"
+                            else:
+                                subtype_str = f"{{ nextState // {sub_prop} }}"
+                        header_binding = f"let ⟨{pat}, boundProof⟩ : {subtype_str} ← {if_header}"
+                    else:
+                        header_binding = f"let {pat} ← {if_header}"
+                    out = self._emit_if_else_lines(header_binding, then_lines, else_lines)
+                    next_active = set(do_ctx.active_muts)
+                    for next_var in new_names:
+                        if next_var in do_ctx.scope_muts and next_var not in next_active:
+                            out.append(f"let mut {next_var} := {next_var}")
+                            next_active.add(next_var)
+                    out.extend(self._compile_seq(rest, next_env, do_ctx=replace(do_ctx, active_muts=frozenset(next_active))))
+                    return out
 
             # Dependent `if` guard whose `branchCondition` proof is referenced by `rest`:
             # Lean 4 `do` only binds `h : ¬c` inside an explicit `else`, not after a one-armed `if`.
             if rest and not else_body and self._always_exits(then_body) and branch_hyp:
-                else_lines_check = self._compile_pure_seq(rest, else_env, pure_ctx=sub_ctx_for(rest, else_env, pure_ctx.is_subblock))
+                else_lines_check = self._compile_seq(rest, else_env, do_ctx=sub_ctx_for(rest, else_env, do_ctx.is_subblock))
                 if self._branches_need_cond_proof(branch_hyp, else_lines_check):
-                    then_lines = self._compile_pure_seq(then_body, then_env, pure_ctx=sub_ctx_for(then_body, then_env, False))
+                    then_lines = self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, False, clear_end=True))
                     return self._emit_if_else_lines(f"if {branch_hyp} : ({cond_expr}) then", then_lines, else_lines_check)
 
-            # Non-tail `if` in `Id.run do`: emit branches inline (updating `let mut` vars) and continue to `rest` once!
+            # Non-tail `if` in `do`: emit branches inline (updating `let mut` vars) and continue to `rest` once,
+            # keeping CPS whenever a branch mutates a live non-`let mut` outer var or tail-continues a `ParseM` `while`.
             if rest:
                 if self._always_exits(then_body) and self._always_exits(else_body):
-                    then_lines = self._compile_pure_seq(then_body, then_env, pure_ctx=sub_ctx_for(then_body, then_env, False))
-                    else_lines = self._compile_pure_seq(else_body, else_env, pure_ctx=sub_ctx_for(else_body, else_env, False))
+                    then_lines = self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, False, clear_end=True))
+                    else_lines = self._compile_seq(else_body, else_env, do_ctx=sub_ctx_for(else_body, else_env, False, clear_end=True))
                     return self._emit_if_else_lines(
                         make_header(then_lines + else_lines), then_lines, else_lines, is_else_if_stmt=(len(else_body) == 1 and else_body[0].kind == "if")
                     )
-                then_lines = self._compile_pure_seq(then_body, then_env, pure_ctx=sub_ctx_for(then_body, then_env, True))
+                if self._has_non_mut_outer_mutation(then_body + else_body, env, do_ctx, live_rest=rest) or (
+                    self.effect == "parse" and self._while_rec is not None and self._stmts_have_direct_continue(then_body + else_body)
+                ):
+                    then_stmts = then_body if self._always_exits(then_body) else (then_body + rest)
+                    else_stmts = else_body if self._always_exits(else_body) else (else_body + rest)
+                    then_lines = self._compile_seq(then_stmts, then_env, do_ctx=sub_ctx_for(then_stmts, then_env, do_ctx.is_subblock))
+                    else_lines = self._compile_seq(else_stmts, else_env, do_ctx=sub_ctx_for(else_stmts, else_env, do_ctx.is_subblock))
+                    return self._emit_if_else_lines(make_header(then_lines + else_lines), then_lines, else_lines)
+                then_lines = self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, True))
                 else_lines_opt: list[str] | None = (
-                    self._compile_pure_seq(else_body, else_env, pure_ctx=sub_ctx_for(else_body, else_env, True)) if else_body else None
+                    self._compile_seq(else_body, else_env, do_ctx=sub_ctx_for(else_body, else_env, True)) if else_body else None
                 )
                 is_else_if = bool(else_body) and len(else_body) == 1 and else_body[0].kind == "if"
                 out = self._emit_if_else_lines(make_header(then_lines + (else_lines_opt or [])), then_lines, else_lines_opt, is_else_if_stmt=is_else_if)
@@ -4275,32 +4644,32 @@ class ImperativeCompiler:
                     for env_key, env_val in else_env.items():
                         if env_key.startswith("_narrowed_vt_"):
                             rest_env[env_key] = env_val
-                out.extend(self._compile_pure_seq(rest, rest_env, pure_ctx=pure_ctx))
+                out.extend(self._compile_seq(rest, rest_env, do_ctx=do_ctx))
                 return out
 
-            # Tail `if` in `Id.run do`:
-            if not else_body and (pure_ctx.is_subblock or pure_ctx.in_for_loop or not self._always_exits(then_body)):
-                then_lines = self._compile_pure_seq(then_body, then_env, pure_ctx=sub_ctx_for(then_body, then_env, True))
+            # Tail `if` in `do`:
+            if not else_body and (do_ctx.is_subblock or do_ctx.in_for_loop or not self._always_exits(then_body)):
+                then_lines = self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, True))
                 out = self._emit_if_else_lines(make_header(then_lines), then_lines, None)
-                if not (pure_ctx.is_subblock or pure_ctx.in_for_loop):
-                    out.extend(self._compile_pure_seq([], self._invalidate_mutated_env(env, branch_muts), pure_ctx=pure_ctx))
+                if not (do_ctx.is_subblock or do_ctx.in_for_loop) or do_ctx.end_return_vars is not None:
+                    out.extend(self._compile_seq([], self._invalidate_mutated_env(env, branch_muts), do_ctx=do_ctx))
                 return out
-            then_lines = self._compile_pure_seq(then_body, then_env, pure_ctx=sub_ctx_for(then_body, then_env, pure_ctx.is_subblock))
-            else_lines = self._compile_pure_seq(else_body, else_env, pure_ctx=sub_ctx_for(else_body, else_env, pure_ctx.is_subblock))
+            then_lines = self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, do_ctx.is_subblock))
+            else_lines = self._compile_seq(else_body, else_env, do_ctx=sub_ctx_for(else_body, else_env, do_ctx.is_subblock))
             return self._emit_if_else_lines(
                 make_header(then_lines + else_lines), then_lines, else_lines, is_else_if_stmt=(len(else_body) == 1 and else_body[0].kind == "if")
             )
 
         # Plain expression mode (`in_do=False`, e.g. simple single-`if` functions or `forEachSkipLoop` callbacks)
         if not rest:
-            then_lines = self._compile_pure_seq(then_body, then_env, pure_ctx=pure_ctx)
-            else_lines = self._compile_pure_seq(else_body, else_env, pure_ctx=pure_ctx)
+            then_lines = self._compile_seq(then_body, then_env, do_ctx=do_ctx)
+            else_lines = self._compile_seq(else_body, else_env, do_ctx=do_ctx)
         elif not else_body and then_body and then_body[-1].kind in ("return", "return_failure", "throw", "break", "continue"):
-            then_lines = self._compile_pure_seq(then_body, then_env, pure_ctx=pure_ctx)
-            else_lines = self._compile_pure_seq(rest, else_env, pure_ctx=pure_ctx)
+            then_lines = self._compile_seq(then_body, then_env, do_ctx=do_ctx)
+            else_lines = self._compile_seq(rest, else_env, do_ctx=do_ctx)
         else:
-            then_lines = self._compile_pure_seq(then_body + rest, then_env, pure_ctx=pure_ctx)
-            else_lines = self._compile_pure_seq(else_body + rest, else_env, pure_ctx=pure_ctx)
+            then_lines = self._compile_seq(then_body + rest, then_env, do_ctx=do_ctx)
+            else_lines = self._compile_seq(else_body + rest, else_env, do_ctx=do_ctx)
 
         is_else_if = (not rest and len(else_body) == 1 and else_body[0].kind == "if") or (
             bool(rest) and not else_body and len(rest) == 1 and rest[0].kind == "if"
@@ -4344,13 +4713,13 @@ class ImperativeCompiler:
             return f"(Bikeshed2Lean.isIdentical ({target_expr}) (.{sanitize_ident(dt_tokens[0].val.lower())}))"
         return self.expr._compile_single_is(target_expr, target_tokens, "is", dt_tokens, env, line)
 
-    def _compile_pure_switch_assign(
+    def _compile_switch_assign(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         assign_vars: list[str] = stmt.data["vars"]
         target_tokens: list[Tok] | None = stmt.data["target"]
@@ -4401,19 +4770,19 @@ class ImperativeCompiler:
         if len(slots) == 1:
             raw0, initial_field_var = slots[0]
             assert raw0 is not None
-            next_ctx = self._emit_assign(raw0, initial_field_var, rhs_expr, pure_ctx, lines)
+            next_ctx = self._emit_assign(raw0, initial_field_var, rhs_expr, do_ctx, lines)
         else:
-            next_ctx = self._emit_tuple_assign(slots, rhs_expr, pure_ctx, lines)
-        lines.extend(self._compile_pure_seq(rest, next_env, pure_ctx=next_ctx))
+            next_ctx = self._emit_tuple_assign(slots, rhs_expr, do_ctx, lines)
+        lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
         return lines
 
-    def _compile_pure_switch(
+    def _compile_switch(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         target_tokens: list[Tok] = stmt.data["target"]
         arms: list[dict[str, Any]] = stmt.data["arms"]
@@ -4431,25 +4800,31 @@ class ImperativeCompiler:
                 state_struct_type=self.state_struct_type,
             )
         }
-        flat_do = pure_ctx.in_do and bool(rest) and not (self._while_rec is not None and bool(arm_muts & pure_ctx.term_vars))
+        flat_do = (
+            do_ctx.in_do
+            and bool(rest)
+            and not (self._while_rec is not None and bool(arm_muts & do_ctx.term_vars))
+            and not self._has_non_mut_outer_mutation(all_arm_stmts, env, do_ctx, live_rest=rest)
+            and not (self.effect == "parse" and self._while_rec is not None and self._stmts_have_direct_continue(all_arm_stmts))
+        )
 
         def compile_arm_body(arm_body: list[Stmt]) -> list[str]:
             if flat_do:
                 loc = self._find_do_mut_vars(
                     arm_body,
                     env,
-                    exclude_vars=pure_ctx.term_vars,
+                    exclude_vars=do_ctx.term_vars,
                     falls_through_end=True,
                 )
-                body_lines = self._compile_pure_seq(
+                body_lines = self._compile_seq(
                     arm_body,
                     dict(env),
-                    pure_ctx=replace(pure_ctx, is_subblock=True, scope_muts=pure_ctx.scope_muts | frozenset(loc)),
+                    do_ctx=replace(do_ctx, is_subblock=True, end_return_vars=None, end_subtype_proof=False, scope_muts=do_ctx.scope_muts | frozenset(loc)),
                 )
                 return body_lines or ["pure ()"]
             if self._always_exits(arm_body):
-                return self._compile_pure_seq(arm_body, dict(env), pure_ctx=pure_ctx)
-            return self._compile_pure_seq(arm_body + rest, dict(env), pure_ctx=pure_ctx)
+                return self._compile_seq(arm_body, dict(env), do_ctx=do_ctx)
+            return self._compile_seq(arm_body + rest, dict(env), do_ctx=do_ctx)
 
         # Clean Lean `match` when switching on a non-String enum by constructor literal names (`"replacement"`, `"html"`, `"fatal"`)
         is_enum_match = (
@@ -4479,7 +4854,7 @@ class ImperativeCompiler:
                 out.append(f"| {' | '.join(patterns)} =>")
                 out.extend("  " + lean_line for lean_line in branch_lines)
             if flat_do:
-                out.extend(self._compile_pure_seq(rest, self._invalidate_mutated_env(env, arm_muts), pure_ctx=pure_ctx))
+                out.extend(self._compile_seq(rest, self._invalidate_mutated_env(env, arm_muts), do_ctx=do_ctx))
             return out
 
         # General `if ... then ... else if ... else ...` chain
@@ -4487,10 +4862,10 @@ class ImperativeCompiler:
         cond_arms = [arm for arm in arms if arm is not otherwise_arm]
         if otherwise_arm is not None:
             cur_lines: list[str] | None = compile_arm_body(otherwise_arm["body"])
-        elif flat_do or (pure_ctx.in_do and (pure_ctx.is_subblock or pure_ctx.in_for_loop)):
+        elif flat_do or (do_ctx.in_do and (do_ctx.is_subblock or do_ctx.in_for_loop)):
             cur_lines = None
         else:
-            cur_lines = self._compile_pure_seq(rest, dict(env), pure_ctx=pure_ctx)
+            cur_lines = self._compile_seq(rest, dict(env), do_ctx=do_ctx)
         for assert_idx in range(len(cond_arms) - 1, -1, -1):
             arm = cond_arms[assert_idx]
             conds = [
@@ -4507,7 +4882,7 @@ class ImperativeCompiler:
             )
         out = cur_lines or []
         if flat_do:
-            out.extend(self._compile_pure_seq(rest, self._invalidate_mutated_env(env, arm_muts), pure_ctx=pure_ctx))
+            out.extend(self._compile_seq(rest, self._invalidate_mutated_env(env, arm_muts), do_ctx=do_ctx))
         return out
 
     @staticmethod
@@ -4527,17 +4902,22 @@ class ImperativeCompiler:
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
-        """Compile a native Lean 4 `for <pat> in <seq> do` loop inside `Id.run do`."""
-        inner_muts = self._find_do_mut_vars(body, body_env, exclude_vars=pure_ctx.term_vars, falls_through_end=True)
-        body_pure_ctx = replace(
-            pure_ctx,
+        """Compile a native Lean 4 `for <pat> in <seq> do` loop inside a `do`-block (`Id.run do` or `ParseM`)."""
+        exclude_vars = do_ctx.term_vars
+        if self.effect == "parse":
+            exclude_vars = exclude_vars | frozenset(sanitize_ident(v) for v in self._find_bound_var_in_stmts(body))
+        inner_muts = self._find_do_mut_vars(body, body_env, exclude_vars=exclude_vars, falls_through_end=True)
+        body_do_ctx = replace(
+            do_ctx,
             in_for_loop=True,
             is_subblock=True,
-            scope_muts=pure_ctx.scope_muts | frozenset(inner_muts),
+            end_return_vars=None,
+            end_subtype_proof=False,
+            scope_muts=do_ctx.scope_muts | frozenset(inner_muts),
         )
-        body_lines = self._compile_pure_seq(body, body_env, pure_ctx=body_pure_ctx)
+        body_lines = self._compile_seq(body, body_env, do_ctx=body_do_ctx)
         out = [f"for {iter_pat} in {seq_expr} do"]
         out.extend("  " + lean_line for lean_line in (body_lines or ["pure ()"]))
         loop_muts = _split_top_vars(
@@ -4546,7 +4926,7 @@ class ImperativeCompiler:
             state_struct_var=self.state_struct_var,
             state_struct_type=self.state_struct_type,
         )
-        out.extend(self._compile_pure_seq(rest, self._invalidate_mutated_env(env, loop_muts), pure_ctx=pure_ctx))
+        out.extend(self._compile_seq(rest, self._invalidate_mutated_env(env, loop_muts), do_ctx=do_ctx))
         return out
 
     def _prep_foreach_state(
@@ -4581,7 +4961,7 @@ class ImperativeCompiler:
             body_env[v] = sanitize_ident(v)
         return mut_vars, state_binder, body_env
 
-    def _compile_pure_foreach_callback(
+    def _compile_foreach_callback(
         self,
         iter_pat: str,
         seq_expr: str,
@@ -4592,26 +4972,30 @@ class ImperativeCompiler:
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
-        """Lower a non-skip `foreach`/`foreach_map` via `Bikeshed2Lean.forEachLoop` (used outside `Id.run do` or when mutating `term_vars`)."""
+        """Lower a non-skip `foreach`/`foreach_map` via `forEachLoop` / `forEachLoopM` (outside `do` or when mutating `term_vars`)."""
+        is_parse = self.effect == "parse"
         mut_vars, state_binder, callback_env = self._prep_foreach_state(body, env, exclude_vars)
         callback_env.update(iter_bindings)
         callback_env.update(iter_types)
         callback_env.pop("_skip_loop", None)
         callback_env.pop("_skip_n", None)
-        return_type = pure_ctx.in_loop_ret or self._full_return_type()
+        return_type = do_ctx.in_loop_ret or (self.ret_type if is_parse else self._full_return_type())
         prev_while = self._while_rec
         self._while_rec = None
         try:
-            callback_pure_ctx = _PureContext(in_do=False, in_loop_ret=return_type, loop_state_vars=mut_vars)
-            body_lines = self._compile_pure_seq(body, callback_env, pure_ctx=callback_pure_ctx)
+            callback_do_ctx = _DoContext(in_do=False, in_loop_ret=return_type, loop_state_vars=mut_vars)
+            body_lines = self._compile_seq(body, callback_env, do_ctx=callback_do_ctx)
         finally:
             self._while_rec = prev_while
-        out = [f"let loopResult := Bikeshed2Lean.forEachLoop ({seq_expr}) (fun {iter_pat} {state_binder} =>"]
+        if is_parse:
+            out = [f"let loopResult ← Bikeshed2Lean.forEachLoopM ({seq_expr}) (fun {iter_pat} {state_binder} => do"]
+        else:
+            out = [f"let loopResult := Bikeshed2Lean.forEachLoop ({seq_expr}) (fun {iter_pat} {state_binder} =>"]
         out.extend("  " + lean_line for lean_line in body_lines)
         out.append(f") {self._state_tuple(mut_vars, env)}")
-        return self._emit_loop_outcome_match(out, "loopResult", mut_vars, rest, env, pure_ctx=pure_ctx)
+        return self._emit_loop_outcome_match(out, "loopResult", mut_vars, rest, env, do_ctx=do_ctx, refresh_ptr=is_parse)
 
     def _prep_while_params(
         self,
@@ -4646,13 +5030,13 @@ class ImperativeCompiler:
             state_type = param_types[0]
         return param_binders, param_types, state_type, body_env
 
-    def _compile_pure_foreach(
+    def _compile_foreach(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         loop_var: str = stmt.data["var"]
         seq_tokens: list[Tok] = stmt.data["seq"]
@@ -4673,18 +5057,22 @@ class ImperativeCompiler:
                     state_struct_type=self.state_struct_type,
                 )
             }
-            if pure_ctx.in_do and not (self._while_rec is not None and bool(body_muts_san & pure_ctx.term_vars)):
-                if lean_var in pure_ctx.active_muts:
+            if (
+                do_ctx.in_do
+                and not (self._while_rec is not None and bool(body_muts_san & do_ctx.term_vars))
+                and not self._has_non_mut_outer_mutation(body, env, do_ctx, exclude_locals={loop_var})
+            ):
+                if lean_var in do_ctx.active_muts:
                     lean_var = f"iter{lean_var[0].upper()}{lean_var[1:]}"
                 body_env = dict(env)
                 body_env[loop_var] = lean_var
                 if elem_type:
                     body_env[f"_ty_{loop_var}"] = elem_type
                     body_env[f"_ty_{lean_var}"] = elem_type
-                return self._compile_for_do_loop(lean_var, seq_iter_expr, body, body_env, rest, env, pure_ctx=pure_ctx)
+                return self._compile_for_do_loop(lean_var, seq_iter_expr, body, body_env, rest, env, do_ctx=do_ctx)
             iter_tys = {f"_ty_{loop_var}": elem_type, f"_ty_{lean_var}": elem_type} if elem_type else {}
-            return self._compile_pure_foreach_callback(
-                lean_var, seq_iter_expr, body, {loop_var: lean_var}, iter_tys, {loop_var}, rest, env, pure_ctx=pure_ctx
+            return self._compile_foreach_callback(
+                lean_var, seq_iter_expr, body, {loop_var: lean_var}, iter_tys, {loop_var}, rest, env, do_ctx=do_ctx
             )
 
         # Skip-count / lookahead loops use `Bikeshed2Lean.forEachSkipLoop` with a pure `LoopStep` callback.
@@ -4696,27 +5084,27 @@ class ImperativeCompiler:
         body_env["_idx"] = "idx"
         body_env["_skip_loop"] = "1"
         body_env["_skip_n"] = "0"
-        return_type = pure_ctx.in_loop_ret or self._full_return_type()
+        return_type = do_ctx.in_loop_ret or self._full_return_type()
         prev_while = self._while_rec
         self._while_rec = None
         try:
-            callback_pure_ctx = _PureContext(in_do=False, in_loop_ret=return_type, loop_state_vars=mut_vars)
-            body_lines = self._compile_pure_seq(body, body_env, pure_ctx=callback_pure_ctx)
+            callback_do_ctx = _DoContext(in_do=False, in_loop_ret=return_type, loop_state_vars=mut_vars)
+            body_lines = self._compile_seq(body, body_env, do_ctx=callback_do_ctx)
         finally:
             self._while_rec = prev_while
         index_binder = "idx" if any(re.search(r"\bidx\b", lean_line) for lean_line in body_lines) else "_idx"
         out = [f"let loopResult := Bikeshed2Lean.forEachSkipLoop ({seq_iter_expr}) (fun {index_binder} {lean_var} {state_binder} =>"]
         out.extend("  " + lean_line for lean_line in body_lines)
         out.append(f") {self._state_tuple(mut_vars, env)}")
-        return self._emit_loop_outcome_match(out, "loopResult", mut_vars, rest, env, pure_ctx=pure_ctx)
+        return self._emit_loop_outcome_match(out, "loopResult", mut_vars, rest, env, do_ctx=do_ctx)
 
-    def _compile_pure_foreach_map(
+    def _compile_foreach_map(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
         key_raw: str = stmt.data["key_var"]
         val_raw: str = stmt.data["val_var"]
@@ -4733,18 +5121,66 @@ class ImperativeCompiler:
                 state_struct_type=self.state_struct_type,
             )
         }
-        if pure_ctx.in_do and not (self._while_rec is not None and bool(body_muts_san & pure_ctx.term_vars)):
-            if key_var in pure_ctx.active_muts:
+        if (
+            do_ctx.in_do
+            and not (self._while_rec is not None and bool(body_muts_san & do_ctx.term_vars))
+            and not self._has_non_mut_outer_mutation(body, env, do_ctx, exclude_locals={key_raw, val_raw})
+        ):
+            if key_var in do_ctx.active_muts:
                 key_var = f"iter{key_var[0].upper()}{key_var[1:]}"
-            if val_var in pure_ctx.active_muts:
+            if val_var in do_ctx.active_muts:
                 val_var = f"iter{val_var[0].upper()}{val_var[1:]}"
             body_env = dict(env)
             body_env[key_raw] = key_var
             body_env[val_raw] = val_var
-            return self._compile_for_do_loop(f"({key_var}, {val_var})", seq_expr, body, body_env, rest, env, pure_ctx=pure_ctx)
-        return self._compile_pure_foreach_callback(
-            f"({key_var}, {val_var})", seq_expr, body, {key_raw: key_var, val_raw: val_var}, {}, {key_raw, val_raw}, rest, env, pure_ctx=pure_ctx
+            return self._compile_for_do_loop(f"({key_var}, {val_var})", seq_expr, body, body_env, rest, env, do_ctx=do_ctx)
+        return self._compile_foreach_callback(
+            f"({key_var}, {val_var})", seq_expr, body, {key_raw: key_var, val_raw: val_var}, {}, {key_raw, val_raw}, rest, env, do_ctx=do_ctx
         )
+
+    def _build_loop_ok_pat(
+        self,
+        mut_vars: list[str],
+        rest: list[Stmt],
+        env: dict[str, str],
+        *,
+        do_ctx: _DoContext,
+        refresh_ptr: bool = False,
+    ) -> tuple[str, list[tuple[str, str]], dict[str, str]]:
+        """Build the post-loop binder pattern, active-`let mut` writebacks, and updated env."""
+        next_env = dict(env)
+        post_assigns: list[tuple[str, str]] = []
+        loop_state_san = {sanitize_ident(x) for x in do_ctx.loop_state_vars} if do_ctx.loop_state_vars is not None else set()
+        end_return_san = {sanitize_ident(x) for x in do_ctx.end_return_vars} if do_ctx.end_return_vars is not None else set()
+        if not mut_vars:
+            return "_", post_assigns, next_env
+        patterns: list[str] = []
+        for v in mut_vars:
+            next_var = sanitize_ident(v)
+            used = (
+                ((do_ctx.is_subblock or do_ctx.in_for_loop) and next_var in do_ctx.active_muts)
+                or _stmts_mention_var(rest, v)
+                or next_var in loop_state_san
+                or next_var in end_return_san
+                or self._is_mut_pos_var(v)
+                or self._is_mut_self_var(v)
+            )
+            if not used:
+                patterns.append("_")
+            elif next_var in do_ctx.active_muts:
+                temp_var = f"after{next_var[0].upper()}{next_var[1:]}"
+                patterns.append(temp_var)
+                post_assigns.append((next_var, temp_var))
+                next_env[v] = next_var
+                if refresh_ptr and v == "pointer":
+                    self._refresh_local_ptr(next_env, next_var)
+            else:
+                patterns.append(next_var)
+                next_env[v] = next_var
+                if refresh_ptr and v == "pointer":
+                    self._refresh_local_ptr(next_env, next_var)
+        ok_pat = patterns[0] if len(patterns) == 1 else "(" + ", ".join(patterns) + ")"
+        return ok_pat, post_assigns, next_env
 
     def _emit_loop_outcome_match(
         self,
@@ -4754,48 +5190,23 @@ class ImperativeCompiler:
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
+        refresh_ptr: bool = False,
     ) -> list[str]:
-        """Match a `LoopOutcome` from `forEachSkipLoop` or `let rec loop`, writing back any outer `let mut` vars."""
-        next_env = dict(env)
-        post_assigns: list[tuple[str, str]] = []
-        loop_state_san = {sanitize_ident(x) for x in pure_ctx.loop_state_vars} if pure_ctx.loop_state_vars is not None else set()
-        if not mut_vars:
-            ok_pat = "_"
-        else:
-            patterns: list[str] = []
-            for v in mut_vars:
-                next_var = sanitize_ident(v)
-                used = (
-                    ((pure_ctx.is_subblock or pure_ctx.in_for_loop) and next_var in pure_ctx.active_muts)
-                    or _stmts_mention_var(rest, v)
-                    or next_var in loop_state_san
-                    or self._is_mut_pos_var(v)
-                    or self._is_mut_self_var(v)
-                )
-                if not used:
-                    patterns.append("_")
-                elif next_var in pure_ctx.active_muts:
-                    temp_var = f"after{next_var[0].upper()}{next_var[1:]}"
-                    patterns.append(temp_var)
-                    post_assigns.append((next_var, temp_var))
-                    next_env[v] = next_var
-                else:
-                    patterns.append(next_var)
-                    next_env[v] = next_var
-            ok_pat = patterns[0] if len(patterns) == 1 else "(" + ", ".join(patterns) + ")"
-
-        return_keyword = "return " if pure_ctx.in_do else ""
+        """Match a `LoopOutcome` from `forEachSkipLoop`, `forEachLoopM`, or `let rec loop`, writing back any outer `let mut` vars."""
+        ok_pat, post_assigns, next_env = self._build_loop_ok_pat(mut_vars, rest, env, do_ctx=do_ctx, refresh_ptr=refresh_ptr)
+        return_keyword = "return " if do_ctx.in_do else ""
         out.append(f"match {scrutinee} with")
         if self._while_rec is not None:
             _, _, outer_direct, _ = self._while_rec
             early_ret_expr = "value" if outer_direct else "Bikeshed2Lean.LoopOutcome.earlyReturn value"
             out.append(f"| .earlyReturn value => {return_keyword}{early_ret_expr}")
-        elif pure_ctx.in_loop_ret is not None and not pure_ctx.in_do:
-            out.append("| .earlyReturn value => Bikeshed2Lean.LoopStep.ret value")
+        elif do_ctx.in_loop_ret is not None and not do_ctx.in_do:
+            ret_step = "pure (Bikeshed2Lean.LoopStep.ret value)" if self.effect == "parse" else "Bikeshed2Lean.LoopStep.ret value"
+            out.append(f"| .earlyReturn value => {ret_step}")
         else:
             out.append(f"| .earlyReturn value => {return_keyword}value")
-        rest_lines = [f"{lean_var} := {temp_var}" for lean_var, temp_var in post_assigns] + self._compile_pure_seq(rest, next_env, pure_ctx=pure_ctx)
+        rest_lines = [f"{lean_var} := {temp_var}" for lean_var, temp_var in post_assigns] + self._compile_seq(rest, next_env, do_ctx=do_ctx)
         if not rest_lines:
             out.append(f"| .completed {ok_pat} => pure ()")
         elif len(rest_lines) == 1:
@@ -4805,14 +5216,15 @@ class ImperativeCompiler:
             out.extend("  " + lean_line for lean_line in rest_lines)
         return out
 
-    def _compile_pure_while(
+    def _compile_while(
         self,
         stmt: Stmt,
         rest: list[Stmt],
         env: dict[str, str],
         *,
-        pure_ctx: _PureContext,
+        do_ctx: _DoContext,
     ) -> list[str]:
+        is_parse = self.effect == "parse"
         term: dict[str, Any] | None = stmt.data.get("termination")
         line = stmt.line
         if term is None:
@@ -4837,56 +5249,90 @@ class ImperativeCompiler:
             raise CompileError("`While` loop mutates no state variables.", source=self.source, line=line)
 
         loop_fn = self._alloc_loop_name()
-        param_binders, _, state_type, body_env = self._prep_while_params(mut_vars, env)
+        param_binders, _, state_type, body_env = self._prep_while_params(mut_vars, env, wrap_spaces=is_parse, refresh_ptr=is_parse)
         body_env.pop("_skip_loop", None)
         body_env.pop("_skip_n", None)
-        return_type = pure_ctx.in_loop_ret or self._full_return_type()
+        return_type = do_ctx.in_loop_ret or (self.ret_type if is_parse else self._full_return_type())
         cond_expr = self.expr.compile_cond(stmt.data["cond"], body_env, line)
-        direct_ret = (
-            (cond_expr == "true")
-            and (not _has_break(body))
-            and (not rest)
-            and (self._while_rec is None)
-            and (pure_ctx.in_loop_ret is None)
-            and (not pure_ctx.is_subblock)
-            and (not pure_ctx.in_for_loop)
-        )
-        indexed_elem = _extract_indexed_elem_from_cond(stmt.data["cond"], body_env, self.expr, line)
-        if indexed_elem is not None:
-            body_env["_that_elem"], body_env["_ty__that_elem"] = indexed_elem
+        if is_parse:
+            use_outcome = self._has_return_stmt(body)
+            direct_ret = not use_outcome
+        else:
+            direct_ret = (
+                (cond_expr == "true")
+                and (not _has_break(body))
+                and (not rest)
+                and (self._while_rec is None)
+                and (do_ctx.in_loop_ret is None)
+                and (not do_ctx.is_subblock)
+                and (not do_ctx.in_for_loop)
+            )
+            use_outcome = not direct_ret
 
-        # Check if this `While` loop is preceded AND ended by the same `collect_while_skip` call (invariant threading)
+        if not is_parse:
+            indexed_elem = _extract_indexed_elem_from_cond(stmt.data["cond"], body_env, self.expr, line)
+            if indexed_elem is not None:
+                body_env["_that_elem"], body_env["_ty__that_elem"] = indexed_elem
+
+        bound_invariant: tuple[str, int, str] | None = None
+        local_ptr_guard: str | None = None
         skip_invariant: tuple[str, str, str, str] | None = None
         init_skip_proof: str | None = None
-        last_skip = _last_mut_pos_skip_in_stmts(body, self.registry)
-        if last_skip is not None and term.get("kind") == "remaining_cps":
-            last_pred, last_seq, last_pos = last_skip
-            if env.get(f"_last_skip_pred_{last_pos}") == last_pred and last_pos in body_env:
-                seq_list_expr = env.get(f"_last_skip_seq_{last_pos}", to_chars_expr(last_seq, env.get(f"_ty_{last_seq}", ""), env))
-                pre_pos_expr = env.get(f"_last_skip_prev_{last_pos}", "0")
-                invariant_name = "skipInvariant"
-                pos_lean_name = body_env[last_pos]
-                param_binders.append(
-                    f"({invariant_name} : ∀ inBounds : {pos_lean_name} < {seq_list_expr}.length, ({last_pred}) ({seq_list_expr}[{pos_lean_name}]) = false)"
-                )
-                skip_invariant = (last_pred, seq_list_expr, last_pos, invariant_name)
-                init_skip_proof = f"(fun inBounds => Bikeshed2Lean.collectWhile_stop ({last_pred}) {seq_list_expr} {pre_pos_expr} inBounds)"
+        if is_parse:
+            # For `N - v` termination, thread `(boundProof : v ≤ N)` when `v < N` is not already in `cond_expr`.
+            if term["kind"] == "sub" and term["var"] in body_env:
+                bound_var_name = body_env[term["var"]]
+                bound_val = int(term["bound"])
+                if f"{bound_var_name} < {bound_val}" not in cond_expr:
+                    hyp_name = "boundProof"
+                    param_binders.append(f"({hyp_name} : {bound_var_name} ≤ {bound_val})")
+                    bound_invariant = (term["var"], bound_val, hyp_name)
+            if term["kind"] == "remaining_cps" and "_local_ptr_cs" in body_env and "pointer" in body_env:
+                chars_len_target = body_env.get("_local_ptr_cs_expr") or body_env["_local_ptr_cs"]
+                pointer_lean = body_env["pointer"]
+                term_expr = f"((List.length {chars_len_target} : Int) - {pointer_lean}).toNat"
+                local_ptr_guard = f"0 ≤ {pointer_lean} ∧ {pointer_lean} < (List.length {chars_len_target} : Int)"
+            else:
+                term_expr, _ = self._format_termination(term, body_env, line)
+            decreasing_tactic = "all_goals ((try simp_all +zetaDelta); try omega)"
+        else:
+            # Check if this `While` loop is preceded AND ended by the same `collect_while_skip` call (invariant threading)
+            last_skip = _last_mut_pos_skip_in_stmts(body, self.registry)
+            if last_skip is not None and term.get("kind") == "remaining_cps":
+                last_pred, last_seq, last_pos = last_skip
+                if env.get(f"_last_skip_pred_{last_pos}") == last_pred and last_pos in body_env:
+                    seq_list_expr = env.get(f"_last_skip_seq_{last_pos}", to_chars_expr(last_seq, env.get(f"_ty_{last_seq}", ""), env))
+                    pre_pos_expr = env.get(f"_last_skip_prev_{last_pos}", "0")
+                    invariant_name = "skipInvariant"
+                    pos_lean_name = body_env[last_pos]
+                    param_binders.append(
+                        f"({invariant_name} : ∀ inBounds : {pos_lean_name} < {seq_list_expr}.length, ({last_pred}) ({seq_list_expr}[{pos_lean_name}]) = false)"
+                    )
+                    skip_invariant = (last_pred, seq_list_expr, last_pos, invariant_name)
+                    init_skip_proof = f"(fun inBounds => Bikeshed2Lean.collectWhile_stop ({last_pred}) {seq_list_expr} {pre_pos_expr} inBounds)"
+            term_expr, decreasing_tactic = self._format_termination(
+                term,
+                body_env,
+                line,
+                uses_mut_pos=_stmts_call_mut_pos(body, self.registry),
+            )
 
-        term_expr, decreasing_tactic = self._format_termination(
-            term,
-            body_env,
-            line,
-            uses_mut_pos=_stmts_call_mut_pos(body, self.registry),
-        )
-        term_vars = frozenset(
+        term_var_set: set[str] = {
             sanitize_ident(v) for v in mut_vars if re.search(rf"\b{re.escape(sanitize_ident(v))}\b", term_expr)
-        )
-        loop_in_do = self._should_use_id_run_do(body, falls_through_end=True, term_vars=term_vars)
+        }
+        if is_parse:
+            term_var_set.update(sanitize_ident(v) for v in self._find_bound_var_in_stmts(body))
+            if bound_invariant is not None:
+                term_var_set.add(sanitize_ident(bound_invariant[0]))
+        term_vars = frozenset(term_var_set)
+        loop_in_do = True if is_parse else self._should_use_id_run_do(body, falls_through_end=True, term_vars=term_vars)
 
         prev_while = self._while_rec
         prev_skip_invariant = self._while_skip_invariant
+        prev_bound_invariant = self._while_bound_invariant
         self._while_rec = (loop_fn, mut_vars, direct_ret, return_type)
         self._while_skip_invariant = skip_invariant
+        self._while_bound_invariant = bound_invariant
         self._while_depth += 1
         inner_init_muts: list[str] = []
         try:
@@ -4899,7 +5345,7 @@ class ImperativeCompiler:
                         if param_var not in inner_active:
                             inner_init_muts.append(f"let mut {param_var} := {param_var}")
                             inner_active.add(param_var)
-                body_pure_ctx = _PureContext(
+                body_do_ctx = _DoContext(
                     in_do=True,
                     scope_muts=inner_muts,
                     active_muts=frozenset(inner_active),
@@ -4908,46 +5354,73 @@ class ImperativeCompiler:
                     loop_state_vars=mut_vars,
                 )
             else:
-                body_pure_ctx = _PureContext(
+                body_do_ctx = _DoContext(
                     in_do=False,
                     term_vars=term_vars,
                     in_loop_ret=return_type,
                     loop_state_vars=mut_vars,
                 )
-            body_lines = self._compile_pure_seq(body, body_env, pure_ctx=body_pure_ctx)
+            body_lines = self._compile_seq(body, body_env, do_ctx=body_do_ctx)
         finally:
             self._while_depth -= 1
             for depth_key in [k for k in self._while_counts if k > self._while_depth]:
                 self._while_counts.pop(depth_key, None)
             self._while_rec = prev_while
             self._while_skip_invariant = prev_skip_invariant
+            self._while_bound_invariant = prev_bound_invariant
 
-        if direct_ret:
-            return_sig = f" : {return_type}"
-        elif "_" not in state_type:
-            return_sig = f" : Bikeshed2Lean.LoopOutcome ({state_type}) ({return_type})"
+        state_type_arg = f"({state_type})" if "_" not in state_type else "_"
+        if use_outcome:
+            inner_ret_type = f"Bikeshed2Lean.LoopOutcome {state_type_arg} ({return_type})"
+            base_val = f"Bikeshed2Lean.LoopOutcome.completed {self._state_tuple(mut_vars, body_env)}"
+        elif is_parse:
+            inner_ret_type = state_type_arg
+            base_val = self._state_tuple(mut_vars, body_env)
         else:
-            return_sig = f" : Bikeshed2Lean.LoopOutcome _ ({return_type})"
-        loop_header_rhs = " := Id.run do" if loop_in_do else " :="
+            inner_ret_type = return_type
+            base_val = ""
+        if is_parse:
+            err_type = self.error_type or "Unit"
+            return_sig = f" : Bikeshed2Lean.ParseM {err_type} ({inner_ret_type})" if use_outcome else f" : Bikeshed2Lean.ParseM {err_type} {inner_ret_type}"
+            loop_header_rhs = " := do"
+            base_ret = f"pure ({base_val})" if use_outcome else f"pure {base_val}"
+        else:
+            return_sig = f" : {inner_ret_type}"
+            loop_header_rhs = " := Id.run do" if loop_in_do else " :="
+            base_ret = f"{'return ' if loop_in_do else ''}{base_val}"
         out: list[str] = [f"let rec {loop_fn} {' '.join(param_binders)}{return_sig}{loop_header_rhs}"]
-        if cond_expr == "true":
+        if not is_parse and cond_expr == "true":
             out.extend("  " + lean_line for lean_line in inner_init_muts + body_lines)
         else:
-            out.append(f"  if loopCondition : {cond_expr} then" if skip_invariant is not None else f"  if {cond_expr} then")
-            out.extend("    " + lean_line for lean_line in inner_init_muts + body_lines)
-            out.append("  else")
-            completed_expr = f"Bikeshed2Lean.LoopOutcome.completed {self._state_tuple(mut_vars, body_env)}"
-            out.append(f"    {'return ' if loop_in_do else ''}{completed_expr}")
+            cond_header = (
+                f"if _loopCondition : ({cond_expr}) then"
+                if is_parse
+                else (f"if loopCondition : {cond_expr} then" if skip_invariant is not None else f"if {cond_expr} then")
+            )
+            cond_block = [cond_header, *("  " + lean_line for lean_line in inner_init_muts + body_lines), "else", f"  {base_ret}"]
+            if local_ptr_guard is not None:
+                cond_block = [f"if _pointerProof : ({local_ptr_guard}) then", *("  " + lean_line for lean_line in cond_block), "else", f"  {base_ret}"]
+            out.extend("  " + lean_line for lean_line in cond_block)
         out.append(f"termination_by {term_expr}")
         out.append(f"decreasing_by {decreasing_tactic}")
 
         init_args = " ".join(env.get(v, sanitize_ident(v)) for v in mut_vars)
-        if init_skip_proof is not None:
+        if is_parse and bound_invariant is not None:
+            init_args += " (by (try simp_all +zetaDelta); try omega)"
+        elif init_skip_proof is not None:
             init_args += " " + init_skip_proof
+        if is_parse and not use_outcome:
+            ok_pat, post_assigns, next_env = self._build_loop_ok_pat(mut_vars, rest, env, do_ctx=do_ctx, refresh_ptr=True)
+            out.append(f"let {ok_pat} ← {loop_fn} {init_args}")
+            out.extend(f"{lean_var} := {temp_var}" for lean_var, temp_var in post_assigns)
+            return out + self._compile_seq(rest, next_env, do_ctx=do_ctx)
+        if is_parse:
+            out.append(f"let loopResult ← {loop_fn} {init_args}")
+            return self._emit_loop_outcome_match(out, "loopResult", mut_vars, rest, env, do_ctx=do_ctx, refresh_ptr=True)
         if direct_ret:
-            out.append(f"{'return ' if pure_ctx.in_do else ''}{loop_fn} {init_args}")
+            out.append(f"{'return ' if do_ctx.in_do else ''}{loop_fn} {init_args}")
             return out
-        return self._emit_loop_outcome_match(out, f"{loop_fn} {init_args}", mut_vars, rest, env, pure_ctx=pure_ctx)
+        return self._emit_loop_outcome_match(out, f"{loop_fn} {init_args}", mut_vars, rest, env, do_ctx=do_ctx)
 
     @staticmethod
     def _indent_expr(lines: list[str], pad: str) -> str:
@@ -5018,7 +5491,59 @@ class ImperativeCompiler:
             return v, tactic
         raise CompileError(f"Unsupported termination measure kind {term_kind!r}", source=self.source, line=line)
 
-    # --- Monadic `ParseM` Compilation ---
+    # --- Shared Control-Flow & ParseM Helpers ---
+
+    def _has_non_mut_outer_mutation(
+        self,
+        stmts: list[Stmt],
+        env: dict[str, str],
+        do_ctx: _DoContext,
+        *,
+        exclude_locals: set[str] | None = None,
+        live_rest: list[Stmt] | None = None,
+    ) -> bool:
+        """Return True if `stmts` mutates any in-scope outer var in `env` that is not an active `let mut`."""
+        excluded_san = {sanitize_ident(v) for v in (exclude_locals or ())}
+        mutated = _split_top_vars(
+            stmts,
+            self.registry,
+            state_struct_var=self.state_struct_var,
+            state_struct_type=self.state_struct_type,
+        )
+        loop_state_san = {sanitize_ident(x) for x in do_ctx.loop_state_vars} if do_ctx.loop_state_vars is not None else set()
+        end_return_san = {sanitize_ident(x) for x in do_ctx.end_return_vars} if do_ctx.end_return_vars is not None else set()
+        for v in mutated:
+            san = sanitize_ident(v)
+            if san in excluded_san or not (v in env or san in env) or san in do_ctx.active_muts:
+                continue
+            if live_rest is None:
+                return True
+            if (
+                _stmts_mention_var(live_rest, v)
+                or san in loop_state_san
+                or san in end_return_san
+                or self._is_mut_pos_var(v)
+                or self._is_mut_self_var(v)
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _stmts_have_direct_continue(stmts: list[Stmt]) -> bool:
+        """Return True if `stmts` contains a `continue` targeting the enclosing loop (not nested in an inner loop)."""
+        for stmt in stmts:
+            if stmt.kind == "continue":
+                return True
+            if stmt.kind == "if" and (
+                ImperativeCompiler._stmts_have_direct_continue(stmt.data["then"])
+                or ImperativeCompiler._stmts_have_direct_continue(stmt.data["else"])
+            ):
+                return True
+            if stmt.kind == "switch" and any(
+                ImperativeCompiler._stmts_have_direct_continue(arm["body"]) for arm in stmt.data["arms"]
+            ):
+                return True
+        return False
 
     @staticmethod
     def _always_exits(stmts: list[Stmt]) -> bool:
@@ -5029,6 +5554,11 @@ class ImperativeCompiler:
                 return True
             if stmt.kind == "if" and ImperativeCompiler._always_exits(stmt.data["then"]) and ImperativeCompiler._always_exits(stmt.data["else"]):
                 return True
+            if stmt.kind == "switch":
+                arms = stmt.data["arms"]
+                has_otherwise = any(any(d["kind"] == "otherwise" for d in arm["dts"]) for arm in arms)
+                if has_otherwise and arms and all(ImperativeCompiler._always_exits(arm["body"]) for arm in arms):
+                    return True
         return False
 
     @staticmethod
@@ -5039,6 +5569,10 @@ class ImperativeCompiler:
             if stmt.kind == "if" and (
                 ImperativeCompiler._has_loop_ctrl_or_return(stmt.data["then"])
                 or ImperativeCompiler._has_loop_ctrl_or_return(stmt.data["else"])
+            ):
+                return True
+            if stmt.kind == "switch" and any(
+                ImperativeCompiler._has_loop_ctrl_or_return(arm["body"]) for arm in stmt.data["arms"]
             ):
                 return True
         return False
@@ -5064,6 +5598,10 @@ class ImperativeCompiler:
                 or ImperativeCompiler._has_return_stmt(stmt.data["else"])
             ):
                 return True
+            if stmt.kind == "switch" and any(
+                ImperativeCompiler._has_return_stmt(arm["body"]) for arm in stmt.data["arms"]
+            ):
+                return True
             if stmt.kind in ("while", "foreach", "foreach_map") and ImperativeCompiler._has_return_stmt(stmt.data["body"]):
                 return True
         return False
@@ -5079,6 +5617,10 @@ class ImperativeCompiler:
             elif stmt.kind == "if":
                 for sub in (stmt.data["then"], stmt.data["else"]):
                     for k, v in ImperativeCompiler._find_bound_var_in_stmts(sub).items():
+                        found.setdefault(k, v)
+            elif stmt.kind == "switch":
+                for arm in stmt.data["arms"]:
+                    for k, v in ImperativeCompiler._find_bound_var_in_stmts(arm["body"]).items():
                         found.setdefault(k, v)
         return found
 
@@ -5098,308 +5640,6 @@ class ImperativeCompiler:
 
             return has_fail(stmt.data["then"]) or has_fail(stmt.data["else"])
         return False
-
-    def _compile_parse_seq(
-        self,
-        stmts: list[Stmt],
-        env: dict[str, str],
-        *,
-        parse_ctx: _ParseContext = _ParseContext(),
-    ) -> list[str]:
-        if not stmts:
-            if parse_ctx.end_return_vars is not None:
-                tuple_expr = self._state_tuple(parse_ctx.end_return_vars, env)
-                if parse_ctx.end_subtype_proof:
-                    return [f"pure ⟨{tuple_expr}, by (try simp_all +zetaDelta); try omega⟩"]
-                return [f"pure {tuple_expr}"]
-            if self._while_rec is not None:
-                loop_fn, mvars, _, _ = self._while_rec
-                args_s = " ".join(env.get(v, sanitize_ident(v)) for v in mvars)
-                if self._while_bound_invariant is not None:
-                    args_s += " (by (try simp_all +zetaDelta); try omega)"
-                return [f"{loop_fn} {args_s}"]
-            if parse_ctx.in_loop_ret is not None and parse_ctx.loop_state_vars is not None:
-                return [f"pure (Bikeshed2Lean.LoopStep.continue_ {self._state_tuple(parse_ctx.loop_state_vars, env)})"]
-            return ["pure ()"]
-
-        stmt = stmts[0]
-        rest = stmts[1:]
-        k = stmt.kind
-        line = stmt.line
-
-        if k == "assert":
-            assert_lines, next_env = self._emit_mid_assert(stmt, env)
-            return assert_lines + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-        if k == "record_error":
-            return [f"Bikeshed2Lean.MonadParse.recordError .{stmt.data['ctor']}"] + self._compile_parse_seq(rest, env, parse_ctx=parse_ctx)
-
-        if k in ("return_failure", "throw"):
-            return ["Bikeshed2Lean.MonadParse.fail"]
-
-        if k == "return":
-            expr_tokens = stmt.data.get("expr")
-            if expr_tokens is None:
-                val_expr = "()"
-            else:
-                # Check if returning the result of a `parse`-effect sub-parser (propagates errors & failure)
-                parse_symbol = self._find_call_with_effect(expr_tokens, "parse", line)
-                if parse_symbol is not None:
-                    parse_call = self.expr.compile_expr(expr_tokens, env, line)
-                    parse_result_var = "parseResult"
-                    ret_v = "value"
-                    if self._while_rec is not None:
-                        _, _, direct_ret, _ = self._while_rec
-                        ok_return_expr = f"pure {ret_v}" if direct_ret else f"pure (Bikeshed2Lean.LoopOutcome.earlyReturn {ret_v})"
-                    elif parse_ctx.in_loop_ret is not None:
-                        ok_return_expr = f"pure (Bikeshed2Lean.LoopStep.ret {ret_v})"
-                    else:
-                        ok_return_expr = f"pure {ret_v}"
-                    return [
-                        f"let {parse_result_var} := {parse_call}",
-                        f"Bikeshed2Lean.recordErrors {parse_result_var}.errors",
-                        f"match {parse_result_var}.value with",
-                        "| none => Bikeshed2Lean.MonadParse.fail",
-                        f"| some {ret_v} => {ok_return_expr}",
-                    ]
-                val_expr = self.expr.compile_expr(expr_tokens, env, line)
-                if self.ret_type and self.ret_type not in ("Unit", ""):
-                    val_expr = _coerce_rhs_to_type(val_expr, expr_tokens, self.ret_type, env, self.expr, line)
-            if self._while_rec is not None:
-                _, _, direct_ret, _ = self._while_rec
-                return [f"pure ({val_expr})" if direct_ret else f"pure (Bikeshed2Lean.LoopOutcome.earlyReturn ({val_expr}))"]
-            if parse_ctx.in_loop_ret is not None:
-                return [f"pure (Bikeshed2Lean.LoopStep.ret ({val_expr}))"]
-            return [f"pure ({val_expr})"]
-
-        if k == "continue":
-            if self._while_rec is not None:
-                loop_fn, mvars, _, _ = self._while_rec
-                args_s = " ".join(env.get(v, sanitize_ident(v)) for v in mvars)
-                if self._while_bound_invariant is not None:
-                    args_s += " (by (try simp_all +zetaDelta); try omega)"
-                return [f"{loop_fn} {args_s}"]
-            if parse_ctx.loop_state_vars is None:
-                raise CompileError("`continue` outside loop in ParseM.", source=self.source, line=line)
-            return [f"pure (Bikeshed2Lean.LoopStep.continue_ {self._state_tuple(parse_ctx.loop_state_vars, env)})"]
-
-        if k == "break":
-            if self._while_rec is not None:
-                _, mvars, direct_ret, return_type = self._while_rec
-                if direct_ret:
-                    return [f"pure {self._state_tuple(mvars, env)}"]
-                return [f"pure (Bikeshed2Lean.LoopOutcome.completed {self._state_tuple(mvars, env)} : Bikeshed2Lean.LoopOutcome _ ({return_type}))"]
-            if parse_ctx.loop_state_vars is None:
-                raise CompileError("`break` outside loop in ParseM.", source=self.source, line=line)
-            return [f"pure (Bikeshed2Lean.LoopStep.stop {self._state_tuple(parse_ctx.loop_state_vars, env)})"]
-
-        if k == "let":
-            return self._compile_parse_let(stmt, rest, env, parse_ctx=parse_ctx)
-
-        if k == "set":
-            return self._compile_parse_set(stmt, rest, env, parse_ctx=parse_ctx)
-
-        if k in ("inc", "dec"):
-            target_tokens: list[Tok] = stmt.data["target"]
-            delta = self.expr.compile_expr(stmt.data["expr"], env, line)
-            op = "+" if k == "inc" else "-"
-            v = next((token.val for token in target_tokens if token.kind == "var"), "")
-            if not v:
-                raise CompileError(f"Expected `<var>` in ParseM Inc/Dec: {tokens_to_str(target_tokens)}", source=self.source, line=line)
-            var_expr = env.get(v, sanitize_ident(v))
-            new_v = sanitize_ident(v)
-            next_env = dict(env)
-            next_env[v] = new_v
-            if v == "pointer" and "_local_ptr_cs" in next_env:
-                lines = [f"let {new_v} : Int := {var_expr} {op} ({delta} : Int)"]
-                self._refresh_local_ptr(next_env, new_v)
-            else:
-                lines = [f"let {new_v} := {var_expr} {op} {delta}"]
-            return lines + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-        if k in ("append", "prepend"):
-            expr_tokens = stmt.data["expr"]
-            target_tokens = stmt.data["target"]
-            target_var = next((token.val for token in target_tokens if token.kind == "var"), None)
-            if target_var is None:
-                raise CompileError(f"Expected `<var>` in ParseM Append/Prepend: {tokens_to_str(target_tokens)}", source=self.source, line=line)
-            target_expr = env.get(target_var, sanitize_ident(target_var))
-            target_type = env.get(f"_ty_{target_var}", "")
-            val_expr = self.expr.compile_expr(expr_tokens, env, line)
-            new_v = sanitize_ident(target_var)
-            next_env = dict(env)
-            next_env[target_var] = new_v
-            rhs = self._compile_append_rhs(target_expr, target_type, val_expr, expr_tokens, stmt.data.get("sym"), env, line, is_prepend=(k == "prepend"))
-            return [f"let {new_v} := {rhs}"] + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-        if k in ("remove_last", "remove_first", "remove_trim", "remove_all", "empty_list", "replace_at", "swap"):
-            v, new_v, rhs = self._compile_mut_op_rhs(stmt, env)
-            next_env = dict(env)
-            next_env[v] = new_v
-            return [f"let {new_v} := {rhs}"] + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-        if k == "if":
-            return self._compile_parse_if(stmt, rest, env, parse_ctx=parse_ctx)
-
-        if k == "foreach":
-            return self._compile_parse_foreach(stmt, rest, env, parse_ctx=parse_ctx)
-
-        if k == "while":
-            return self._compile_parse_while(stmt, rest, env, parse_ctx=parse_ctx)
-
-        raise CompileError(f"Unsupported ParseM statement kind '{k}'", source=self.source, line=line)
-
-    def _compile_parse_let(self, stmt: Stmt, rest: list[Stmt], env: dict[str, str], *, parse_ctx: _ParseContext) -> list[str]:
-        vars_: list[str] = stmt.data["vars"]
-        var_types: dict[str, str] = stmt.data.get("var_types", {})
-        expr_tokens: list[Tok] = stmt.data["expr"]
-        line = stmt.line
-        next_env = dict(env)
-        full_text = " ".join(token.val.lower() for token in expr_tokens if token.kind in ("text", "ref"))
-
-        # Local pointer declaration: `Let pointer be a pointer for <seq>`
-        if len(vars_) == 1 and vars_[0] == "pointer" and "pointer for" in full_text:
-            seq_v = next((token.val for token in expr_tokens if token.kind == "var"), "input")
-            seq_expr = env.get(seq_v, sanitize_ident(seq_v))
-            seq_type = env.get(f"_ty_{seq_v}", "String")
-            chars_var = "inputChars"
-            chars_expr = f"{seq_expr}.toList" if seq_type == "String" else seq_expr
-            chars_type = "List Char" if seq_type == "String" else (seq_type if seq_type else "")
-            chars_ann = f" : {chars_type}" if chars_type else ""
-            pointer_var = "pointer"
-            next_env["_local_ptr_cs"] = chars_var
-            next_env["_local_ptr_cs_expr"] = chars_expr
-            self._refresh_local_ptr(next_env, pointer_var)
-            return [f"let {chars_var}{chars_ann} := {chars_expr}", f"let {pointer_var} : Int := 0"] + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-        # Sub-parser call (`effect == "parse"`)
-        parse_symbol = self._find_call_with_effect(expr_tokens, "parse", line)
-        if parse_symbol is not None and len(vars_) == 1:
-            parse_call = self.expr.compile_expr(expr_tokens, env, line)
-            parse_result_var = "parseResult"
-            lean_var = sanitize_ident(vars_[0])
-            lines = [f"let {parse_result_var} := {parse_call}", f"Bikeshed2Lean.recordErrors {parse_result_var}.errors"]
-            if (
-                rest
-                and rest[0].kind == "if"
-                and not rest[0].data["else"]
-                and self._always_exits(rest[0].data["then"])
-                and _cond_mentions_var(rest[0].data["cond"], vars_[0])
-                and any(s.kind == "return_failure" for s in rest[0].data["then"])
-            ):
-                fail_lines = self._compile_parse_seq(rest[0].data["then"], dict(next_env), parse_ctx=parse_ctx)
-                next_env[vars_[0]] = lean_var
-                if parse_symbol.return_type:
-                    next_env[f"_ty_{vars_[0]}"] = parse_symbol.return_type
-                    next_env[f"_ty_{lean_var}"] = parse_symbol.return_type
-                lines.append(f"match {parse_result_var}.value with")
-                lines.append("| none => do")
-                lines.extend("  " + lean_line for lean_line in fail_lines)
-                lines.append(f"| some {lean_var} => do")
-                lines.extend("  " + lean_line for lean_line in self._compile_parse_seq(rest[1:], next_env, parse_ctx=parse_ctx))
-                return lines
-            next_env[vars_[0]] = lean_var
-            if parse_symbol.return_type:
-                next_env[f"_ty_{vars_[0]}"] = f"Option {parse_symbol.return_type}"
-                next_env[f"_ty_{lean_var}"] = f"Option {parse_symbol.return_type}"
-            lines.append(f"let {lean_var} := {parse_result_var}.value")
-            return lines + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-        # Option-returning call followed immediately by `If <v> is [not] failure, ...`
-        opt_symbol = self._find_call_with_effect(expr_tokens, "option", line)
-        if opt_symbol is not None and len(vars_) == 1:
-            call_expr = self.expr.compile_expr(expr_tokens, env, line)
-            lean_var = sanitize_ident(vars_[0])
-            opt_ret_type = self._infer_expr_type(expr_tokens, env, None) or opt_symbol.return_type
-            if opt_ret_type.startswith("Option "):
-                opt_ret_type = opt_ret_type[len("Option ") :].strip()
-            if (
-                rest
-                and rest[0].kind == "if"
-                and not rest[0].data["else"]
-                and self._always_exits(rest[0].data["then"])
-                and _cond_mentions_var(rest[0].data["cond"], vars_[0])
-            ):
-                cond_is_not_fail = _cond_has_text(rest[0].data["cond"], "not")
-                if cond_is_not_fail:
-                    env_some = dict(next_env)
-                    env_some[vars_[0]] = lean_var
-                    if opt_ret_type:
-                        env_some[f"_ty_{vars_[0]}"] = opt_ret_type
-                        env_some[f"_ty_{lean_var}"] = opt_ret_type
-                    some_lines = self._compile_parse_seq(rest[0].data["then"], env_some, parse_ctx=parse_ctx)
-                    none_lines = self._compile_parse_seq(rest[1:], dict(next_env), parse_ctx=parse_ctx)
-                    lines = [f"match {call_expr} with", f"| some {lean_var} => do"]
-                    lines.extend("  " + lean_line for lean_line in some_lines)
-                    lines.append("| none => do")
-                    lines.extend("  " + lean_line for lean_line in none_lines)
-                    return lines
-                if any(s.kind == "return_failure" for s in rest[0].data["then"]):
-                    fail_lines = self._compile_parse_seq(rest[0].data["then"], dict(next_env), parse_ctx=parse_ctx)
-                    next_env[vars_[0]] = lean_var
-                    if opt_ret_type:
-                        next_env[f"_ty_{vars_[0]}"] = opt_ret_type
-                        next_env[f"_ty_{lean_var}"] = opt_ret_type
-                    lines = [f"match {call_expr} with", "| none => do"]
-                    lines.extend("  " + lean_line for lean_line in fail_lines)
-                    lines.append(f"| some {lean_var} => do")
-                    lines.extend("  " + lean_line for lean_line in self._compile_parse_seq(rest[1:], next_env, parse_ctx=parse_ctx))
-                    return lines
-            next_env[vars_[0]] = lean_var
-            if opt_ret_type:
-                next_env[f"_ty_{vars_[0]}"] = f"Option {opt_ret_type}"
-                next_env[f"_ty_{lean_var}"] = f"Option {opt_ret_type}"
-            return [f"let {lean_var} := {call_expr}"] + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-        rhs_expr = self.expr.compile_expr(expr_tokens, env, line)
-        lines = []
-        for v in vars_:
-            lean_var = sanitize_ident(v)
-            v_type = (
-                var_types.get(v)
-                or self._infer_expr_type(expr_tokens, env, None)
-                or self.expr._infer_tokens_type(expr_tokens, env, line)
-            )
-            # Infer type for `let x := none` from subsequent assignments in `rest`.
-            # If the next `if`/`else` unconditionally assigns `x` before any read on both branches,
-            # give `x` the unwrapped inner type `T` (so `let x := none` drops cleanly as dead).
-            skip_dead_none = False
-            if rhs_expr == "none" and not v_type:
-                inferred_opt = self._infer_null_var_type(v, rest, next_env, line)
-                if inferred_opt:
-                    if (
-                        len(vars_) == 1
-                        and rest
-                        and rest[0].kind == "if"
-                        and rest[0].data["then"]
-                        and rest[0].data["else"]
-                        and not _cond_mentions_var(rest[0].data["cond"], v)
-                        and self._branch_sets_var_first(rest[0].data["then"], v)
-                        and self._branch_sets_var_first(rest[0].data["else"], v)
-                    ):
-                        v_type = inferred_opt
-                        skip_dead_none = True
-                    else:
-                        v_type = f"Option {inferred_opt}"
-            # Infer `List T` for `let xs := []` from subsequent `append`s in `rest`
-            if rhs_expr == "[]" and v_type in ("", "List"):
-                inferred_elem = self._infer_empty_list_elem_type(v, rest, next_env, line)
-                if inferred_elem:
-                    v_type = f"List {inferred_elem}"
-            if not skip_dead_none:
-                type_annotation = f" : {v_type}" if v_type and v_type not in ("List", "") and rhs_expr in ("[]", "none") else ""
-                lines.append(f"let {lean_var}{type_annotation} := {rhs_expr}")
-            next_env[v] = lean_var
-            if v_type:
-                next_env[f"_ty_{v}"] = v_type
-                next_env[f"_ty_{lean_var}"] = v_type
-        sub = self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-        # Drop dead `let x := none` initializers when every subsequent path overwrites `x` before reading it
-        if len(vars_) == 1 and rhs_expr == "none":
-            initial_lean_var = next_env[vars_[0]]
-            if not any(re.search(rf"\b{re.escape(initial_lean_var)}\b", lean_line) for lean_line in sub):
-                return sub
-        return lines + sub
 
     @staticmethod
     def _branch_sets_var_first(stmts: list[Stmt], var_name: str) -> bool:
@@ -5472,358 +5712,6 @@ class ImperativeCompiler:
                 if inferred_type:
                     return inferred_type
         return ""
-
-    def _compile_parse_set(self, stmt: Stmt, rest: list[Stmt], env: dict[str, str], *, parse_ctx: _ParseContext) -> list[str]:
-        target_tokens: list[Tok] = stmt.data["target"]
-        expr_tokens: list[Tok] = stmt.data["expr"]
-        line = stmt.line
-        next_env = dict(env)
-
-        # Indexed list assignment: `<arr>[<idx>]` (e.g. `address[pieceIndex]`)
-        if len(target_tokens) >= 2 and target_tokens[0].kind == "var" and target_tokens[1].kind == "text" and target_tokens[1].val.startswith("["):
-            arr_var = target_tokens[0].val
-            arr_expr = env.get(arr_var, sanitize_ident(arr_var))
-            arr_type = env.get(f"_ty_{arr_var}", "")
-            idx_expr = self._extract_bracket_index_expr(target_tokens, env, line)
-            rhs_expr = self.expr.compile_expr(expr_tokens, env, line)
-            elem_type = arr_type[5:].strip() if arr_type.startswith("List ") else ""
-            if elem_type:
-                rhs_expr = _coerce_rhs_to_type(rhs_expr, expr_tokens, elem_type, env, self.expr, line)
-            new_v = sanitize_ident(arr_var)
-            next_env[arr_var] = new_v
-            return [f"let {new_v} := {arr_expr}.set ({idx_expr}) ({rhs_expr})"] + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-        v = next((token.val for token in target_tokens if token.kind == "var"), None)
-        if v is None:
-            raise CompileError(f"Expected `<var>` in ParseM Set: {tokens_to_str(target_tokens)}", source=self.source, line=line)
-        target_type = env.get(f"_ty_{v}", "")
-        rhs_expr = self.expr.compile_expr(expr_tokens, env, line)
-        rhs_type = self.expr._infer_tokens_type(expr_tokens, env, line)
-        # Fuse `set v := opt_expr; if v is failure/null then <exit>` into `match opt_expr with | none => <exit> | some v => ...`
-        if (
-            rhs_type.startswith("Option ")
-            and rest
-            and rest[0].kind == "if"
-            and not rest[0].data["else"]
-            and self._always_exits(rest[0].data["then"])
-            and _cond_mentions_var(rest[0].data["cond"], v)
-        ):
-            chk_env = dict(next_env)
-            chk_env[v] = "__chk__"
-            chk_cond = self.expr.compile_cond(rest[0].data["cond"], chk_env, rest[0].line)
-            if chk_cond.strip() in ("(__chk__.isNone)", "__chk__.isNone"):
-                new_v = sanitize_ident(v)
-                inner_type = rhs_type[len("Option ") :].strip()
-                eff_inner = target_type if (target_type and not target_type.startswith("Option ")) else inner_type
-                fail_lines = self._compile_parse_seq(rest[0].data["then"], dict(next_env), parse_ctx=parse_ctx)
-                next_env[v] = new_v
-                if eff_inner:
-                    next_env[f"_ty_{v}"] = eff_inner
-                    next_env[f"_ty_{new_v}"] = eff_inner
-                sub = self._compile_parse_seq(rest[1:], next_env, parse_ctx=parse_ctx)
-                some_pat = f"({new_v} : {eff_inner})" if (eff_inner and inner_type != eff_inner and "if " in inner_type) else new_v
-                match_lines = [f"match {rhs_expr} with", "| none => do"]
-                match_lines.extend("  " + lean_line for lean_line in fail_lines)
-                match_lines.append(f"| some {some_pat} => do")
-                match_lines.extend("  " + lean_line for lean_line in sub)
-                return match_lines
-        rhs_expr = _coerce_rhs_to_type(rhs_expr, expr_tokens, target_type, env, self.expr, line)
-        new_v = sanitize_ident(v)
-        next_env[v] = new_v
-        if target_type:
-            next_env[f"_ty_{new_v}"] = target_type
-        return [f"let {new_v} := {rhs_expr}"] + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-    def _compile_parse_if(self, stmt: Stmt, rest: list[Stmt], env: dict[str, str], *, parse_ctx: _ParseContext) -> list[str]:
-        cond_expr = self.expr.compile_cond(stmt.data["cond"], env, stmt.line)
-        then_body: list[Stmt] = stmt.data["then"]
-        else_body: list[Stmt] = stmt.data["else"]
-        dite_refined, dite_info = _extract_dite_refinements(stmt.data["cond"], env, self.expr, self.registry, stmt.line)
-        use_dite = self._while_rec is not None or parse_ctx.end_subtype_proof or dite_refined
-        then_env = dict(env)
-        else_env = dict(env)
-        branch_hyp = self._pick_branch_cond_name(env) if use_dite else ""
-        if dite_info:
-            self._apply_dite_branches(dite_info, branch_hyp, then_env, else_env)
-
-        def _format_if_header(t_lines: list[str], e_lines: list[str], *, force_dite: bool = False) -> str:
-            if branch_hyp and (force_dite or self._while_rec is not None or parse_ctx.end_subtype_proof or self._branches_need_cond_proof(branch_hyp, t_lines + e_lines)):
-                return f"if {branch_hyp} : ({cond_expr}) then do"
-            return f"if {cond_expr} then do"
-
-        # Case 1: Tail position or both branches exit
-        if not rest or (self._always_exits(then_body) and self._always_exits(else_body)):
-            then_lines = self._compile_parse_seq(then_body, then_env, parse_ctx=parse_ctx)
-            else_lines = self._compile_parse_seq(else_body, else_env, parse_ctx=parse_ctx)
-            return self._emit_if_else_lines(_format_if_header(then_lines, else_lines), then_lines, else_lines, do_keyword=" do")
-
-        # Case 2: `then` unconditionally exits & `else` is empty -> put `rest` in `else` (keeps `branchCondition` in scope!)
-        if not else_body and self._always_exits(then_body):
-            # If testing `<optVar>.isNone`, unwrap via `match` so `some` branch never needs `.getD default`!
-            none_match = re.match(r"^\(?([A-Za-z_][A-Za-z0-9_']*)\.isNone\)?$", cond_expr.strip())
-            if none_match:
-                opt_expr = none_match.group(1)
-                opt_var = next(
-                    (
-                        k
-                        for k, val in env.items()
-                        if not k.startswith("_") and val == opt_expr and env.get(f"_ty_{k}", "").startswith("Option ")
-                    ),
-                    None,
-                )
-                if opt_var is not None:
-                    inner_type = env[f"_ty_{opt_var}"][len("Option ") :].strip()
-                    unwrapped_var = sanitize_ident(opt_var)
-                    else_env[opt_var] = unwrapped_var
-                    else_env[f"_ty_{opt_var}"] = inner_type
-                    else_env[f"_ty_{unwrapped_var}"] = inner_type
-                    then_lines = self._compile_parse_seq(then_body, then_env, parse_ctx=parse_ctx)
-                    else_lines = self._compile_parse_seq(rest, else_env, parse_ctx=parse_ctx)
-                    out = [f"match {opt_expr} with", "| none => do"]
-                    out.extend("  " + lean_line for lean_line in then_lines)
-                    out.append(f"| some {unwrapped_var} => do")
-                    out.extend("  " + lean_line for lean_line in else_lines)
-                    return out
-            then_lines = self._compile_parse_seq(then_body, then_env, parse_ctx=parse_ctx)
-            else_lines = self._compile_parse_seq(rest, else_env, parse_ctx=parse_ctx)
-            return self._emit_if_else_lines(_format_if_header(then_lines, else_lines), then_lines, else_lines, do_keyword=" do")
-
-        # Case 3: Neither branch has `return`/`break`/`continue` -> thread mutated vars cleanly with ZERO duplication!
-        if not self._has_loop_ctrl_or_return(then_body) and not self._has_loop_ctrl_or_return(else_body):
-            if_muts = sorted(v for v in _split_top_vars(then_body + else_body, self.registry) if v in env)
-            if not if_muts:
-                then_lines = self._compile_parse_seq(then_body, then_env, parse_ctx=_ParseContext(end_return_vars=[]))
-                else_lines = self._compile_parse_seq(else_body, else_env, parse_ctx=_ParseContext(end_return_vars=[]))
-                return self._emit_if_else_lines(_format_if_header(then_lines, else_lines), then_lines, else_lines, do_keyword=" do") + self._compile_parse_seq(rest, env, parse_ctx=parse_ctx)
-
-            # Determine whether to refine the merged `let` result with a subtype proof for `N - v` termination!
-            sub_prop: str | None = None
-            future_bounds = self._find_bound_var_in_stmts(rest)
-            for mut_idx, mut_var in enumerate(if_muts):
-                if mut_var in future_bounds:
-                    num_muts = len(if_muts)
-                    projection = "nextState" if num_muts == 1 else "nextState" + (".2" * mut_idx) + (".1" if mut_idx < num_muts - 1 else "")
-                    sub_prop = f"{projection} ≤ {future_bounds[mut_var]}"
-                    break
-            if sub_prop is None and self._while_bound_invariant is not None:
-                bound_var, bound_val, _ = self._while_bound_invariant
-                if self._stmt_checks_var_with_fail(stmt, bound_var):
-                    bound_var_expr = env.get(bound_var, sanitize_ident(bound_var))
-                    sub_prop = f"{bound_var_expr} < {bound_val}"
-
-            need_subtype = sub_prop is not None
-            branch_parse_ctx = _ParseContext(end_return_vars=if_muts, end_subtype_proof=need_subtype)
-            then_lines = self._compile_parse_seq(then_body, then_env, parse_ctx=branch_parse_ctx)
-            else_lines = self._compile_parse_seq(else_body, else_env, parse_ctx=branch_parse_ctx)
-            next_env = dict(env)
-            new_names = [sanitize_ident(v) for v in if_muts]
-            for v, next_var in zip(if_muts, new_names):
-                next_env[v] = next_var
-                if v == "pointer":
-                    self._refresh_local_ptr(next_env, next_var)
-            pat = new_names[0] if len(new_names) == 1 else "(" + ", ".join(new_names) + ")"
-            if_header = _format_if_header(then_lines, else_lines, force_dite=need_subtype)
-            if need_subtype:
-                subtype_hyp = "boundProof"
-                mut_types = [env.get(f"_ty_{v}", "") for v in if_muts]
-                if all(mut_type and not is_bare_type_ctor(mut_type, self.registry) for mut_type in mut_types):
-                    tuple_type = " × ".join(f"({mut_type})" if " " in mut_type else mut_type for mut_type in mut_types)
-                    subtype_str = f"{{ nextState : {tuple_type} // {sub_prop} }}"
-                else:
-                    subtype_str = f"{{ nextState // {sub_prop} }}"
-                header_binding = f"let ⟨{pat}, {subtype_hyp}⟩ : {subtype_str} ← {if_header}"
-            else:
-                header_binding = f"let {pat} ← {if_header}"
-            return self._emit_if_else_lines(header_binding, then_lines, else_lines, do_keyword=" do") + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-        # Case 4: `then` exits (e.g. `break`/`continue`/`return`) and `else` falls through -> inline `rest` only in `else`
-        if self._always_exits(then_body):
-            then_lines = self._compile_parse_seq(then_body, dict(env), parse_ctx=parse_ctx)
-            else_lines = self._compile_parse_seq(else_body + rest, dict(env), parse_ctx=parse_ctx)
-            return self._emit_if_else_lines(_format_if_header(then_lines, else_lines), then_lines, else_lines, do_keyword=" do")
-
-        # General fallback
-        then_lines = self._compile_parse_seq(then_body + rest, dict(env), parse_ctx=parse_ctx)
-        else_lines = self._compile_parse_seq(else_body + rest, dict(env), parse_ctx=parse_ctx)
-        return self._emit_if_else_lines(_format_if_header(then_lines, else_lines), then_lines, else_lines, do_keyword=" do")
-
-    def _build_parse_loop_ok_pat(
-        self,
-        mut_vars: list[str],
-        rest: list[Stmt],
-        env: dict[str, str],
-        *,
-        parse_ctx: _ParseContext,
-        refresh_ptr: bool = False,
-    ) -> tuple[str, dict[str, str]]:
-        """Build the post-loop `.completed` binder pattern and updated env for `ParseM` loops."""
-        next_env = dict(env)
-        if not mut_vars:
-            return "_", next_env
-        patterns: list[str] = []
-        for v in mut_vars:
-            next_var = sanitize_ident(v)
-            used = (
-                _stmts_mention_var(rest, v)
-                or (parse_ctx.loop_state_vars is not None and v in parse_ctx.loop_state_vars)
-                or (parse_ctx.end_return_vars is not None and v in parse_ctx.end_return_vars)
-            )
-            patterns.append(next_var if used else "_")
-            next_env[v] = next_var
-            if refresh_ptr and v == "pointer" and used:
-                self._refresh_local_ptr(next_env, next_var)
-        ok_pat = patterns[0] if len(patterns) == 1 else "(" + ", ".join(patterns) + ")"
-        return ok_pat, next_env
-
-    def _emit_parse_loop_outcome_match(
-        self,
-        out: list[str],
-        res_v: str,
-        ok_pat: str,
-        rest: list[Stmt],
-        next_env: dict[str, str],
-        *,
-        parse_ctx: _ParseContext,
-    ) -> list[str]:
-        """Emit `match loopResult with` continuation for `ParseM` `forEachLoopM` / `while`."""
-        out.append(f"match {res_v} with")
-        if self._while_rec is not None:
-            _, _, outer_direct, _ = self._while_rec
-            out.append("| .earlyReturn value => pure value" if outer_direct else "| .earlyReturn value => pure (Bikeshed2Lean.LoopOutcome.earlyReturn value)")
-        elif parse_ctx.in_loop_ret is not None:
-            out.append("| .earlyReturn value => pure (Bikeshed2Lean.LoopStep.ret value)")
-        else:
-            out.append("| .earlyReturn value => pure value")
-        out.append(f"| .completed {ok_pat} => do")
-        out.extend("  " + lean_line for lean_line in self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx))
-        return out
-
-    def _compile_parse_foreach(self, stmt: Stmt, rest: list[Stmt], env: dict[str, str], *, parse_ctx: _ParseContext) -> list[str]:
-        loop_var: str = stmt.data["var"]
-        seq_tokens: list[Tok] = stmt.data["seq"]
-        body: list[Stmt] = stmt.data["body"]
-        line = stmt.line
-        seq_iter_p, elem_type = self._compile_seq_iter_info(seq_tokens, env, line)
-        lean_var = sanitize_ident(loop_var)
-        mut_vars, state_binder, body_env = self._prep_foreach_state(body, env, {loop_var})
-        body_env[loop_var] = lean_var
-        if elem_type:
-            body_env[f"_ty_{loop_var}"] = elem_type
-            body_env[f"_ty_{lean_var}"] = elem_type
-        return_type = parse_ctx.in_loop_ret or self.ret_type
-        prev_while = self._while_rec
-        self._while_rec = None
-        try:
-            body_lines = self._compile_parse_seq(body, body_env, parse_ctx=_ParseContext(in_loop_ret=return_type, loop_state_vars=mut_vars))
-        finally:
-            self._while_rec = prev_while
-        out = [f"let loopResult ← Bikeshed2Lean.forEachLoopM ({seq_iter_p}) (fun {lean_var} {state_binder} => do"]
-        out.extend("  " + lean_line for lean_line in body_lines)
-        out.append(f") {self._state_tuple(mut_vars, env)}")
-        ok_pat, next_env = self._build_parse_loop_ok_pat(mut_vars, rest, env, parse_ctx=parse_ctx)
-        return self._emit_parse_loop_outcome_match(out, "loopResult", ok_pat, rest, next_env, parse_ctx=parse_ctx)
-
-    def _compile_parse_while(self, stmt: Stmt, rest: list[Stmt], env: dict[str, str], *, parse_ctx: _ParseContext) -> list[str]:
-        term: dict[str, Any] | None = stmt.data.get("termination")
-        line = stmt.line
-        if term is None:
-            raise CompileError(
-                '`While` loop in ParseM is missing a termination measure; add a `Note: Termination: ...` or `<p class="note">Termination: ...</p>` note.',
-                source=self.source,
-                line=line,
-            )
-        body: list[Stmt] = stmt.data["body"]
-        mut_vars = sorted(
-            v
-            for v in _split_top_vars(
-                body,
-                self.registry,
-                state_struct_var=self.state_struct_var,
-                state_struct_type=self.state_struct_type,
-            )
-            if v in env
-        )
-        if not mut_vars:
-            raise CompileError("`While` loop in ParseM mutates no state variables.", source=self.source, line=line)
-
-        loop_fn = self._alloc_loop_name()
-        param_binders, _, state_type, body_env = self._prep_while_params(mut_vars, env, wrap_spaces=True, refresh_ptr=True)
-        return_type = parse_ctx.in_loop_ret or self.ret_type
-        err_type = self.error_type or "Unit"
-        cond_expr = self.expr.compile_cond(stmt.data["cond"], body_env, line)
-
-        # For `N - v` termination, thread an upper-bound invariant `(boundProof : v ≤ N)` ONLY when `v < N` isn't already in `cond_e`!
-        bound_invariant: tuple[str, int, str] | None = None
-        if term["kind"] == "sub" and term["var"] in body_env:
-            bound_var_name = body_env[term["var"]]
-            bound_val = int(term["bound"])
-            if f"{bound_var_name} < {bound_val}" not in cond_expr:
-                hyp_name = "boundProof"
-                param_binders.append(f"({hyp_name} : {bound_var_name} ≤ {bound_val})")
-                bound_invariant = (term["var"], bound_val, hyp_name)
-
-        # For `remaining_cps` with local `Int` pointer, compute `((inputChars.length : Int) - pointer).toNat` and guard bounds
-        local_ptr_guard: str | None = None
-        if term["kind"] == "remaining_cps" and "_local_ptr_cs" in body_env and "pointer" in body_env:
-            chars_len_target = body_env.get("_local_ptr_cs_expr") or body_env["_local_ptr_cs"]
-            pointer_lean = body_env["pointer"]
-            term_expr = f"((List.length {chars_len_target} : Int) - {pointer_lean}).toNat"
-            decreasing_tactic = "all_goals ((try simp_all +zetaDelta); try omega)"
-            local_ptr_guard = f"0 ≤ {pointer_lean} ∧ {pointer_lean} < (List.length {chars_len_target} : Int)"
-        else:
-            term_expr, _ = self._format_termination(term, body_env, line)
-            decreasing_tactic = "all_goals ((try simp_all +zetaDelta); try omega)"
-
-        use_outcome = self._has_return_stmt(body)
-        prev_while = self._while_rec
-        prev_bound = self._while_bound_invariant
-        self._while_rec = (loop_fn, mut_vars, not use_outcome, return_type)
-        self._while_bound_invariant = bound_invariant
-        self._while_depth += 1
-        try:
-            body_lines = self._compile_parse_seq(body, body_env, parse_ctx=_ParseContext(in_loop_ret=return_type, loop_state_vars=mut_vars))
-        finally:
-            self._while_depth -= 1
-            for depth_key in [k for k in self._while_counts if k > self._while_depth]:
-                self._while_counts.pop(depth_key, None)
-            self._while_rec = prev_while
-            self._while_bound_invariant = prev_bound
-
-        if use_outcome:
-            return_sig = f" : Bikeshed2Lean.ParseM {err_type} (Bikeshed2Lean.LoopOutcome ({state_type}) ({return_type}))" if "_" not in state_type else f" : Bikeshed2Lean.ParseM {err_type} (Bikeshed2Lean.LoopOutcome _ ({return_type}))"
-            base_ret = f"pure (Bikeshed2Lean.LoopOutcome.completed {self._state_tuple(mut_vars, body_env)})"
-        else:
-            return_sig = f" : Bikeshed2Lean.ParseM {err_type} ({state_type})" if "_" not in state_type else f" : Bikeshed2Lean.ParseM {err_type} _"
-            base_ret = f"pure {self._state_tuple(mut_vars, body_env)}"
-
-        out: list[str] = [f"let rec {loop_fn} {' '.join(param_binders)}{return_sig} := do"]
-        if local_ptr_guard is not None:
-            out.append(f"  if pointerProof : ({local_ptr_guard}) then do")
-            out.append(f"    if loopCondition : ({cond_expr}) then do")
-            out.extend("      " + lean_line for lean_line in body_lines)
-            out.append("    else")
-            out.append(f"      {base_ret}")
-            out.append("  else")
-            out.append(f"    {base_ret}")
-        else:
-            out.append(f"  if loopCondition : ({cond_expr}) then do")
-            out.extend("    " + lean_line for lean_line in body_lines)
-            out.append("  else")
-            out.append(f"    {base_ret}")
-        out.append(f"termination_by {term_expr}")
-        out.append(f"decreasing_by {decreasing_tactic}")
-
-        init_args = " ".join(env.get(v, sanitize_ident(v)) for v in mut_vars)
-        if bound_invariant is not None:
-            init_args += " (by (try simp_all +zetaDelta); try omega)"
-
-        ok_pat, next_env = self._build_parse_loop_ok_pat(mut_vars, rest, env, parse_ctx=parse_ctx, refresh_ptr=True)
-        if not use_outcome:
-            out.append(f"let {ok_pat} ← {loop_fn} {init_args}")
-            return out + self._compile_parse_seq(rest, next_env, parse_ctx=parse_ctx)
-
-        out.append(f"let loopResult ← {loop_fn} {init_args}")
-        return self._emit_parse_loop_outcome_match(out, "loopResult", ok_pat, rest, next_env, parse_ctx=parse_ctx)
 
     # --- Monadic `StepM` (State-Machine) Compilation ---
 
