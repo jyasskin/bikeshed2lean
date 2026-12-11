@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import difflib
 import heapq
 import json
@@ -37,6 +37,7 @@ from .dom import (
     Tok,
     check_html_reflection_parity,
     clean_whitespace,
+    collect_all_invariants,
     collect_opted_in_units,
     dfn_names,
     dfn_old_ids,
@@ -64,10 +65,12 @@ from .lake import (
     update_lakefile_text,
 )
 from .sets import (
+    InvariantGroupItem,
     LookupTableMeta,
     compile_alias,
     compile_const,
     compile_enum,
+    compile_invariant_group,
     compile_lookup_table,
     compile_set,
     compile_set_family,
@@ -79,7 +82,10 @@ from .sets import (
     find_invariant_subject,
     infer_field_spec,
     infer_lookup_table_meta,
+    invariant_subject_tokens,
+    invariant_type_ref_name,
     parse_sum_ctors,
+    validate_required_invariant_id,
 )
 from .stmt import ImperativeParser, Stmt
 from .theorems import (
@@ -138,6 +144,19 @@ class _AlgoEntry:
     explicit_context_params: bool
     state_type: str | None
     parsed_stmts: list[Stmt] | None = None
+
+
+@dataclass
+class _InvariantGroupEntry:
+    """Pass-1 record for a non-manual `<dfn lean-invariant>` + `<ul>` invariant group."""
+
+    symbol: Symbol
+    p_el: Element
+    dfn_el: Element
+    ul_el: Element
+    line: int
+    items: list[InvariantGroupItem] = field(default_factory=list)
+    subject: Symbol | None = None
 
 
 class SpecCompiler:
@@ -237,6 +256,9 @@ class SpecCompiler:
         self._struct_els: dict[str, tuple[Element, Element, Symbol]] = {}
         self._sum_els: dict[str, tuple[Element, Element, Symbol]] = {}  # sum_name -> (p_el, dfn_el, sym)
         self._invariant_units: list[ScopedUnit] = []
+        self._invariants_by_id: dict[str, Element] = {}
+        self._invariant_groups: list[_InvariantGroupEntry] = []
+        self._manual_invariant_groups: list[tuple[Symbol, Element, Element]] = []
         self._type_invariants: dict[str, tuple[Symbol, list[Element]]] = {}  # type_local_name -> (sym, [inv_el])
         self._all_dfn_p_map: dict[str, tuple[Element, Element]] = {}  # dfn_id -> (dfn_el, p_el)
         self._manual_sum_candidates: list[tuple[Symbol, Element, Element]] = []
@@ -277,10 +299,10 @@ class SpecCompiler:
         def_re = re.compile(r"^(?:@\[[^\]]*\]\s*)*def\s+([A-Za-z_][A-Za-z0-9_'.]*)\b(.*)")
         known_preds: set[str] = set()
         for symbol in self.registry.local_symbols.values():
-            if symbol.kind in ("set", "predicate", "alias", "lookup-table"):
+            if symbol.kind in ("set", "predicate", "alias", "lookup-table", "invariant"):
                 known_preds.add(symbol.local_name)
         for symbol in self.registry.by_lean_name.values():
-            if symbol.kind in ("set", "predicate", "alias", "lookup-table"):
+            if symbol.kind in ("set", "predicate", "alias", "lookup-table", "invariant"):
                 known_preds.add(self.registry.ref_for_lean(symbol))
 
         idx = 0
@@ -292,7 +314,7 @@ class SpecCompiler:
             name = match.group(1)
             local_symbol = self.registry.by_local_name.get(name)
             is_trackable = (
-                (local_symbol is not None and local_symbol.kind in ("set", "predicate", "alias", "lookup-table"))
+                (local_symbol is not None and local_symbol.kind in ("set", "predicate", "alias", "lookup-table", "invariant"))
                 or name.endswith(".Invariant")
             )
             if not is_trackable:
@@ -712,7 +734,12 @@ class SpecCompiler:
         return unit.scope.kind
 
     def _effective_kind(self, dfn: Element, unit: ScopedUnit, *, has_ol: bool = False) -> str:
-        k = el_attr(dfn, "data-lean-kind") or el_attr(unit.el, "data-lean-kind") or unit.scope.kind
+        explicit_dfn_kind = el_attr(dfn, "data-lean-kind")
+        if explicit_dfn_kind:
+            return explicit_dfn_kind
+        if el_attr(dfn, "data-dfn-type") == "lean-invariant":
+            return "invariant"
+        k = el_attr(unit.el, "data-lean-kind") or unit.scope.kind
         if k:
             return k
         if el_has_attr(dfn, "data-lean-field"):
@@ -730,7 +757,25 @@ class SpecCompiler:
     def _is_invariant_el(self, el: Element) -> bool:
         return bool(el.classes and self.loaded.invariant_class in el.classes)
 
+    def _index_all_invariants(self) -> None:
+        """Index every non-ignored `.invariant` element (standalone and inside lists) by `id`."""
+        for invariant_el in collect_all_invariants(
+            self.loaded.root,
+            self.ignored,
+            invariant_class=self.loaded.invariant_class,
+        ):
+            invariant_id = validate_required_invariant_id(invariant_el, source=self.source_name)
+            if invariant_id in self._invariants_by_id:
+                prev_line = el_line(self._invariants_by_id[invariant_id])
+                raise CompileError(
+                    f"Duplicate `.{self.loaded.invariant_class}` element `id` {invariant_id!r} (previously defined at line {prev_line}).",
+                    source=self.source_name,
+                    line=el_line(invariant_el),
+                )
+            self._invariants_by_id[invariant_id] = invariant_el
+
     def _pass1_discover(self) -> None:
+        self._index_all_invariants()
         # Index all `<dfn id=...>` inside `<p>` blocks (including non-Lean intermediate union concepts)
         for all_paras in find_all(self.loaded.root, "p", self.ignored):
             for all_dfns in _dfn_list(all_paras, self.ignored):
@@ -868,23 +913,8 @@ class SpecCompiler:
         for p_el, dfn_el, struct_symbol in self._sum_els.values():
             parse_sum_ctors(p_el, dfn_el, struct_symbol, self.registry, self.ignored, self.source_name)
 
-        # Pass 1a2: Resolve `.invariant` blocks to their subject `struct` or `sum` (compiled or manual)
-        for invariant_unit in self._invariant_units:
-            subject = find_invariant_subject(invariant_unit.el, self.registry, self.ignored)
-            if subject is not None:
-                entry = self._type_invariants.get(subject.local_name)
-                if entry is None:
-                    self._type_invariants[subject.local_name] = (subject, [invariant_unit.el])
-                else:
-                    entry[1].append(invariant_unit.el)
-                subject.invariant_fn = f"{subject.local_name}.Invariant"
-            elif invariant_unit.scope.opted_in:
-                raise CompileError(
-                    f"Opted-in `.{self.loaded.invariant_class}` block does not reference a local `struct` or `sum` type: "
-                    f"{clean_whitespace(el_text(invariant_unit.el, self.ignored))[:100]!r}",
-                    source=self.source_name,
-                    line=el_line(invariant_unit.el),
-                )
+        # Pass 1a2: Resolve `<dfn lean-invariant>` + `<ul>` groups and unclaimed standalone `.invariant` blocks
+        self._resolve_invariants()
 
         # Pass 1a8: Infer `value_type` for constructor `<dfn lean-ctor="...">` followed by `optionally with a(n) <type-ref>`
         for ctor_symbol, container_p_el, cd_el in self._deferred_ctor_value_types:
@@ -969,6 +999,516 @@ class SpecCompiler:
                         deps.append(dep_name)
             if deps:
                 self.registry.record_pred_deps(pred_symbol.local_name, deps)
+
+    def _is_local_invariant_subject(self, symbol: Symbol | None) -> bool:
+        if symbol is None or symbol.spec != self.loaded.shortname:
+            return False
+        if symbol.kind == "struct" and symbol.field_name is None:
+            return True
+        return symbol.kind in ("sum", "type") and bool(symbol.ctors)
+
+    def _parse_invariant_group_items(
+        self,
+        group: _InvariantGroupEntry,
+        claimed_invariant_ids: set[str],
+    ) -> tuple[list[InvariantGroupItem], list[Symbol]]:
+        """Parse and validate `<ul>` `<li>` entries for one `<dfn lean-invariant>` group."""
+        items: list[InvariantGroupItem] = []
+        subject_hints: list[Symbol] = []
+        seen_anchors: set[str] = set()
+        forbidden_ref_prose_re = re.compile(r"\b(?:if|when|unless|not|never|only|or)\b", flags=re.I)
+
+        for child in group.ul_el.children:
+            if not isinstance(child, Element):
+                continue
+            if el_has_attr(child, "data-lean-ignore") or is_ignored(child, self.ignored):
+                continue
+            if child.tag != "li":
+                raise CompileError(
+                    f"Invariant group `{group.symbol.local_name}` `<ul>` may only contain `<li>` items (found `<{child.tag}>`).",
+                    source=self.source_name,
+                    line=el_line(child) or group.line,
+                )
+
+        for li in direct_children(group.ul_el, "li", self.ignored):
+            if el_has_attr(li, "data-lean-ignore"):
+                continue
+            li_line = el_line(li) or group.line
+
+            # Case 1: `<li class="invariant">` directly
+            if self._is_invariant_el(li):
+                invariant_id = validate_required_invariant_id(li, source=self.source_name)
+                if invariant_id in seen_anchors:
+                    raise CompileError(
+                        f"Invariant group `{group.symbol.local_name}` lists `#{invariant_id}` more than once.",
+                        source=self.source_name,
+                        line=li_line,
+                    )
+                seen_anchors.add(invariant_id)
+                claimed_invariant_ids.add(invariant_id)
+                items.append(
+                    InvariantGroupItem(
+                        kind="inline_invariant",
+                        line=li_line,
+                        invariant_el=li,
+                        anchor_id=invariant_id,
+                    )
+                )
+                continue
+
+            active_children = [
+                child
+                for child in li.children
+                if isinstance(child, Element)
+                and not el_has_attr(child, "data-lean-ignore")
+                and not is_ignored(child, self.ignored)
+            ]
+            ignored_invariant_children = [
+                child
+                for child in li.children
+                if isinstance(child, Element)
+                and el_has_attr(child, "data-lean-ignore")
+                and self._is_invariant_el(child)
+            ]
+            direct_text = "".join(child for child in li.children if isinstance(child, str)).strip()
+            if not active_children and not direct_text and ignored_invariant_children:
+                continue
+
+            inline_invariant_children = [child for child in active_children if self._is_invariant_el(child)]
+            if len(inline_invariant_children) > 1:
+                raise CompileError(
+                    f"Invariant group `<li>` must contain a single `.{self.loaded.invariant_class}` element "
+                    f"(found {len(inline_invariant_children)}); split into separate `<li>` items.",
+                    source=self.source_name,
+                    line=li_line,
+                )
+            if len(inline_invariant_children) == 1:
+                if len(active_children) > 1 or direct_text:
+                    raise CompileError(
+                        f"Invariant group `<li>` containing an inline `.{self.loaded.invariant_class}` element "
+                        "must not contain extra sibling content.",
+                        source=self.source_name,
+                        line=li_line,
+                    )
+                invariant_el = inline_invariant_children[0]
+                invariant_id = validate_required_invariant_id(invariant_el, source=self.source_name)
+                if invariant_id in seen_anchors:
+                    raise CompileError(
+                        f"Invariant group `{group.symbol.local_name}` lists `#{invariant_id}` more than once.",
+                        source=self.source_name,
+                        line=li_line,
+                    )
+                seen_anchors.add(invariant_id)
+                claimed_invariant_ids.add(invariant_id)
+                items.append(
+                    InvariantGroupItem(
+                        kind="inline_invariant",
+                        line=el_line(invariant_el) or li_line,
+                        invariant_el=invariant_el,
+                        anchor_id=invariant_id,
+                    )
+                )
+                continue
+
+            # Reject nested `.invariant` hidden inside sub-containers
+            for descendant in li.iterElements():
+                if descendant is li:
+                    continue
+                if el_has_attr(descendant, "data-lean-ignore") or is_ignored(descendant, self.ignored):
+                    continue
+                if self._is_invariant_el(descendant):
+                    raise CompileError(
+                        f"Nested `.{self.loaded.invariant_class}` inside `<{descendant.tag}>` must be a direct child of `<li>`.",
+                        source=self.source_name,
+                        line=el_line(descendant) or li_line,
+                    )
+
+            # Reference `<li>`: allow inline prose directly in `<li>` or wrapped in a single `<p>`
+            block_children = [child for child in active_children if child.tag in ("p", "ul", "ol", "div", "table", "dl")]
+            if len(block_children) > 1 or (len(block_children) == 1 and (block_children[0].tag != "p" or len(active_children) > 1 or direct_text)):
+                raise CompileError(
+                    f"Invariant group reference `<li>` in `{group.symbol.local_name}` must contain a single inline reference (not multiple blocks or nested lists).",
+                    source=self.source_name,
+                    line=li_line,
+                )
+            content_el = block_children[0] if block_children else li
+            tokens = tokenize_inline(content_el, self.ignored)
+
+            invariant_refs: list[tuple[str, Element]] = []
+            group_refs: list[Symbol] = []
+            other_refs: list[tuple[Tok, Symbol | None]] = []
+            for token in tokens:
+                if token.kind != "ref":
+                    continue
+                href = token.href
+                if href.startswith("#") and href[1:] in self._invariants_by_id:
+                    invariant_refs.append((href[1:], self._invariants_by_id[href[1:]]))
+                    continue
+                resolved = self.registry.resolve_token(token, li_line, required=False)
+                if resolved is not None and resolved.kind == "invariant":
+                    group_refs.append(resolved)
+                    continue
+                if href.startswith(f"#{self.loaded.invariant_class}-") or href.startswith("#invariant-"):
+                    raise CompileError(
+                        f"Broken invariant reference `{href}` in invariant group `{group.symbol.local_name}`.",
+                        source=self.source_name,
+                        line=li_line,
+                    )
+                other_refs.append((token, resolved))
+
+            total_targets = len(invariant_refs) + len(group_refs)
+            if total_targets == 0:
+                raise CompileError(
+                    f"Invariant group `<li>` in `{group.symbol.local_name}` must contain an inline `.{self.loaded.invariant_class}` element, "
+                    f"a link to an `.{self.loaded.invariant_class}` `#id`, or a link to a `<dfn lean-invariant>` group: "
+                    f"{clean_whitespace(el_text(li, self.ignored))[:100]!r}",
+                    source=self.source_name,
+                    line=li_line,
+                )
+            if total_targets > 1:
+                raise CompileError(
+                    f"Invariant group `<li>` in `{group.symbol.local_name}` must reference a single invariant or invariant group "
+                    f"(found {total_targets}); split into separate `<li>` items.",
+                    source=self.source_name,
+                    line=li_line,
+                )
+
+            non_ref_text = " ".join(token.val for token in tokens if token.kind == "text")
+            if forbidden_ref_prose_re.search(non_ref_text):
+                raise CompileError(
+                    f"Conditional, negated, or disjunctive prose in invariant group `{group.symbol.local_name}` must be written as a `.{self.loaded.invariant_class}` element: "
+                    f"{clean_whitespace(el_text(li, self.ignored))[:100]!r}",
+                    source=self.source_name,
+                    line=li_line,
+                )
+            for other_token, other_symbol in other_refs:
+                if other_symbol is None:
+                    continue
+                if self._is_local_invariant_subject(other_symbol):
+                    subject_hints.append(other_symbol)
+                else:
+                    raise CompileError(
+                        f"Invariant group reference `<li>` in `{group.symbol.local_name}` references non-subject symbol `{other_symbol.local_name}` (`{other_token.val}`); "
+                        f"write conditional or field constraints as a `.{self.loaded.invariant_class}` element.",
+                        source=self.source_name,
+                        line=li_line,
+                    )
+
+            if invariant_refs:
+                fragment, target_el = invariant_refs[0]
+                if fragment in seen_anchors:
+                    raise CompileError(
+                        f"Invariant group `{group.symbol.local_name}` references `#{fragment}` more than once.",
+                        source=self.source_name,
+                        line=li_line,
+                    )
+                seen_anchors.add(fragment)
+                claimed_invariant_ids.add(fragment)
+                items.append(
+                    InvariantGroupItem(
+                        kind="invariant_ref",
+                        line=li_line,
+                        invariant_el=target_el,
+                        anchor_id=fragment,
+                    )
+                )
+            else:
+                target_group = group_refs[0]
+                if target_group.id in seen_anchors:
+                    raise CompileError(
+                        f"Invariant group `{group.symbol.local_name}` references `{target_group.local_name}` (`#{target_group.id}`) more than once.",
+                        source=self.source_name,
+                        line=li_line,
+                    )
+                seen_anchors.add(target_group.id)
+                items.append(
+                    InvariantGroupItem(
+                        kind="group_ref",
+                        line=li_line,
+                        group_symbol=target_group,
+                        anchor_id=target_group.id,
+                    )
+                )
+
+        if not items:
+            raise CompileError(
+                f"Invariant group `{group.symbol.local_name}` has an empty `<ul>` (no non-ignored invariants).",
+                source=self.source_name,
+                line=group.line,
+            )
+        return items, subject_hints
+
+    def _topo_sort_invariant_groups(
+        self,
+        groups: list[_InvariantGroupEntry],
+        deps_by_id: dict[str, list[str]],
+    ) -> list[_InvariantGroupEntry]:
+        """Topologically sort invariant groups (dependencies first) with strict cycle detection."""
+        group_by_id = {group.symbol.id: group for group in groups}
+        visit_state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+        ordered: list[_InvariantGroupEntry] = []
+        path: list[str] = []
+
+        def dfs(group_id: str) -> None:
+            state = visit_state.get(group_id, 0)
+            if state == 2:
+                return
+            if state == 1:
+                cycle_start = path.index(group_id)
+                cycle_ids = path[cycle_start:] + [group_id]
+                cycle_names = " -> ".join(group_by_id[member_id].symbol.local_name for member_id in cycle_ids)
+                raise CompileError(
+                    f"Cyclic invariant group dependency detected: {cycle_names}.",
+                    source=self.source_name,
+                    line=group_by_id[group_id].line,
+                )
+            visit_state[group_id] = 1
+            path.append(group_id)
+            for dep_id in deps_by_id.get(group_id, []):
+                if dep_id in group_by_id:
+                    dfs(dep_id)
+            path.pop()
+            visit_state[group_id] = 2
+            ordered.append(group_by_id[group_id])
+
+        for group in groups:
+            dfs(group.symbol.id)
+        return ordered
+
+    def _resolve_invariants(self) -> None:
+        """Pass 1a2: Resolve `<dfn lean-invariant>` + `<ul>` groups, cycle-check/topo-sort them, and aggregate unclaimed standalone `.invariant` blocks."""
+        # 1. Populate subject metadata on any manual `<dfn lean-invariant lean-manual="...">` symbols
+        for manual_symbol, manual_p_el, _ in self._manual_invariant_groups:
+            manual_subject: Symbol | None = None
+            explicit_param_list = explicit_params(manual_symbol.params)
+            if explicit_param_list and explicit_param_list[0].type:
+                candidate_type = explicit_param_list[0].type.strip()
+                candidate_symbol = self.registry.find_by_type_name(candidate_type) or self.registry.by_local_name.get(
+                    candidate_type.split(".")[-1]
+                )
+                if self._is_local_invariant_subject(candidate_symbol):
+                    manual_subject = candidate_symbol
+            if manual_subject is None:
+                manual_subject = find_invariant_subject(manual_p_el, self.registry, self.ignored)
+            if manual_subject is not None:
+                subject_type = invariant_type_ref_name(manual_subject, self.registry)
+                manual_symbol.unit_meta = dict(manual_symbol.unit_meta or {})
+                manual_symbol.unit_meta["inv_subject_type"] = manual_subject.local_name
+                if not manual_symbol.params:
+                    manual_symbol.params = [
+                        ParamSpec(name="record" if manual_subject.kind == "struct" else "value", type=subject_type)
+                    ]
+                if not manual_symbol.type:
+                    manual_symbol.type = f"{subject_type} → Prop"
+
+        # 2. Parse each non-manual `<dfn lean-invariant>` group's `<ul>`
+        claimed_invariant_ids: set[str] = set()
+        group_hints: dict[str, list[Symbol]] = {}
+        for group in self._invariant_groups:
+            items, hints = self._parse_invariant_group_items(group, claimed_invariant_ids)
+            group.items = items
+            group_hints[group.symbol.id] = hints
+
+        # 3. Direct subject inference + initial dependency graph (for early cycle detection)
+        group_by_id: dict[str, _InvariantGroupEntry] = {group.symbol.id: group for group in self._invariant_groups}
+        deps_by_id: dict[str, list[str]] = {group.symbol.id: [] for group in self._invariant_groups}
+
+        def add_dep(src_id: str, dst_id: str) -> None:
+            if dst_id in group_by_id and dst_id not in deps_by_id[src_id]:
+                deps_by_id[src_id].append(dst_id)
+
+        for group in self._invariant_groups:
+            direct_subjects: list[Symbol] = []
+            for item in group.items:
+                if item.kind == "group_ref":
+                    assert item.group_symbol is not None
+                    add_dep(group.symbol.id, item.group_symbol.id)
+                else:
+                    assert item.invariant_el is not None
+                    subject = find_invariant_subject(item.invariant_el, self.registry, self.ignored)
+                    if subject is None:
+                        raise CompileError(
+                            f"Invariant `#{item.anchor_id}` in group `{group.symbol.local_name}` does not reference a local `struct` or `sum` type.",
+                            source=self.source_name,
+                            line=el_line(item.invariant_el) or item.line,
+                        )
+                    direct_subjects.append(subject)
+                    for anchor_el in find_all(item.invariant_el, "a", self.ignored):
+                        if anchor_el.classes and "self-link" in anchor_el.classes:
+                            continue
+                        ref_symbol = self.registry.resolve_href(anchor_el.get("href") or "")
+                        if ref_symbol is not None and ref_symbol.kind == "invariant" and ref_symbol.id in group_by_id:
+                            add_dep(group.symbol.id, ref_symbol.id)
+
+            all_direct = direct_subjects + group_hints.get(group.symbol.id, [])
+            if all_direct:
+                first_subject = all_direct[0]
+                for other_subject in all_direct[1:]:
+                    if other_subject.id != first_subject.id:
+                        raise CompileError(
+                            f"Invariant group `{group.symbol.local_name}` mixes invariants for different types: "
+                            f"`{first_subject.local_name}` and `{other_subject.local_name}`.",
+                            source=self.source_name,
+                            line=group.line,
+                        )
+                group.subject = first_subject
+
+        # Catch pure `group_ref` / direct invariant-link cycles before subject propagation
+        if self._invariant_groups:
+            self._topo_sort_invariant_groups(self._invariant_groups, deps_by_id)
+
+        # 4. Propagate subjects across `group_ref` edges until fixpoint
+        def _symbol_subject(symbol: Symbol) -> Symbol | None:
+            if symbol.id in group_by_id:
+                return group_by_id[symbol.id].subject
+            subject_name = (symbol.unit_meta or {}).get("inv_subject_type")
+            if isinstance(subject_name, str) and subject_name:
+                found = self.registry.find_by_type_name(subject_name) or self.registry.by_local_name.get(
+                    subject_name.split(".")[-1]
+                )
+                if self._is_local_invariant_subject(found):
+                    return found
+            explicit_param_list = explicit_params(symbol.params)
+            if explicit_param_list and explicit_param_list[0].type:
+                candidate_type = explicit_param_list[0].type.strip()
+                found = self.registry.find_by_type_name(candidate_type) or self.registry.by_local_name.get(
+                    candidate_type.split(".")[-1]
+                )
+                if self._is_local_invariant_subject(found):
+                    return found
+            return None
+
+        changed = True
+        while changed:
+            changed = False
+            for group in self._invariant_groups:
+                for item in group.items:
+                    if item.kind != "group_ref" or item.group_symbol is None:
+                        continue
+                    ref_subject = _symbol_subject(item.group_symbol)
+                    if ref_subject is None:
+                        continue
+                    if group.subject is None:
+                        group.subject = ref_subject
+                        changed = True
+                    elif group.subject.id != ref_subject.id:
+                        raise CompileError(
+                            f"Invariant group `{group.symbol.local_name}` (subject `{group.subject.local_name}`) "
+                            f"cannot include invariant group `{item.group_symbol.local_name}` (subject `{ref_subject.local_name}`).",
+                            source=self.source_name,
+                            line=item.line,
+                        )
+
+        for group in self._invariant_groups:
+            if group.subject is None:
+                intro_subject = find_invariant_subject(group.p_el, self.registry, self.ignored)
+                if intro_subject is not None:
+                    group.subject = intro_subject
+            if group.subject is None:
+                raise CompileError(
+                    f"Invariant group `{group.symbol.local_name}` could not determine its subject `struct` or `sum` type.",
+                    source=self.source_name,
+                    line=group.line,
+                )
+            subject_type = invariant_type_ref_name(group.subject, self.registry)
+            group.symbol.unit_meta = dict(group.symbol.unit_meta or {})
+            group.symbol.unit_meta["inv_subject_type"] = group.subject.local_name
+            group.symbol.params = [
+                ParamSpec(name="record" if group.subject.kind == "struct" else "value", type=subject_type)
+            ]
+            group.symbol.return_type = "Prop"
+            group.symbol.type = f"{subject_type} → Prop"
+
+        # 5. Process unclaimed standalone `.invariant` blocks (fallback `<Type>.Invariant`)
+        explicit_default_by_subject: dict[str, _InvariantGroupEntry] = {}
+        for group in self._invariant_groups:
+            assert group.subject is not None
+            if group.symbol.local_name == f"{group.subject.local_name}.Invariant":
+                explicit_default_by_subject[group.subject.local_name] = group
+
+        for invariant_unit in self._invariant_units:
+            invariant_id = validate_required_invariant_id(invariant_unit.el, source=self.source_name)
+            if invariant_id in claimed_invariant_ids:
+                continue
+            subject = find_invariant_subject(invariant_unit.el, self.registry, self.ignored)
+            if subject is not None:
+                if subject.local_name in explicit_default_by_subject:
+                    conflict_group = explicit_default_by_subject[subject.local_name]
+                    raise CompileError(
+                        f"Unclaimed standalone `.{self.loaded.invariant_class}` (`#{invariant_id}`) for `{subject.local_name}` "
+                        f"conflicts with explicit invariant group `{conflict_group.symbol.local_name}` (`#{conflict_group.symbol.id}`); "
+                        f"reference `#{invariant_id}` from that group's `<ul>` or mark it `lean-ignore`.",
+                        source=self.source_name,
+                        line=el_line(invariant_unit.el),
+                    )
+                entry = self._type_invariants.get(subject.local_name)
+                if entry is None:
+                    self._type_invariants[subject.local_name] = (subject, [invariant_unit.el])
+                else:
+                    entry[1].append(invariant_unit.el)
+            elif invariant_unit.scope.opted_in:
+                raise CompileError(
+                    f"Opted-in `.{self.loaded.invariant_class}` block does not reference a local `struct` or `sum` type: "
+                    f"{clean_whitespace(el_text(invariant_unit.el, self.ignored))[:100]!r}",
+                    source=self.source_name,
+                    line=el_line(invariant_unit.el),
+                )
+
+        # 6. Assign canonical `subject.invariant_fn` without letting extension groups overwrite base invariants
+        subjects_by_id: dict[str, Symbol] = {}
+        for group in self._invariant_groups:
+            assert group.subject is not None
+            subjects_by_id[group.subject.id] = group.subject
+        for subject, _ in self._type_invariants.values():
+            subjects_by_id[subject.id] = subject
+
+        for subject in subjects_by_id.values():
+            if subject.local_name in explicit_default_by_subject:
+                subject.invariant_fn = explicit_default_by_subject[subject.local_name].symbol.local_name
+            elif subject.local_name in self._type_invariants:
+                subject.invariant_fn = f"{subject.local_name}.Invariant"
+            else:
+                subject_groups = [
+                    group
+                    for group in self._invariant_groups
+                    if group.subject is not None and group.subject.id == subject.id
+                ]
+                same_subject_ids = {group.symbol.id for group in subject_groups}
+                base_groups = [
+                    group
+                    for group in subject_groups
+                    if not any(
+                        item.kind == "group_ref"
+                        and item.group_symbol is not None
+                        and item.group_symbol.id in same_subject_ids
+                        for item in group.items
+                    )
+                ]
+                if len(base_groups) == 1:
+                    subject.invariant_fn = base_groups[0].symbol.local_name
+
+        # 7. Add Form V1 type-based invariant edges (`satisfies ... <Type> invariants`) and topologically sort
+        group_id_by_local_name = {group.symbol.local_name: group.symbol.id for group in self._invariant_groups}
+        for group in self._invariant_groups:
+            for item in group.items:
+                if item.invariant_el is None:
+                    continue
+                invariant_tokens = invariant_subject_tokens(item.invariant_el, self.ignored)
+                after_satisfies = ExprCompiler._tokens_after_regex(invariant_tokens, r"\bsatisfies\b")
+                if not after_satisfies:
+                    continue
+                after_text = " ".join(token.val.lower() for token in after_satisfies if token.kind == "text")
+                if "invariant" not in after_text:
+                    continue
+                for token in after_satisfies:
+                    if token.kind != "ref":
+                        continue
+                    ref_symbol = self.registry.resolve_token(token, item.line, required=False)
+                    if ref_symbol is not None and ref_symbol.invariant_fn and ref_symbol.invariant_fn in group_id_by_local_name:
+                        add_dep(group.symbol.id, group_id_by_local_name[ref_symbol.invariant_fn])
+
+        if self._invariant_groups:
+            self._invariant_groups = self._topo_sort_invariant_groups(self._invariant_groups, deps_by_id)
 
     def _discover_heading_dfn(self, unit: ScopedUnit) -> None:
         heading_el = unit.el
@@ -1112,7 +1652,12 @@ class SpecCompiler:
         # Register state-machine `<dt><dfn>` state constructors in Pass 1 (named or anonymous) so transitions resolve anywhere.
         div_kind = self._container_kind(unit) or ""
         div_effect = el_attr(div, "data-lean-effect") or unit.scope.effect or ""
-        if div_kind == "state-machine" or div_effect == "state-machine":
+        skip_manual_sm_ctors = (
+            bool(dfns)
+            and all(el_has_attr(dfn, "data-lean-manual") for dfn in dfns)
+            and el_attr(div, "data-lean-kind") != "state-machine"
+        )
+        if not skip_manual_sm_ctors and (div_kind == "state-machine" or div_effect == "state-machine"):
             self._discover_state_machine_ctors(div)
 
         if not dfns:
@@ -1258,7 +1803,7 @@ class SpecCompiler:
     ) -> None:
         if el_has_attr(dfn, "data-lean-ignore"):
             return
-        if not el_has_lean_attr(dfn):
+        if not (el_has_lean_attr(dfn) or el_attr(dfn, "data-dfn-type") == "lean-invariant"):
             return
 
         kind = self._effective_kind(dfn, unit, has_ol=has_ol)
@@ -1278,6 +1823,8 @@ class SpecCompiler:
         return_type = el_attr(dfn, "data-lean-ret") or el_attr(container_el, "data-lean-ret") or ""
         if not return_type and kind == "predicate":
             return_type = "Bool"
+        elif not return_type and kind == "invariant":
+            return_type = "Prop"
         elem_fn = el_attr(dfn, "data-lean-elem-fn") or el_attr(container_el, "data-lean-elem-fn")
         list_helper = el_attr(dfn, "data-lean-list-helper") or el_attr(container_el, "data-lean-list-helper")
 
@@ -1416,6 +1963,34 @@ class SpecCompiler:
                 self._set_family_deriving[symbol.member_of] = deriving_list
         elif kind == "set" and not symbol.member_of and manual is None:
             self._deferred_set_family_members.append((symbol, p_el, dfn, unit))
+
+        if kind == "invariant":
+            if manual is not None:
+                self._manual_invariant_groups.append((symbol, p_el, dfn))
+            else:
+                ul_el = unit.following[0] if (unit.following and unit.following[0].tag == "ul") else None
+                if ul_el is None:
+                    raise CompileError(
+                        f"Invariant group `<dfn id={symbol.id}>` (`{symbol.local_name}`) must be immediately followed by a `<ul>` listing its invariants.",
+                        source=self.source_name,
+                        line=sym_line,
+                    )
+                if id(ul_el) in self._consumed_elements:
+                    raise CompileError(
+                        f"Multiple `<dfn lean-invariant>` definitions cannot share the same following `<ul>` (at `{symbol.local_name}`).",
+                        source=self.source_name,
+                        line=sym_line,
+                    )
+                self._consumed_elements.add(id(ul_el))
+                self._invariant_groups.append(
+                    _InvariantGroupEntry(
+                        symbol=symbol,
+                        p_el=p_el,
+                        dfn_el=dfn,
+                        ul_el=ul_el,
+                        line=sym_line,
+                    )
+                )
 
         if kind == "grammar" and manual is None:
             # Collect following `<ul>` and trailing `any optionally...` `<p>` siblings
@@ -2683,15 +3258,39 @@ class SpecCompiler:
             if struct_symbol_pre is not None:
                 struct_symbol_pre.fields = inferred_field_specs
 
-        # Compile and queue all `<Type>.Invariant` blocks (both `sum` and `struct`) up front so
+        # Compile and queue all invariant groups and unclaimed `<Type>.Invariant` blocks up front so
         # `reg.pred_deps` / `reg.inv_clause_deps` are populated before state machines and algorithms compile;
         # `_flush_blocks_topologically()` orders them AFTER all referenced helpers/grammars and BEFORE callers.
-        # Emit sum invariants before struct invariants so nested `<Sum>.Invariant` refs resolve cleanly.
-        ordered_invs = sorted(
-            self._type_invariants.values(),
-            key=lambda pair: (0 if pair[0].kind != "struct" else 1),
-        )
-        for invariant_symbol, invariant_els in ordered_invs:
+        unclaimed_sum_invs = [
+            pair for pair in self._type_invariants.values() if pair[0].kind != "struct"
+        ]
+        unclaimed_struct_invs = [
+            pair for pair in self._type_invariants.values() if pair[0].kind == "struct"
+        ]
+        for invariant_symbol, invariant_els in unclaimed_sum_invs:
+            self._emit_block(
+                compile_type_invariant(
+                    invariant_els,
+                    invariant_symbol,
+                    self.registry,
+                    self.ignored,
+                    self.source_name,
+                )
+            )
+        for group in self._invariant_groups:
+            assert group.subject is not None
+            self._emit_block(
+                compile_invariant_group(
+                    group.items,
+                    group.symbol,
+                    group.subject,
+                    self.registry,
+                    self.ignored,
+                    self.source_name,
+                    group_line=group.line,
+                )
+            )
+        for invariant_symbol, invariant_els in unclaimed_struct_invs:
             self._emit_block(
                 compile_type_invariant(
                     invariant_els,
@@ -2771,6 +3370,9 @@ class SpecCompiler:
                     if symbol.manual is not None:
                         continue
                     if symbol.kind == "type":
+                        continue
+                    if symbol.kind == "invariant":
+                        # Emitted via `_invariant_groups`
                         continue
                     if symbol.kind == "lookup-table":
                         # Emitted when the accompanying `<table>` is processed
@@ -2883,7 +3485,7 @@ class SpecCompiler:
         heading_el = unit.el
         fragment = (heading_el.get("id") or "").strip()
         symbol = self.registry.local_symbols.get(fragment)
-        if symbol is None or symbol.manual is not None:
+        if symbol is None or symbol.manual is not None or symbol.kind == "invariant":
             return
         if el_has_attr(heading_el, "data-algorithm"):
             header_p: Element | None = None

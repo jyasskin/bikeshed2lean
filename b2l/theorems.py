@@ -51,12 +51,6 @@ class CompiledTheorem:
 
 
 @dataclass
-class _ProseContext:
-    last_input_symbol: Symbol | None = None
-    last_parser_symbol: Symbol | None = None
-
-
-@dataclass
 class _WitnessRecord:
     theorem_name: str
     arg_type: str
@@ -439,9 +433,9 @@ _RE_SUBTYPE = re.compile(
     re.IGNORECASE,
 )
 
-# Pattern 2: Input-refinement return preservation (`Applying <a>f1</a>, ... to a(n)/any <a>A</a> ... returns ...`)
+# Pattern 2: Input-refinement return preservation (`Applying <a>f</a> to a(n)/any <a>A</a> [on any <a>D</a>] returns ...`)
 _RE_APPLYING = re.compile(
-    r"^applying\s+(?P<fns>@R\d+@(?:(?:\s*,\s*|\s*,?\s+(?:or|and)\s+)@R\d+@)*)\s+"
+    r"^applying\s+@R(?P<fn_r>\d+)@\s+"
     r"to\s+(?:an?|any)\s+@R(?P<in_r>\d+)@"
     r"(?:\s+on\s+any\s+(?:[A-Za-z-]+\s+)?@R(?P<extra_r>\d+)@)?\s+"
     r"returns\s+(?P<ret>.+)$",
@@ -466,27 +460,28 @@ _RE_PRECONDITION = re.compile(
     re.IGNORECASE,
 )
 
-# Pattern 3b: Unconditional return preservation
+# Pattern 3b: Unconditional return preservation (`[For any <a>T</a>,] [the] <a>f</a> [(for any/all ...)] always returns a(n) <a>B</a>`)
 _RE_ALWAYS_RETURNS = re.compile(
-    r"^(?:for\s+any\s+@R\d+@\s*,\s*)?(?:both\s+)?the\s+"
-    r"(?P<fns>@R\d+@(?:(?:\s*,\s*|\s*,?\s+and\s+)(?:the\s+)?@R\d+@)*)\s+"
+    r"^(?:for\s+any\s+@R\d+@\s*,\s*)?(?:the\s+)?"
+    r"@R(?P<fn_r>\d+)@"
+    r"(?:\s*\((?P<paren>for\s+(?:any|all)\s+[^()]*)\))?\s+"
     r"always\s+returns?\s+(?:an?\s+)?@R(?P<ret_r>\d+)@$",
     re.IGNORECASE,
 )
-
-# Pattern 4a: Mutual inverses
-_RE_MUTUAL_INVERSE = re.compile(
-    r"^@R(\d+)@\s+and\s+@R(\d+)@\s+are\s+mutual\s+inverses(?:\s+between\s+.+|\s*:\s*.+)?$",
+_RE_CONDITIONAL_OR_EXCLUSION_WORD = re.compile(
+    r"\b(?:when|if|unless|with|without|not|only|except|given|where)\b",
     re.IGNORECASE,
 )
 
-# Pattern 4b: Single-direction left inverse
+# Pattern 4: Single-direction left inverse
 _RE_LEFT_INVERSE_A = re.compile(
-    r"^@R(\d+)@\s+is\s+a\s+left\s+inverse\s+of\s+@R(\d+)@(?:\s+on\s+(?:any|all)\s+.+)?$",
+    r"^@R(\d+)@\s+is\s+a\s+left\s+inverse\s+of\s+@R(\d+)@(?:\s+on\s+(?:(?:any|all)\s+)?.+)?$",
     re.IGNORECASE,
 )
 _RE_LEFT_INVERSE_B = re.compile(
-    r"^@R(\d+)@\s+the\s+@R(\d+)@\s+of\s+(?:any|an?)\s+@R\d+@\s+returns\s+that\s+@R\d+@$",
+    r"^@R(\d+)@\s+the\s+@R(\d+)@\s+of\s+(?:any|an?)\s+@R\d+@"
+    r"(?:\s+whose\s+(?:@R\d+@|[A-Za-z]+)\s+(?:are|is)\s+all\s+@R(?P<qual_pred>\d+)@)?\s+"
+    r"returns\s+that\s+@R\d+@$",
     re.IGNORECASE,
 )
 _RE_LEFT_INVERSE_C = re.compile(
@@ -499,7 +494,7 @@ _RE_LEFT_INVERSE_C = re.compile(
 # Pattern 5: Zero-error grammar equivalence
 _RE_ZERO_ERROR_EQUIV = re.compile(
     r"^(?:for\s+any\s+@R(?P<in_r>\d+)@\s*,\s*)?"
-    r"(?:running\s+)?(?:the\s+@R(?P<parser_r>\d+)@|it)"
+    r"(?:running\s+)?(?:the\s+)?@R(?P<parser_r>\d+)@"
     r"(?P<flags>(?:\s+with\s+(?:@V\d+@|`[^`]+`|[A-Za-z_][A-Za-z0-9_']*)\s+set\s+to\s+(?:true|false))*)?\s+"
     r"succeeds\s+with\s+no\s+(?:@R\d+@|(?:[A-Za-z-]+\s+)?errors?)\s+"
     r"if\s+and\s+only\s+if\s+the\s+input\s+is\s+"
@@ -529,14 +524,17 @@ def _compile_prose_sentence(
     line: int,
     namespace: str | None,
     explicit_name: str | None,
-    prose_ctx: _ProseContext,
     witnesses: list[_WitnessRecord],
     anchor_id: str,
     prose: str,
-) -> list[CompiledTheorem]:
+) -> CompiledTheorem:
     tagged, refs, vars_list = _tag_sentence(tokens, registry, line)
     if not tagged:
-        return []
+        raise CompileError(
+            "Opted-in theorem block contains no compilable prose or `lean-signature`.",
+            source=source_name,
+            line=line,
+        )
 
     def make_theorem(local_name: str, signature: str, *, witness: _WitnessRecord | None = None) -> CompiledTheorem:
         if witness is not None:
@@ -564,31 +562,27 @@ def _compile_prose_sentence(
         param_b = registry.ref_for_lean(symbol_b)
         name = explicit_name or f"{_pred_noun_camel(symbol_a)}_is_{_pred_noun_camel(symbol_b)}"
         signature = f"({v} : {carrier}) (inputValid : {param_a} {v} = true) : {param_b} {v} = true"
-        return [make_theorem(name, signature)]
+        return make_theorem(name, signature)
 
-    # Pattern 2: `Applying <a>f1</a>, ... to an <a>A</a> [on any <a>D</a>] returns ...`
+    # Pattern 2: `Applying <a>f</a> to an <a>A</a> [on any <a>D</a>] returns ...`
     applying_match = _RE_APPLYING.match(tagged)
     if applying_match:
-        fn_indices = [int(ref_idx_str) for ref_idx_str in re.findall(r"@R(\d+)@", applying_match.group("fns"))]
-        func_symbols = [
-            _require_ref(refs, idx, role="function", source_name=source_name, line=line)
-            for idx in fn_indices
-        ]
-        for func_symbol in func_symbols:
-            _require_callable(func_symbol, source_name=source_name, line=line)
+        func_symbol = _require_ref(refs, int(applying_match.group("fn_r")), role="function", source_name=source_name, line=line)
+        _require_callable(func_symbol, source_name=source_name, line=line)
         input_symbol = _require_ref(refs, int(applying_match.group("in_r")), role="input predicate", source_name=source_name, line=line)
         _require_predicate(input_symbol, source_name=source_name, line=line)
-        if explicit_name and len(func_symbols) > 1:
-            raise CompileError(
-                "Explicit `lean-name` cannot be applied to a prose theorem that emits multiple Lean theorems; "
-                "omit `lean-name` or split into separate annotated items.",
-                source=source_name,
-                line=line,
-            )
         ret_str = applying_match.group("ret").strip()
         in_pred_ref = registry.ref_for_lean(input_symbol)
         in_carrier = _pred_carrier_type(input_symbol)
-        output_theorems: list[CompiledTheorem] = []
+        specialized_params, return_type = _specialize_text_params(func_symbol)
+        data_params = [param for param in specialized_params if not is_proof_param(param)]
+        if not data_params:
+            raise CompileError(
+                f"Function '{func_symbol.lean_name}' has no explicit input parameters.",
+                source=source_name,
+                line=line,
+            )
+        fn_ref = registry.ref_for_lean(func_symbol)
 
         # Sub-pattern 2a: `returns a <a>S</a> whose <a>elems</a> are all <a>P</a>`
         return_all_match = _RE_RETURN_ALL.match(ret_str)
@@ -596,35 +590,22 @@ def _compile_prose_sentence(
             elem_pred = _require_ref(refs, int(return_all_match.group(2)), role="element predicate", source_name=source_name, line=line)
             _require_predicate(elem_pred, source_name=source_name, line=line)
             elem_pred_ref = registry.ref_for_lean(elem_pred)
-            for func_symbol in func_symbols:
-                specialized_params, return_type = _specialize_text_params(func_symbol)
-                data_params = [param for param in specialized_params if not is_proof_param(param)]
-                if not data_params:
-                    raise CompileError(
-                        f"Function '{func_symbol.lean_name}' has no explicit input parameters.",
-                        source=source_name,
-                        line=line,
-                    )
-                param0_type = data_params[0].type or in_carrier
-                v = _var_for_type(param0_type) if not _is_refined_type_of(param0_type, input_symbol, registry) else _var_for_type(in_carrier)
-                fn_ref = registry.ref_for_lean(func_symbol)
-                call_expr = f"{fn_ref} {v}"
-                seq_call = (
-                    f"(Bikeshed2Lean.SeqLike.toList ({call_expr}))"
-                    if seq_like_elem_type(return_type, registry) is not None
-                    else f"({call_expr})"
-                )
-                name = explicit_name or f"{func_symbol.local_name}_returns_{_pluralize_noun(_pred_noun_camel(elem_pred))}"
-                if _is_refined_type_of(param0_type, input_symbol, registry):
-                    prop = f"{seq_call}.all {elem_pred_ref} = true"
-                    signature = f"({v} : {param0_type}) : {prop}"
-                    witness = _WitnessRecord(name, param0_type, _normalize_prop_template(prop, v))
-                    output_theorems.append(make_theorem(name, signature, witness=witness))
-                else:
-                    prop = f"{seq_call}.all {elem_pred_ref} = true"
-                    signature = f"({v} : {param0_type}) (inputValid : {in_pred_ref} {v} = true) : {prop}"
-                    output_theorems.append(make_theorem(name, signature))
-            return output_theorems
+            param0_type = data_params[0].type or in_carrier
+            v = _var_for_type(param0_type) if not _is_refined_type_of(param0_type, input_symbol, registry) else _var_for_type(in_carrier)
+            call_expr = f"{fn_ref} {v}"
+            seq_call = (
+                f"(Bikeshed2Lean.SeqLike.toList ({call_expr}))"
+                if seq_like_elem_type(return_type, registry) is not None
+                else f"({call_expr})"
+            )
+            name = explicit_name or f"{func_symbol.local_name}_returns_{_pluralize_noun(_pred_noun_camel(elem_pred))}"
+            prop = f"{seq_call}.all {elem_pred_ref} = true"
+            if _is_refined_type_of(param0_type, input_symbol, registry):
+                signature = f"({v} : {param0_type}) : {prop}"
+                witness = _WitnessRecord(name, param0_type, _normalize_prop_template(prop, v))
+                return make_theorem(name, signature, witness=witness)
+            signature = f"({v} : {param0_type}) (inputValid : {in_pred_ref} {v} = true) : {prop}"
+            return make_theorem(name, signature)
 
         # Sub-pattern 2b: `returns a [<a>list</a>] of <a>B</a>s`
         return_list_match = _RE_RETURN_LIST.match(ret_str)
@@ -632,41 +613,30 @@ def _compile_prose_sentence(
             ret_pred = _require_ref(refs, int(return_list_match.group(2)), role="result element predicate", source_name=source_name, line=line)
             _require_predicate(ret_pred, source_name=source_name, line=line)
             ret_pred_ref = registry.ref_for_lean(ret_pred)
-            for func_symbol in func_symbols:
-                specialized_params, return_type = _specialize_text_params(func_symbol)
-                data_params = [param for param in specialized_params if not is_proof_param(param)]
-                if not data_params:
-                    raise CompileError(
-                        f"Function '{func_symbol.lean_name}' has no explicit input parameters.",
-                        source=source_name,
-                        line=line,
-                    )
-                param0_type = data_params[0].type or in_carrier
-                var0 = _var_for_type(in_carrier)
-                binders = [f"({var0} : {param0_type})"]
-                call_args = [var0]
-                if len(data_params) >= 2:
-                    param1 = data_params[1]
-                    param1_type = param1.type or "Char"
-                    var1 = "delimiter" if param1_type == "Char" else _clean_binder_name(param1.name)
-                    if var1 == var0:
-                        var1 = f"{var1}2"
-                    binders.append(f"({var1} : {param1_type})")
-                    call_args.append(var1)
-                if not _is_refined_type_of(param0_type, input_symbol, registry):
-                    binders.append(f"(inputValid : {in_pred_ref} {var0} = true)")
-                fn_ref = registry.ref_for_lean(func_symbol)
-                call_expr = f"{fn_ref} {' '.join(call_args)}"
-                elem_type = return_type[5:].strip() if return_type.startswith("List ") else ""
-                item_expr = "item.val" if _needs_val_unwrap(elem_type, ret_pred, registry) else "item"
-                name = explicit_name or (
-                    f"{func_symbol.local_name}_preserves_{_pred_noun_camel(input_symbol)}"
-                    if ret_pred.id == input_symbol.id
-                    else f"{func_symbol.local_name}_returns_{_pluralize_noun(_pred_noun_camel(ret_pred))}"
-                )
-                signature = f"{' '.join(binders)} : ∀ item ∈ {call_expr}, {ret_pred_ref} {item_expr} = true"
-                output_theorems.append(make_theorem(name, signature))
-            return output_theorems
+            param0_type = data_params[0].type or in_carrier
+            var0 = _var_for_type(in_carrier)
+            binders = [f"({var0} : {param0_type})"]
+            call_args = [var0]
+            if len(data_params) >= 2:
+                param1 = data_params[1]
+                param1_type = param1.type or "Char"
+                var1 = "delimiter" if param1_type == "Char" else _clean_binder_name(param1.name)
+                if var1 == var0:
+                    var1 = f"{var1}2"
+                binders.append(f"({var1} : {param1_type})")
+                call_args.append(var1)
+            if not _is_refined_type_of(param0_type, input_symbol, registry):
+                binders.append(f"(inputValid : {in_pred_ref} {var0} = true)")
+            call_expr = f"{fn_ref} {' '.join(call_args)}"
+            elem_type = return_type[5:].strip() if return_type.startswith("List ") else ""
+            item_expr = "item.val" if _needs_val_unwrap(elem_type, ret_pred, registry) else "item"
+            name = explicit_name or (
+                f"{func_symbol.local_name}_preserves_{_pred_noun_camel(input_symbol)}"
+                if ret_pred.id == input_symbol.id
+                else f"{func_symbol.local_name}_returns_{_pluralize_noun(_pred_noun_camel(ret_pred))}"
+            )
+            signature = f"{' '.join(binders)} : ∀ item ∈ {call_expr}, {ret_pred_ref} {item_expr} = true"
+            return make_theorem(name, signature)
 
         # Sub-pattern 2c: `returns a(n) <a>B</a>`
         return_pred_match = _RE_RETURN_PREDICATE.match(ret_str)
@@ -674,40 +644,29 @@ def _compile_prose_sentence(
             ret_pred = _require_ref(refs, int(return_pred_match.group(1)), role="result predicate", source_name=source_name, line=line)
             _require_predicate(ret_pred, source_name=source_name, line=line)
             ret_pred_ref = registry.ref_for_lean(ret_pred)
-            for func_symbol in func_symbols:
-                specialized_params, return_type = _specialize_text_params(func_symbol)
-                data_params = [param for param in specialized_params if not is_proof_param(param)]
-                if not data_params:
-                    raise CompileError(
-                        f"Function '{func_symbol.lean_name}' has no explicit input parameters.",
-                        source=source_name,
-                        line=line,
-                    )
-                param0_type = data_params[0].type or in_carrier
-                var0 = _var_for_type(in_carrier)
-                binders = [f"({var0} : {param0_type})"]
-                call_args = [var0]
-                for extra_param in data_params[1:]:
-                    if extra_param.default is not None:
-                        continue
-                    enum_name = _clean_binder_name(extra_param.name)
-                    if enum_name == var0:
-                        enum_name = f"{enum_name}2"
-                    binders.append(f"({enum_name} : {extra_param.type})")
-                    call_args.append(enum_name)
-                if not _is_refined_type_of(param0_type, input_symbol, registry):
-                    binders.append(f"(inputValid : {in_pred_ref} {var0} = true)")
-                fn_ref = registry.ref_for_lean(func_symbol)
-                call_expr = f"{fn_ref} {' '.join(call_args)}"
-                target = f"({call_expr}).val" if _needs_val_unwrap(return_type, ret_pred, registry) else f"({call_expr})"
-                name = explicit_name or (
-                    f"{func_symbol.local_name}_preserves_{_pred_noun_camel(input_symbol)}"
-                    if ret_pred.id == input_symbol.id
-                    else f"{func_symbol.local_name}_returns_{_pred_noun_camel(ret_pred)}"
-                )
-                signature = f"{' '.join(binders)} : {ret_pred_ref} {target} = true"
-                output_theorems.append(make_theorem(name, signature))
-            return output_theorems
+            param0_type = data_params[0].type or in_carrier
+            var0 = _var_for_type(in_carrier)
+            binders = [f"({var0} : {param0_type})"]
+            call_args = [var0]
+            for extra_param in data_params[1:]:
+                if extra_param.default is not None:
+                    continue
+                extra_name = _clean_binder_name(extra_param.name)
+                if extra_name == var0:
+                    extra_name = f"{extra_name}2"
+                binders.append(f"({extra_name} : {extra_param.type})")
+                call_args.append(extra_name)
+            if not _is_refined_type_of(param0_type, input_symbol, registry):
+                binders.append(f"(inputValid : {in_pred_ref} {var0} = true)")
+            call_expr = f"{fn_ref} {' '.join(call_args)}"
+            target = f"({call_expr}).val" if _needs_val_unwrap(return_type, ret_pred, registry) else f"({call_expr})"
+            name = explicit_name or (
+                f"{func_symbol.local_name}_preserves_{_pred_noun_camel(input_symbol)}"
+                if ret_pred.id == input_symbol.id
+                else f"{func_symbol.local_name}_returns_{_pred_noun_camel(ret_pred)}"
+            )
+            signature = f"{' '.join(binders)} : {ret_pred_ref} {target} = true"
+            return make_theorem(name, signature)
 
     # Pattern 3a: Precondition-guarded return preservation
     precond_match = _RE_PRECONDITION.match(tagged)
@@ -725,113 +684,45 @@ def _compile_prose_sentence(
         name = explicit_name or f"{func_symbol.local_name}_returns_{_pred_noun_camel(ret_pred)}"
         binder_str = " ".join(binders)
         signature = (f"{binder_str} : " if binder_str else ": ") + f"{ret_pred_ref} {target} = true"
-        return [make_theorem(name, signature)]
+        return make_theorem(name, signature)
 
-    # Pattern 3b: Unconditional return preservation (`The <a>f1</a>, ... always return a(n) <a>B</a>`)
+    # Pattern 3b: Unconditional return preservation (`[For any <a>T</a>,] [the] <a>f</a> [(for any/all ...)] always returns a(n) <a>B</a>`)
     always_match = _RE_ALWAYS_RETURNS.match(tagged)
     if always_match:
-        fn_indices = [int(ref_idx_str) for ref_idx_str in re.findall(r"@R(\d+)@", always_match.group("fns"))]
-        func_symbols = [
-            _require_ref(refs, idx, role="function", source_name=source_name, line=line)
-            for idx in fn_indices
-        ]
-        for func_symbol in func_symbols:
-            _require_callable(func_symbol, source_name=source_name, line=line)
+        paren_text = always_match.group("paren")
+        if paren_text is not None and _RE_CONDITIONAL_OR_EXCLUSION_WORD.search(paren_text):
+            raise CompileError(
+                f"Parenthetical '({paren_text})' in unconditional return theorem contains conditional or exclusion wording; "
+                "use a conditional theorem pattern or annotate with `lean-name=\"...\" lean-signature=\"...\"`.",
+                source=source_name,
+                line=line,
+            )
+        func_symbol = _require_ref(refs, int(always_match.group("fn_r")), role="function", source_name=source_name, line=line)
+        _require_callable(func_symbol, source_name=source_name, line=line)
         ret_pred = _require_ref(refs, int(always_match.group("ret_r")), role="result predicate", source_name=source_name, line=line)
         _require_predicate(ret_pred, source_name=source_name, line=line)
-        if explicit_name and len(func_symbols) > 1:
-            raise CompileError(
-                "Explicit `lean-name` cannot be applied to a prose theorem that emits multiple Lean theorems; "
-                "omit `lean-name` or split into separate annotated items.",
-                source=source_name,
-                line=line,
-            )
         ret_pred_ref = registry.ref_for_lean(ret_pred)
-        output_theorems = []
-        for func_symbol in func_symbols:
-            specialized_params, return_type = _specialize_text_params(func_symbol)
-            binders, arg_names = _binders_without_defaults(specialized_params)
-            fn_ref = registry.ref_for_lean(func_symbol)
-            call_expr = f"{fn_ref} {' '.join(arg_names)}" if arg_names else fn_ref
-            target = f"({call_expr}).val" if _needs_val_unwrap(return_type, ret_pred, registry) else f"({call_expr})"
-            name = explicit_name or f"{func_symbol.local_name}_returns_{_pred_noun_camel(ret_pred)}"
-            binder_str = " ".join(binders)
-            signature = (f"{binder_str} : " if binder_str else ": ") + f"{ret_pred_ref} {target} = true"
-            output_theorems.append(make_theorem(name, signature))
-        return output_theorems
+        specialized_params, return_type = _specialize_text_params(func_symbol)
+        binders, arg_names = _binders_without_defaults(specialized_params)
+        fn_ref = registry.ref_for_lean(func_symbol)
+        call_expr = f"{fn_ref} {' '.join(arg_names)}" if arg_names else fn_ref
+        target = f"({call_expr}).val" if _needs_val_unwrap(return_type, ret_pred, registry) else f"({call_expr})"
+        name = explicit_name or f"{func_symbol.local_name}_returns_{_pred_noun_camel(ret_pred)}"
+        binder_str = " ".join(binders)
+        signature = (f"{binder_str} : " if binder_str else ": ") + f"{ret_pred_ref} {target} = true"
+        return make_theorem(name, signature)
 
-    # Pattern 4a: Mutual inverses (`<a>f</a> and <a>g</a> are mutual inverses ...`)
-    mutual_inv_match = _RE_MUTUAL_INVERSE.match(tagged)
-    if mutual_inv_match:
-        if explicit_name:
-            raise CompileError(
-                "Explicit `lean-name` cannot be applied to a mutual-inverse theorem that emits two Lean theorems; "
-                "omit `lean-name` or split into separate annotated items.",
-                source=source_name,
-                line=line,
-            )
-        forward_symbol = _require_ref(refs, int(mutual_inv_match.group(1)), role="first inverse function", source_name=source_name, line=line)
-        inverse_symbol = _require_ref(refs, int(mutual_inv_match.group(2)), role="second inverse function", source_name=source_name, line=line)
-        _require_callable(forward_symbol, source_name=source_name, line=line)
-        _require_callable(inverse_symbol, source_name=source_name, line=line)
-
-        def build_roundtrip(outer_symbol: Symbol, inner_symbol: Symbol) -> CompiledTheorem:
-            input_params, _ = _specialize_text_params(inner_symbol)
-            output_params, _ = _specialize_text_params(outer_symbol)
-            in_data = [param for param in input_params if not is_proof_param(param) and param.default is None]
-            in_proofs = [param for param in input_params if is_proof_param(param)]
-            out_data = [param for param in output_params if not is_proof_param(param) and param.default is None]
-            out_proofs = [param for param in output_params if is_proof_param(param)]
-            if len(in_data) != 1 or len(out_data) != 1:
-                raise CompileError(
-                    f"Mutual-inverse prose requires unary functions (ignoring optional/proof params), "
-                    f"got '{inner_symbol.lean_name}' and '{outer_symbol.lean_name}'.",
-                    source=source_name,
-                    line=line,
-                )
-            x_param = in_data[0]
-            input_var_type = x_param.type
-            x_var = _clean_binder_name(x_param.name)
-            binders = [f"({x_var} : {input_var_type})"]
-            in_args = [x_var]
-            for input_param in in_proofs:
-                param_name = _clean_binder_name(input_param.name)
-                param_type = re.sub(rf"\b{re.escape(x_param.name)}\b", x_var, input_param.type)
-                binders.append(f"({param_name} : {param_type})")
-                in_args.append(param_name)
-
-            inner_ref = registry.ref_for_lean(inner_symbol)
-            outer_ref = registry.ref_for_lean(outer_symbol)
-            inner_call = f"{inner_ref} {' '.join(in_args)}"
-            out_args = [f"({inner_call})"]
-
-            out_x_name = out_data[0].name
-            for proof_idx, out_proof in enumerate(out_proofs):
-                expected_prop = re.sub(rf"\b{re.escape(out_x_name)}\b", f"({inner_call})", out_proof.type)
-                expected_template = _normalize_prop_template(expected_prop, x_var)
-                found_witness: _WitnessRecord | None = None
-                for witness in reversed(witnesses):
-                    if witness.arg_type == input_var_type and witness.prop_template == expected_template:
-                        found_witness = witness
-                        break
-                if found_witness is not None:
-                    out_args.append(f"({found_witness.theorem_name} {x_var})")
-                else:
-                    hyp_name = "precondition" if len(out_proofs) == 1 else f"precondition{proof_idx + 1}"
-                    binders.append(f"({hyp_name} : {expected_prop})")
-                    out_args.append(hyp_name)
-
-            theorem_name = f"{outer_symbol.local_name}_inverts_{inner_symbol.local_name}"
-            signature = f"{' '.join(binders)} : {outer_ref} {' '.join(out_args)} = {x_var}"
-            return make_theorem(theorem_name, signature)
-
-        return [build_roundtrip(inverse_symbol, forward_symbol), build_roundtrip(forward_symbol, inverse_symbol)]
-
-    # Pattern 4b: Single-direction left inverse
-    left_inv_match = _RE_LEFT_INVERSE_A.match(tagged) or _RE_LEFT_INVERSE_B.match(tagged)
+    # Pattern 4: Single-direction left inverse (threading input/output proof params and prior witness theorems)
+    left_inv_a_match = _RE_LEFT_INVERSE_A.match(tagged)
+    left_inv_b_match = None if left_inv_a_match is not None else _RE_LEFT_INVERSE_B.match(tagged)
     left_inverse_pair: tuple[int, int] | None = None
-    if left_inv_match is not None:
-        left_inverse_pair = (int(left_inv_match.group(1)), int(left_inv_match.group(2)))
+    left_inverse_qual_pred_idx: int | None = None
+    if left_inv_a_match is not None:
+        left_inverse_pair = (int(left_inv_a_match.group(1)), int(left_inv_a_match.group(2)))
+    elif left_inv_b_match is not None:
+        left_inverse_pair = (int(left_inv_b_match.group(1)), int(left_inv_b_match.group(2)))
+        if left_inv_b_match.group("qual_pred") is not None:
+            left_inverse_qual_pred_idx = int(left_inv_b_match.group("qual_pred"))
     else:
         left_inv_c_match = _RE_LEFT_INVERSE_C.match(tagged)
         if left_inv_c_match is not None:
@@ -847,18 +738,69 @@ def _compile_prose_sentence(
         _require_callable(outer_symbol, source_name=source_name, line=line)
         _require_callable(inner_symbol, source_name=source_name, line=line)
         input_params, _ = _specialize_text_params(inner_symbol)
+        output_params, _ = _specialize_text_params(outer_symbol)
         in_data = [param for param in input_params if not is_proof_param(param) and param.default is None]
-        if len(in_data) != 1:
+        in_proofs = [param for param in input_params if is_proof_param(param)]
+        out_data = [param for param in output_params if not is_proof_param(param) and param.default is None]
+        out_proofs = [param for param in output_params if is_proof_param(param)]
+        if len(in_data) != 1 or len(out_data) != 1:
             raise CompileError(
-                f"Left-inverse prose requires a unary inner function, got '{inner_symbol.lean_name}'.",
+                f"Left-inverse prose requires unary functions (ignoring optional/proof params), "
+                f"got '{inner_symbol.lean_name}' and '{outer_symbol.lean_name}'.",
                 source=source_name,
                 line=line,
             )
-        x_var = _clean_binder_name(in_data[0].name)
-        input_var_type = in_data[0].type
+        if left_inverse_qual_pred_idx is not None:
+            qual_pred_symbol = _require_ref(
+                refs, left_inverse_qual_pred_idx, role="input qualifier predicate", source_name=source_name, line=line
+            )
+            _require_predicate(qual_pred_symbol, source_name=source_name, line=line)
+            qual_pred_names = {qual_pred_symbol.local_name, registry.ref_for_lean(qual_pred_symbol)}
+            if not in_proofs or not any(
+                any(re.search(rf"\b{re.escape(pred_name)}\b", proof_param.type) for pred_name in qual_pred_names)
+                for proof_param in in_proofs
+            ):
+                raise CompileError(
+                    f"Left-inverse qualifier predicate '{qual_pred_symbol.lean_name}' is not reflected in "
+                    f"'{inner_symbol.lean_name}' preconditions; annotate with `lean-name=\"...\" lean-signature=\"...\"`.",
+                    source=source_name,
+                    line=line,
+                )
+        x_param = in_data[0]
+        input_var_type = x_param.type
+        x_var = _clean_binder_name(x_param.name)
+        binders = [f"({x_var} : {input_var_type})"]
+        in_args = [x_var]
+        for input_param in in_proofs:
+            param_name = _clean_binder_name(input_param.name)
+            param_type = re.sub(rf"\b{re.escape(x_param.name)}\b", x_var, input_param.type)
+            binders.append(f"({param_name} : {param_type})")
+            in_args.append(param_name)
+
+        inner_ref = registry.ref_for_lean(inner_symbol)
+        outer_ref = registry.ref_for_lean(outer_symbol)
+        inner_call = f"{inner_ref} {' '.join(in_args)}"
+        out_args = [f"({inner_call})"]
+
+        out_x_name = out_data[0].name
+        for proof_idx, out_proof in enumerate(out_proofs):
+            expected_prop = re.sub(rf"\b{re.escape(out_x_name)}\b", f"({inner_call})", out_proof.type)
+            expected_template = _normalize_prop_template(expected_prop, x_var)
+            found_witness: _WitnessRecord | None = None
+            for witness in reversed(witnesses):
+                if witness.arg_type == input_var_type and witness.prop_template == expected_template:
+                    found_witness = witness
+                    break
+            if found_witness is not None:
+                out_args.append(f"({found_witness.theorem_name} {x_var})")
+            else:
+                hyp_name = "precondition" if len(out_proofs) == 1 else f"precondition{proof_idx + 1}"
+                binders.append(f"({hyp_name} : {expected_prop})")
+                out_args.append(hyp_name)
+
         name = explicit_name or f"{outer_symbol.local_name}_inverts_{inner_symbol.local_name}"
-        signature = f"({x_var} : {input_var_type}) : {registry.ref_for_lean(outer_symbol)} ({registry.ref_for_lean(inner_symbol)} {x_var}) = {x_var}"
-        return [make_theorem(name, signature)]
+        signature = f"{' '.join(binders)} : {outer_ref} {' '.join(out_args)} = {x_var}"
+        return make_theorem(name, signature)
 
     # Pattern 5: Zero-error grammar equivalence
     equiv_match = _RE_ZERO_ERROR_EQUIV.match(tagged)
@@ -866,39 +808,22 @@ def _compile_prose_sentence(
         if equiv_match.group("unique"):
             raise CompileError(
                 "Unique-derivation clause cannot be compiled from prose alone because the derivation type "
-                "is not declared as a compiled symbol; wrap the equivalence clause in `<span lean>` and "
-                "the uniqueness clause in `<span lean-name=\"...\" lean-signature=\"...\">`.",
+                "is not declared as a compiled symbol; split the equivalence and uniqueness statements into "
+                "separate `.theorem` blocks and annotate the uniqueness block with `lean-name=\"...\" lean-signature=\"...\"`.",
                 source=source_name,
                 line=line,
             )
-        if equiv_match.group("parser_r") is not None:
-            parser_symbol = _require_ref(
-                refs, int(equiv_match.group("parser_r")), role="parser", source_name=source_name, line=line
-            )
-        elif prose_ctx.last_parser_symbol is not None:
-            parser_symbol = prose_ctx.last_parser_symbol
-        else:
-            raise CompileError(
-                "Pronoun 'it' in zero-error equivalence theorem has no preceding parser reference in this theorem block.",
-                source=source_name,
-                line=line,
-            )
+        parser_symbol = _require_ref(
+            refs, int(equiv_match.group("parser_r")), role="parser", source_name=source_name, line=line
+        )
         if parser_symbol.effect != "parse":
             raise CompileError(
                 f"Zero-error equivalence requires a `parse`-effect algorithm, but '{parser_symbol.lean_name}' has effect '{parser_symbol.effect}'.",
                 source=source_name,
                 line=line,
             )
-
-        equiv_input_symbol: Symbol | None = None
         if equiv_match.group("in_r") is not None:
-            equiv_input_symbol = _require_ref(refs, int(equiv_match.group("in_r")), role="input type", source_name=source_name, line=line)
-        elif prose_ctx.last_input_symbol is not None:
-            equiv_input_symbol = prose_ctx.last_input_symbol
-
-        prose_ctx.last_parser_symbol = parser_symbol
-        if equiv_input_symbol is not None:
-            prose_ctx.last_input_symbol = equiv_input_symbol
+            _require_ref(refs, int(equiv_match.group("in_r")), role="input type", source_name=source_name, line=line)
 
         grammar_symbol = _require_ref(refs, int(equiv_match.group("gram_r")), role="grammar", source_name=source_name, line=line)
         if grammar_symbol.kind != "grammar":
@@ -965,7 +890,7 @@ def _compile_prose_sentence(
         rhs = f'{source_grammar} = "" ∨ {gram_call}' if equiv_match.group("empty") else gram_call
         name = explicit_name or f"{parser_symbol.local_name}_zero_errors_iff_{_lower_first(grammar_symbol.local_name)}"
         signature = f"(input : {input_type}) : (∃ parsed, {parser_call} = ⟨some parsed, []⟩) ↔ {rhs}"
-        return [make_theorem(name, signature)]
+        return make_theorem(name, signature)
 
     raise CompileError(
         f"Unrecognized opted-in theorem prose: {tagged!r}. "
@@ -973,25 +898,6 @@ def _compile_prose_sentence(
         source=source_name,
         line=line,
     )
-
-
-def _find_annotated_spans(el: Element, non_theorem_ignored: frozenset[str]) -> list[Element]:
-    """Collect descendant `<span>` elements carrying Lean opt-in attributes in document order."""
-    out: list[Element] = []
-
-    def walk(node: Element) -> None:
-        for child in node.children:
-            if not isinstance(child, Element):
-                continue
-            if el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored):
-                continue
-            if child.tag == "span" and el_has_lean_attr(child):
-                out.append(child)
-                continue
-            walk(child)
-
-    walk(el)
-    return out
 
 
 def _validate_required_theorem_id(theorem_el: Element, *, source_name: str) -> str:
@@ -1012,33 +918,92 @@ def _validate_required_theorem_id(theorem_el: Element, *, source_name: str) -> s
     return raw_id
 
 
-def _resolve_item_anchor_id(
-    el: Element,
-    fallback_id: str,
+def _check_no_descendant_lean_opt_in(
+    theorem_el: Element,
+    non_theorem_ignored: frozenset[str],
     *,
     source_name: str,
-    stop_el: Element | None = None,
-) -> str:
-    """Prefer the nearest explicit `id` on `el` (up to `stop_el`), falling back to `fallback_id`."""
-    cur: Element | None = el
-    while cur is not None and cur is not stop_el:
-        raw_id = el_attr(cur, "id")
-        if raw_id is not None:
-            if not raw_id.strip():
+) -> None:
+    """Reject Lean opt-in attributes on strict descendants of a `.theorem` block (one theorem per block)."""
+
+    def walk(node: Element) -> None:
+        for child in node.children:
+            if not isinstance(child, Element):
+                continue
+            if el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored):
+                continue
+            if el_has_lean_attr(child):
+                if child.tag == "var":
+                    # Pure `<var lean-type="...">` is only a type hint, not an opt-in attribute.
+                    extra_attrs = [
+                        attr_name
+                        for attr_name in (child.attrs or {})
+                        if (attr_name in ("data-lean", "lean") or attr_name.startswith(("data-lean-", "lean-")))
+                        and attr_name not in ("data-lean-type", "lean-type", "data-lean-ignore", "lean-ignore")
+                    ] + [
+                        attr_name
+                        for attr_name in (child.rareBs or {})
+                        if (attr_name == "bs-lean" or attr_name.startswith("bs-lean-"))
+                        and attr_name not in ("bs-lean-type", "bs-lean-ignore")
+                    ]
+                    if not extra_attrs:
+                        walk(child)
+                        continue
                 raise CompileError(
-                    "Theorem item 'id' attribute must be non-empty.",
+                    "Lean opt-in attributes are not allowed on descendants of a `.theorem` block; "
+                    "place them directly on the `.theorem` element (one theorem per block).",
                     source=source_name,
-                    line=el_line(cur),
+                    line=el_line(child) or el_line(theorem_el),
                 )
-            if any(ch.isspace() for ch in raw_id):
-                raise CompileError(
-                    f"Theorem item 'id' must not contain whitespace, got '{raw_id}'.",
-                    source=source_name,
-                    line=el_line(cur),
-                )
-            return raw_id
-        cur = cur.parent
-    return fallback_id
+            walk(child)
+
+    walk(theorem_el)
+
+
+def _collect_single_div_item(
+    div_el: Element,
+    non_theorem_ignored: frozenset[str],
+    *,
+    source_name: str,
+) -> Element:
+    """Return the sole non-ignored `<p>` or `<li>` item inside a prose `<div class=theorem>` block."""
+    items: list[Element] = []
+
+    def walk_list(list_el: Element) -> None:
+        for child in list_el.children:
+            if not isinstance(child, Element):
+                continue
+            if el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored):
+                continue
+            if child.tag == "li":
+                items.append(child)
+            elif child.tag in ("ul", "ol"):
+                walk_list(child)
+
+    for child in div_el.children:
+        if not isinstance(child, Element):
+            continue
+        if el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored):
+            continue
+        if child.tag in ("ul", "ol"):
+            walk_list(child)
+        elif child.tag == "p":
+            items.append(child)
+
+    if not items:
+        raise CompileError(
+            "Opted-in `<div class=theorem>` contains no non-ignored `<p>` or `<li>` item.",
+            source=source_name,
+            line=el_line(div_el),
+        )
+    if len(items) > 1:
+        raise CompileError(
+            f"Opted-in `<div class=theorem>` must contain a single `<p>` or `<li>` item (found {len(items)}); "
+            "split multiple theorems into separate `.theorem` blocks.",
+            source=source_name,
+            line=el_line(div_el),
+        )
+    return items[0]
 
 
 def _extract_theorem_prose(block_el: Element, non_theorem_ignored: frozenset[str]) -> str:
@@ -1103,175 +1068,16 @@ def _extract_theorem_prose(block_el: Element, non_theorem_ignored: frozenset[str
     return text.strip()
 
 
-def _compile_theorem_item(
-    el: Element,
-    registry: SymbolRegistry,
-    non_theorem_ignored: frozenset[str],
-    *,
-    source_name: str,
-    namespace: str | None,
-    prose_ctx: _ProseContext,
-    witnesses: list[_WitnessRecord],
-    anchor_id: str,
-    block_prose: str,
-) -> list[CompiledTheorem]:
-    line = el_line(el)
-    raw_name = (el_attr(el, "bs-lean-name") or "").strip()
-    explicit_name = _strip_namespace_prefix(raw_name, namespace) if raw_name else None
-    raw_signature = el_attr(el, "bs-lean-signature")
-
-    if raw_signature is not None:
-        if not explicit_name:
-            raise CompileError(
-                "Theorem item with `lean-signature` requires a `lean-name` attribute.",
-                source=source_name,
-                line=line,
-            )
-        signature = normalize_theorem_signature(raw_signature, source_name=source_name, line=line)
-        return [
-            CompiledTheorem(
-                name=explicit_name,
-                lean_name=bs_lean.qualifyLeanName(explicit_name, namespace),
-                signature=signature,
-                line=line,
-                source_kind="signature",
-                anchor_id=anchor_id,
-                prose=block_prose,
-            )
-        ]
-
-    # If `<p>` or `<li>` contains annotated `<span>` sub-items, compile each `<span>` in order.
-    if el.tag != "span":
-        spans = _find_annotated_spans(el, non_theorem_ignored)
-        if spans:
-            if explicit_name:
-                raise CompileError(
-                    "Do not place `lean-name` on an enclosing theorem item that splits into annotated `<span>` items; "
-                    "put `lean-name` on each `<span>` instead.",
-                    source=source_name,
-                    line=line,
-                )
-            out: list[CompiledTheorem] = []
-            for span_el in spans:
-                span_anchor = _resolve_item_anchor_id(span_el, anchor_id, source_name=source_name, stop_el=el)
-                out.extend(
-                    _compile_theorem_item(
-                        span_el,
-                        registry,
-                        non_theorem_ignored,
-                        source_name=source_name,
-                        namespace=namespace,
-                        prose_ctx=prose_ctx,
-                        witnesses=witnesses,
-                        anchor_id=span_anchor,
-                        block_prose=block_prose,
-                    )
-                )
-            return out
-
-    tokens = tokenize_inline(el, non_theorem_ignored)
-    sentences = _split_sentences(tokens)
-    if not sentences:
-        raise CompileError(
-            "Opted-in theorem item contains no compilable prose or `lean-signature`.",
-            source=source_name,
-            line=line,
-        )
-    if explicit_name and len(sentences) > 1:
-        raise CompileError(
-            "Explicit `lean-name` cannot be applied to a multi-sentence prose theorem; "
-            "omit `lean-name` or wrap each sentence in its own annotated `<span>`.",
-            source=source_name,
-            line=line,
-        )
-    out = []
-    for sentence in sentences:
-        out.extend(
-            _compile_prose_sentence(
-                sentence,
-                registry,
-                source_name=source_name,
-                line=line,
-                namespace=namespace,
-                explicit_name=explicit_name,
-                prose_ctx=prose_ctx,
-                witnesses=witnesses,
-                anchor_id=anchor_id,
-                prose=block_prose,
-            )
-        )
-    return out
-
-
-def _collect_div_theorem_items(
-    div_el: Element,
-    non_theorem_ignored: frozenset[str],
-    *,
-    div_opted_in: bool,
-) -> list[Element]:
-    """Collect theorem sub-items (`<li>` / `<p>`) inside a `<div class=theorem>` block."""
-    list_items: list[Element] = []
-    para_items: list[Element] = []
-
-    def item_is_opted_in(item: Element) -> bool:
-        return el_has_lean_attr(item) or bool(_find_annotated_spans(item, non_theorem_ignored))
-
-    def walk_list(list_el: Element) -> None:
-        for child in list_el.children:
-            if not isinstance(child, Element):
-                continue
-            if el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored):
-                continue
-            if child.tag == "li":
-                if div_opted_in or item_is_opted_in(child):
-                    list_items.append(child)
-            elif child.tag in ("ul", "ol"):
-                walk_list(child)
-
-    for child in div_el.children:
-        if not isinstance(child, Element):
-            continue
-        if el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored):
-            continue
-        if child.tag in ("ul", "ol"):
-            walk_list(child)
-        elif child.tag == "p":
-            para_items.append(child)
-
-    if list_items:
-        # When a `<div class=theorem>` contains a list of theorem items, treat unannotated `<p>`
-        # lead-ins as prose headers unless the `<p>` (or a `<span>` inside it) is explicitly opted in.
-        explicit_paras = [p for p in para_items if item_is_opted_in(p)]
-        wanted_ids = {id(item_el) for item_el in explicit_paras} | {id(item_el) for item_el in list_items}
-        ordered: list[Element] = []
-
-        def gather_ordered(node: Element) -> None:
-            for child in node.children:
-                if not isinstance(child, Element):
-                    continue
-                if id(child) in wanted_ids:
-                    ordered.append(child)
-                elif child.tag in ("ul", "ol"):
-                    gather_ordered(child)
-
-        gather_ordered(div_el)
-        return ordered
-
-    if div_opted_in:
-        return para_items
-    return [p for p in para_items if item_is_opted_in(p)]
-
-
 def compile_theorems(
     root: Element,
-    reg: SymbolRegistry,
+    registry: SymbolRegistry,
     ignored_classes: frozenset[str],
     *,
     theorem_class: str = "theorem",
     source_name: str = "<string>",
     namespace: str | None = None,
 ) -> list[CompiledTheorem]:
-    """Compile all explicitly opted-in `.theorem` blocks in `root` into Lean challenge declarations."""
+    """Compile all explicitly opted-in `.theorem` blocks in `root` into Lean challenge declarations (1 theorem per block)."""
     theorem_classes = frozenset({"theorem", theorem_class.lower()})
     non_theorem_ignored = ignored_classes - theorem_classes
     theorem_els = collect_opted_in_theorems(root, ignored_classes, theorem_class=theorem_class)
@@ -1281,64 +1087,71 @@ def compile_theorems(
 
     for theorem_el in theorem_els:
         container_id = _validate_required_theorem_id(theorem_el, source_name=source_name)
-        prose_context = _ProseContext()
-        if theorem_el.tag == "div" and el_attr(theorem_el, "bs-lean-signature") is None:
-            items = _collect_div_theorem_items(
-                theorem_el,
-                non_theorem_ignored,
-                div_opted_in=el_has_lean_attr(theorem_el),
-            )
-            if not items:
+        _check_no_descendant_lean_opt_in(theorem_el, non_theorem_ignored, source_name=source_name)
+        line = el_line(theorem_el)
+        raw_name = (el_attr(theorem_el, "bs-lean-name") or "").strip()
+        explicit_name = _strip_namespace_prefix(raw_name, namespace) if raw_name else None
+        raw_signature = el_attr(theorem_el, "bs-lean-signature")
+        block_prose = _extract_theorem_prose(theorem_el, non_theorem_ignored)
+
+        if raw_signature is not None:
+            if not explicit_name:
                 raise CompileError(
-                    "Opted-in `<div class=theorem>` contains no non-ignored `<p>` or `<li>` items.",
+                    "Theorem block with `lean-signature` requires a `lean-name` attribute.",
                     source=source_name,
-                    line=el_line(theorem_el),
+                    line=line,
                 )
-            block_theorems: list[CompiledTheorem] = []
-            for item in items:
-                item_anchor = _resolve_item_anchor_id(
-                    item,
-                    container_id,
-                    source_name=source_name,
-                    stop_el=theorem_el,
-                )
-                item_prose = _extract_theorem_prose(item, non_theorem_ignored)
-                block_theorems.extend(
-                    _compile_theorem_item(
-                        item,
-                        reg,
-                        non_theorem_ignored,
-                        source_name=source_name,
-                        namespace=namespace,
-                        prose_ctx=prose_context,
-                        witnesses=witnesses,
-                        anchor_id=item_anchor,
-                        block_prose=item_prose,
-                    )
-                )
+            signature = normalize_theorem_signature(raw_signature, source_name=source_name, line=line)
+            theorem = CompiledTheorem(
+                name=explicit_name,
+                lean_name=bs_lean.qualifyLeanName(explicit_name, namespace),
+                signature=signature,
+                line=line,
+                source_kind="signature",
+                anchor_id=container_id,
+                prose=block_prose,
+            )
         else:
-            block_prose = _extract_theorem_prose(theorem_el, non_theorem_ignored)
-            block_theorems = _compile_theorem_item(
-                theorem_el,
-                reg,
-                non_theorem_ignored,
+            target_el = (
+                _collect_single_div_item(theorem_el, non_theorem_ignored, source_name=source_name)
+                if theorem_el.tag == "div"
+                else theorem_el
+            )
+            tokens = tokenize_inline(target_el, non_theorem_ignored)
+            sentences = _split_sentences(tokens)
+            if not sentences:
+                raise CompileError(
+                    "Opted-in theorem block contains no compilable prose or `lean-signature`.",
+                    source=source_name,
+                    line=line,
+                )
+            if len(sentences) != 1:
+                raise CompileError(
+                    f"Opted-in `.theorem` block must contain a single sentence (found {len(sentences)}); "
+                    "split multiple theorems into separate `.theorem` blocks or annotate with `lean-name` + `lean-signature`.",
+                    source=source_name,
+                    line=line,
+                )
+            theorem = _compile_prose_sentence(
+                sentences[0],
+                registry,
                 source_name=source_name,
+                line=line,
                 namespace=namespace,
-                prose_ctx=prose_context,
+                explicit_name=explicit_name,
                 witnesses=witnesses,
                 anchor_id=container_id,
-                block_prose=block_prose,
+                prose=block_prose,
             )
 
-        for theorem in block_theorems:
-            if theorem.name in seen_names:
-                raise CompileError(
-                    f"Duplicate compiled theorem name '{theorem.name}' (previously defined at line {seen_names[theorem.name]}).",
-                    source=source_name,
-                    line=theorem.line,
-                )
-            seen_names[theorem.name] = theorem.line
-            all_theorems.append(theorem)
+        if theorem.name in seen_names:
+            raise CompileError(
+                f"Duplicate compiled theorem name '{theorem.name}' (previously defined at line {seen_names[theorem.name]}).",
+                source=source_name,
+                line=theorem.line,
+            )
+        seen_names[theorem.name] = theorem.line
+        all_theorems.append(theorem)
 
     return all_theorems
 

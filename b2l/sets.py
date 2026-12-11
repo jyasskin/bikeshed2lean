@@ -16,9 +16,12 @@ from .dom import (
     dfn_names,
     direct_children,
     el_attr,
+    el_has_attr,
+    el_has_lean_attr,
     el_line,
     el_text,
     find_all,
+    is_ignored,
     lean_char,
     lean_str,
     sanitize_ident,
@@ -1445,13 +1448,16 @@ def _invariant_chars_expr(expr: str, lean_type: str, registry: SymbolRegistry) -
     return None
 
 
-def _invariant_type_ref_name(symbol: Symbol, registry: SymbolRegistry) -> str:
+def invariant_type_ref_name(symbol: Symbol, registry: SymbolRegistry) -> str:
     """Render a local type symbol name inside the current namespace."""
     if symbol.manual is None:
         return symbol.local_name
     if registry.namespace and symbol.manual == f"{registry.namespace}.{symbol.local_name}":
         return symbol.local_name
     return registry.ref_for_lean(symbol)
+
+
+_invariant_type_ref_name = invariant_type_ref_name
 
 
 def _is_unary_endomorphism(symbol: Symbol) -> bool:
@@ -1467,6 +1473,158 @@ def _is_unary_endomorphism(symbol: Symbol) -> bool:
     return bool(p_type and symbol.return_type == p_type)
 
 
+@dataclass
+class InvariantGroupItem:
+    """One resolved `<li>` member of a `<dfn lean-invariant>` `<ul>` group."""
+
+    kind: str  # "inline_invariant", "invariant_ref", or "group_ref"
+    line: int
+    invariant_el: Element | None = None
+    group_symbol: Symbol | None = None
+    anchor_id: str = ""
+
+
+def validate_required_invariant_id(invariant_el: Element, *, source: str) -> str:
+    """Ensure a normative `.invariant` element carries a non-empty, whitespace-free `id`."""
+    raw_id = invariant_el.get("id")
+    if raw_id is None or not raw_id.strip():
+        raise CompileError(
+            "Normative `.invariant` element must have a non-empty `id` attribute.",
+            source=source,
+            line=el_line(invariant_el),
+        )
+    if any(ch.isspace() for ch in raw_id):
+        raise CompileError(
+            f"Normative `.invariant` element `id` must not contain whitespace, got {raw_id!r}.",
+            source=source,
+            line=el_line(invariant_el),
+        )
+    return raw_id
+
+
+def _check_no_invariant_descendant_opt_in(
+    invariant_el: Element,
+    ignored_classes: frozenset[str],
+    source: str,
+) -> None:
+    """Reject Lean opt-in attributes on strict descendants of a `.invariant` block (except pure `<var lean-type=...>`)."""
+
+    def walk(node: Element) -> None:
+        for child in node.children:
+            if not isinstance(child, Element):
+                continue
+            if el_has_attr(child, "data-lean-ignore") or is_ignored(child, ignored_classes):
+                continue
+            if el_has_lean_attr(child):
+                lean_keys: set[str] = set()
+                if child.rareBs:
+                    lean_keys.update(
+                        attr_name for attr_name in child.rareBs if attr_name == "bs-lean" or attr_name.startswith("bs-lean-")
+                    )
+                if child.attrs:
+                    lean_keys.update(
+                        attr_name
+                        for attr_name in child.attrs
+                        if attr_name in ("data-lean", "lean") or attr_name.startswith(("data-lean-", "lean-"))
+                    )
+                if not (child.tag == "var" and lean_keys <= {"bs-lean-type", "data-lean-type", "lean-type"}):
+                    raise CompileError(
+                        f"Lean opt-in attributes are not allowed on `<{child.tag}>` inside a `.invariant` block; "
+                        "split multiple invariants into separate `.invariant` blocks.",
+                        source=source,
+                        line=el_line(child) or el_line(invariant_el),
+                    )
+            walk(child)
+
+    walk(invariant_el)
+
+
+def _collect_single_invariant_block_item(
+    block_el: Element,
+    ignored_classes: frozenset[str],
+    source: str,
+) -> Element:
+    """Return the single non-ignored `<p>` or `<li>` inside a `<div class=invariant>` (or block `<li class=invariant>`)."""
+    items: list[Element] = []
+
+    def walk_list(list_el: Element) -> None:
+        for child in list_el.children:
+            if not isinstance(child, Element):
+                continue
+            if el_has_attr(child, "data-lean-ignore") or is_ignored(child, ignored_classes):
+                continue
+            if child.tag == "li":
+                items.append(child)
+            elif child.tag in ("ul", "ol"):
+                walk_list(child)
+
+    for child in block_el.children:
+        if not isinstance(child, Element):
+            continue
+        if el_has_attr(child, "data-lean-ignore") or is_ignored(child, ignored_classes):
+            continue
+        if child.tag in ("ul", "ol"):
+            walk_list(child)
+        elif child.tag == "p":
+            items.append(child)
+
+    if not items:
+        raise CompileError(
+            f"Normative `<{block_el.tag} class=invariant>` contains no non-ignored `<p>` or `<li>` item.",
+            source=source,
+            line=el_line(block_el),
+        )
+    if len(items) > 1:
+        raise CompileError(
+            f"Normative `<{block_el.tag} class=invariant>` must contain a single `<p>` or `<li>` item (found {len(items)}); "
+            "split multiple invariants into separate `.invariant` blocks.",
+            source=source,
+            line=el_line(block_el),
+        )
+    return items[0]
+
+
+def _extract_single_invariant_sentence(
+    invariant_el: Element,
+    ignored_classes: frozenset[str],
+    source: str,
+) -> tuple[str, list[Tok]]:
+    """Validate a `.invariant` element (1 invariant per block) and return `(anchor_id, sentence_tokens)`."""
+    invariant_id = validate_required_invariant_id(invariant_el, source=source)
+    _check_no_invariant_descendant_opt_in(invariant_el, ignored_classes, source=source)
+    line = el_line(invariant_el)
+
+    if invariant_el.tag == "div":
+        target_el = _collect_single_invariant_block_item(invariant_el, ignored_classes, source)
+    elif invariant_el.tag == "li" and any(
+        isinstance(child, Element)
+        and child.tag in ("p", "ul", "ol")
+        and not el_has_attr(child, "data-lean-ignore")
+        and not is_ignored(child, ignored_classes)
+        for child in invariant_el.children
+    ):
+        target_el = _collect_single_invariant_block_item(invariant_el, ignored_classes, source)
+    else:
+        target_el = invariant_el
+
+    raw_tokens = tokenize_inline(target_el, ignored_classes)
+    sentences = _strip_invariant_gloss_and_split_sentences(raw_tokens)
+    if not sentences:
+        raise CompileError(
+            "Normative `.invariant` block contains no compilable prose.",
+            source=source,
+            line=line,
+        )
+    if len(sentences) != 1:
+        raise CompileError(
+            f"Normative `.invariant` block must contain a single sentence (found {len(sentences)}); "
+            "split multiple invariants into separate `.invariant` blocks.",
+            source=source,
+            line=line,
+        )
+    return invariant_id, sentences[0]
+
+
 def _record_invariant_deps(
     invariant_name: str,
     clauses_with_text: list[str],
@@ -1476,7 +1634,8 @@ def _record_invariant_deps(
     trackable = [
         local_symbol.local_name
         for local_symbol in registry.local_symbols.values()
-        if local_symbol.kind in ("set", "predicate", "alias", "lookup-table") and local_symbol.local_name != invariant_name
+        if local_symbol.kind in ("set", "predicate", "alias", "lookup-table", "invariant")
+        and local_symbol.local_name != invariant_name
     ]
     all_deps: list[str] = []
     clause_entries: list[tuple[str, list[str]]] = []
@@ -1495,13 +1654,36 @@ def _record_invariant_deps(
         registry.inv_clause_deps[invariant_name] = clause_entries
 
 
+def invariant_subject_tokens(invariant_el: Element, ignored_classes: frozenset[str]) -> list[Tok]:
+    """Collect inline tokens from `invariant_el` (descending into `<p>`/`<li>` for `<div class=invariant>` or block `<li>`)."""
+    if invariant_el.tag in ("div", "li"):
+        block_children = [
+            child
+            for child in invariant_el.children
+            if isinstance(child, Element)
+            and child.tag in ("p", "ul", "ol")
+            and not el_has_attr(child, "data-lean-ignore")
+            and not is_ignored(child, ignored_classes)
+        ]
+        if block_children:
+            tokens: list[Tok] = []
+            for child in block_children:
+                if child.tag == "p":
+                    tokens.extend(tokenize_inline(child, ignored_classes))
+                else:
+                    for li in find_all(child, "li", ignored_classes):
+                        tokens.extend(tokenize_inline(li, ignored_classes))
+            return tokens
+    return tokenize_inline(invariant_el, ignored_classes)
+
+
 def find_invariant_subject(
     invariant_el: Element,
     registry: SymbolRegistry,
     ignored_classes: frozenset[str],
 ) -> Symbol | None:
     """Identify the local `struct` or `sum` (including manual sum) `Symbol` referenced as the subject of a `.invariant` block."""
-    tokens = tokenize_inline(invariant_el, ignored_classes)
+    tokens = invariant_subject_tokens(invariant_el, ignored_classes)
     line = el_line(invariant_el)
     for token in tokens:
         if token.kind != "ref":
@@ -1611,6 +1793,68 @@ def _split_sum_variant_clauses(tokens: list[Tok]) -> list[list[Tok]]:
     return clauses
 
 
+def _compile_sum_invariant_sentence(
+    sentence: list[Tok],
+    sum_symbol: Symbol,
+    registry: SymbolRegistry,
+    line: int,
+    source: str,
+) -> tuple[str, list[str]]:
+    """Compile one single-sentence sum-variant invariant into `(ctor_name, [clause_props])`."""
+    var_idx: int | None = None
+    matched_ctor: CtorSpec | None = None
+    for idx, token in enumerate(sentence):
+        if token.kind != "ref":
+            continue
+        resolved_symbol = registry.resolve_token(token, line, required=False)
+        if resolved_symbol is None:
+            continue
+        parent_symbol = registry.find_sum_parent_for_variant(resolved_symbol)
+        if parent_symbol is not None and parent_symbol[0].id == sum_symbol.id:
+            var_idx = idx
+            matched_ctor = parent_symbol[1]
+            break
+    if var_idx is None or matched_ctor is None:
+        raise CompileError(
+            f"Sum invariant block does not reference a variant of '{sum_symbol.local_name}': {tokens_to_str(sentence)}",
+            source=source,
+            line=line,
+        )
+
+    payload_type = matched_ctor.payload_type or ""
+    var_name = "payload"
+    after_var = sentence[var_idx + 1 :]
+    compiled_clauses = [
+        _compile_sum_variant_clause(clause_tokens, var_name, payload_type, registry, line, source, sum_symbol.local_name)
+        for clause_tokens in _split_sum_variant_clauses(after_var)
+    ]
+    return matched_ctor.ctor, compiled_clauses
+
+
+def _emit_sum_match_arms(
+    ctors: list[CtorSpec],
+    ctor_clauses: dict[str, list[str]],
+    *,
+    indent: str = "  ",
+) -> list[str]:
+    """Render exhaustive pattern-matching arms for a sum-type invariant."""
+    arms: list[str] = []
+    if ctors:
+        for ctor in ctors:
+            clauses = ctor_clauses.get(ctor.ctor)
+            if clauses:
+                pattern = f".{ctor.ctor} payload" if ctor.payload_type else f".{ctor.ctor}"
+                arms.append(f"{indent}| {pattern} => {' ∧ '.join(clauses)}")
+            else:
+                pattern = f".{ctor.ctor} _" if ctor.payload_type else f".{ctor.ctor}"
+                arms.append(f"{indent}| {pattern} => True")
+    else:
+        for ctor_name, clauses in ctor_clauses.items():
+            arms.append(f"{indent}| .{ctor_name} payload => {' ∧ '.join(clauses)}")
+        arms.append(f"{indent}| _ => True")
+    return arms
+
+
 def compile_sum_invariant(
     invariant_els: list[Element],
     sum_symbol: Symbol,
@@ -1623,62 +1867,27 @@ def compile_sum_invariant(
     ctors = sum_symbol.ctors or []
     ctor_clauses: dict[str, list[str]] = {}
     all_clause_strs: list[str] = []
+    anchor_ids: list[str] = []
 
     for invariant_el in invariant_els:
         line = el_line(invariant_el)
-        raw_tokens = tokenize_inline(invariant_el, ignored_classes)
-        for sentence in _strip_invariant_gloss_and_split_sentences(raw_tokens):
-            # Locate the variant `<ref>` belonging to `sum_sym`
-            var_idx: int | None = None
-            matched_ctor: CtorSpec | None = None
-            for idx, token in enumerate(sentence):
-                if token.kind != "ref":
-                    continue
-                resolved_symbol = registry.resolve_token(token, line, required=False)
-                if resolved_symbol is None:
-                    continue
-                parent_symbol = registry.find_sum_parent_for_variant(resolved_symbol)
-                if parent_symbol is not None and parent_symbol[0].id == sum_symbol.id:
-                    var_idx = idx
-                    matched_ctor = parent_symbol[1]
-                    break
-            if var_idx is None or matched_ctor is None:
-                raise CompileError(
-                    f"Sum invariant block does not reference a variant of '{sum_symbol.local_name}': {tokens_to_str(sentence)}",
-                    source=source,
-                    line=line,
-                )
-
-            payload_type = matched_ctor.payload_type or ""
-            var_name = "payload"
-            after_var = sentence[var_idx + 1 :]
-            for clause_tokens in _split_sum_variant_clauses(after_var):
-                clause_prop = _compile_sum_variant_clause(clause_tokens, var_name, payload_type, registry, line, source, sum_symbol.local_name)
-                ctor_clauses.setdefault(matched_ctor.ctor, []).append(clause_prop)
-                all_clause_strs.append(clause_prop)
+        invariant_id, sentence = _extract_single_invariant_sentence(invariant_el, ignored_classes, source)
+        anchor_ids.append(invariant_id)
+        ctor_name, clause_props = _compile_sum_invariant_sentence(sentence, sum_symbol, registry, line, source)
+        ctor_clauses.setdefault(ctor_name, []).extend(clause_props)
+        all_clause_strs.extend(clause_props)
 
     invariant_name = f"{sum_symbol.local_name}.Invariant"
     sum_symbol.invariant_fn = invariant_name
     sum_type = _invariant_type_ref_name(sum_symbol, registry)
     _record_invariant_deps(invariant_name, all_clause_strs, registry)
+    anchors_str = ", ".join(f"`#{anchor_id}`" for anchor_id in anchor_ids)
 
     out = [
-        f"/-- Well-formedness invariant for `{sum_symbol.local_name}`, compiled from `{source}`:L{first_line}. -/",
+        f"/-- Well-formedness invariant for `{sum_symbol.local_name}`, compiled from `{source}`:L{first_line} ({anchors_str}). -/",
         f"def {invariant_name} : {sum_type} → Prop",
+        *_emit_sum_match_arms(ctors, ctor_clauses),
     ]
-    if ctors:
-        for ctor in ctors:
-            cls = ctor_clauses.get(ctor.ctor)
-            if cls:
-                pat = f".{ctor.ctor} payload" if ctor.payload_type else f".{ctor.ctor}"
-                out.append(f"  | {pat} => {' ∧ '.join(cls)}")
-            else:
-                pat = f".{ctor.ctor} _" if ctor.payload_type else f".{ctor.ctor}"
-                out.append(f"  | {pat} => True")
-    else:
-        for ctor_name, cls in ctor_clauses.items():
-            out.append(f"  | .{ctor_name} payload => {' ∧ '.join(cls)}")
-        out.append("  | _ => True")
     return out
 
 
@@ -2069,27 +2278,45 @@ def _compile_struct_invariant_clause(
     rest_text = " ".join(token.val.lower() for token in rest if token.kind == "text").strip()
     rest_refs = [token for token in rest if token.kind == "ref"]
 
-    # 2. Form V1: `satisfies [the] <Type-ref>['s] invariant(s)`
-    if re.search(r"\bsatisfies\b", rest_text) and re.search(r"\binvariants?\b", rest_text) and len(rest_refs) == 1:
+    # 2. Form V1: `satisfies [the] <invariant-group-ref>` OR `satisfies [the] <Type-ref>['s] invariant(s)`
+    if re.search(r"\bsatisfies\b", rest_text) and len(rest_refs) == 1:
         target_symbol = registry.resolve_token(rest_refs[0], line, required=False)
-        if target_symbol is not None and target_symbol.invariant_fn:
-            # Resolve `it` to the subject whose type (or Option inner type) matches `tsym`
-            eff_subjects = subjects
-            if saw_it:
+        invariant_fn: str | None = None
+        invariant_subject_local: str | None = None
+        if target_symbol is not None and target_symbol.kind == "invariant" and re.fullmatch(r"satisfies(?:\s+the)?", rest_text):
+            invariant_fn = registry.ref_for_lean(target_symbol)
+            subject_meta = (target_symbol.unit_meta or {}).get("inv_subject_type")
+            if isinstance(subject_meta, str) and subject_meta:
+                invariant_subject_local = subject_meta.split(".")[-1]
+            elif target_symbol.params:
+                explicit_param_list = explicit_params(target_symbol.params)
+                if explicit_param_list and explicit_param_list[0].type:
+                    invariant_subject_local = explicit_param_list[0].type.split(".")[-1]
+        elif (
+            target_symbol is not None
+            and target_symbol.invariant_fn
+            and re.search(r"\binvariants?\b", rest_text)
+        ):
+            invariant_fn = target_symbol.invariant_fn
+            invariant_subject_local = target_symbol.local_name
+        if invariant_fn is not None:
+            # Resolve `it` to the subject whose type (or Option inner type) matches `invariant_subject_local`
+            effective_subjects = subjects
+            if saw_it and invariant_subject_local:
                 matching = [
                     (expr, lean_type)
                     for expr, lean_type in subjects
-                    if (lean_type[7:].strip() if lean_type.startswith("Option ") else lean_type).split(".")[-1] == target_symbol.local_name
+                    if (lean_type[7:].strip() if lean_type.startswith("Option ") else lean_type).split(".")[-1] == invariant_subject_local
                 ]
                 if matching:
-                    eff_subjects = matching
+                    effective_subjects = matching
             out_props: list[str] = []
-            for lhs_expr, lhs_type in eff_subjects:
+            for lhs_expr, lhs_type in effective_subjects:
                 if lhs_type.startswith("Option "):
-                    out_props.append(f"Option.elim {lhs_expr} True {target_symbol.invariant_fn}")
+                    out_props.append(f"Option.elim {lhs_expr} True {invariant_fn}")
                 else:
-                    out_props.append(f"{target_symbol.invariant_fn} {lhs_expr}")
-            return out_props, eff_subjects
+                    out_props.append(f"{invariant_fn} {lhs_expr}")
+            return out_props, effective_subjects
 
     # 3. Form V2: `[does not | never] (satisfy|satisfies|have|has) [a|an] <pred-ref>` OR bare verb-phrase `<pred-ref>`
     if len(rest_refs) == 1 and not any(token.kind in ("var", "code", "cp", "byte") for token in rest):
@@ -2253,7 +2480,7 @@ def _compile_struct_invariant_copula_rhs(
                             return f"{lhs_cmp} ≠ {rhs_cmp}" if negated else f"{lhs_cmp} = {rhs_cmp}"
                 break
 
-    # 4e. Sum-variant membership (`Option <Sum>` or `<Sum>`)
+    # 4e. Sum-variant membership (`Option <Sum>` or `<Sum>`), optionally with `non-empty` on a single list variant
     is_opt = lhs_type.startswith("Option ")
     inner_type = lhs_type[7:].strip() if is_opt else lhs_type
     sum_symbol = registry.find_sum_type(inner_type)
@@ -2261,6 +2488,15 @@ def _compile_struct_invariant_copula_rhs(
         matched_variants = _match_sum_variants(rhs_tokens, sum_symbol, registry, line)
         if matched_variants is not None:
             return _emit_sum_variant_prop(lhs_expr, is_opt, sum_symbol, matched_variants, negated)
+        non_empty_ctor = _match_non_empty_list_sum_variant(rhs_tokens, sum_symbol, registry, line)
+        if non_empty_ctor is not None:
+            if negated:
+                if is_opt:
+                    return f"(∀ items, {lhs_expr} = some (.{non_empty_ctor.ctor} items) → items = [])"
+                return f"(∀ items, {lhs_expr} = .{non_empty_ctor.ctor} items → items = [])"
+            if is_opt:
+                return f"(∃ items, {lhs_expr} = some (.{non_empty_ctor.ctor} items) ∧ items ≠ [])"
+            return f"(∃ items, {lhs_expr} = .{non_empty_ctor.ctor} items ∧ items ≠ [])"
 
     # 4f. `[a(n)] [<transform-ref>] <grammar-or-pred-ref>`
     pred_prop = _compile_invariant_rhs_pred_or_transform(lhs_expr, lhs_type, rhs_tokens, negated, registry, line)
@@ -2280,6 +2516,149 @@ def _compile_struct_invariant_copula_rhs(
     return f"{bcond} = true"
 
 
+def _match_non_empty_list_sum_variant(
+    rhs_tokens: list[Tok],
+    sum_symbol: Symbol,
+    registry: SymbolRegistry,
+    line: int,
+) -> CtorSpec | None:
+    """Match `[a|an|the] non-empty <list-bearing sum variant>` and return its `CtorSpec`."""
+    saw_non_empty = False
+    stripped_tokens: list[Tok] = []
+    for token in rhs_tokens:
+        if token.kind == "text" and re.search(r"\bnon-?empty\b", token.val, flags=re.I):
+            saw_non_empty = True
+            cleaned = re.sub(r"\bnon-?empty\b", " ", token.val, flags=re.I)
+            if cleaned.strip():
+                stripped_tokens.append(Tok("text", cleaned))
+        else:
+            stripped_tokens.append(token)
+    if not saw_non_empty:
+        return None
+    matched = _match_sum_variants(stripped_tokens, sum_symbol, registry, line)
+    if matched is None or len(matched) != 1:
+        return None
+    ctor = matched[0]
+    if ctor.is_list or (ctor.payload_type or "").startswith("List "):
+        return ctor
+    return None
+
+
+def _compile_struct_invariant_sentence(
+    tokens: list[Tok],
+    struct_symbol: Symbol,
+    field_by_name: dict[str, FieldSpec],
+    registry: SymbolRegistry,
+    expr_compiler: Any,
+    env: dict[str, str],
+    line: int,
+    source: str,
+) -> str:
+    """Compile one single-sentence struct invariant into a Lean `Prop` string."""
+    # Form 1: Conditional `If <antecedent>, [then] <consequent>`
+    if tokens[0].kind == "text" and re.match(r"^if\b", tokens[0].val.strip(), flags=re.I):
+        first_remaining = re.sub(r"^if\b", "", tokens[0].val.strip(), count=1, flags=re.I).strip()
+        body_tokens = ([Tok("text", first_remaining)] if first_remaining else []) + tokens[1:]
+        # Split at the first comma separating antecedent and consequent
+        comma_split: tuple[list[Tok], list[Tok]] | None = None
+        for idx, token in enumerate(body_tokens):
+            if token.kind == "text" and "," in token.val:
+                ctor_pos = token.val.find(",")
+                pre = token.val[:ctor_pos].strip()
+                post = re.sub(r"^then\b", "", token.val[ctor_pos + 1 :].strip(), count=1, flags=re.I).strip()
+                antecedent_part = body_tokens[:idx] + ([Tok("text", pre)] if pre else [])
+                cons_part = ([Tok("text", post)] if post else []) + body_tokens[idx + 1 :]
+                comma_split = (antecedent_part, cons_part)
+                break
+        if comma_split is None:
+            raise CompileError(
+                f"Conditional invariant missing comma between antecedent and consequent: {tokens_to_str(tokens)}",
+                source=source,
+                line=line,
+            )
+        antecedent_part, cons_part = comma_split
+        antecedent_props, antecedent_subjects = _compile_struct_invariant_clause(
+            antecedent_part, [("record", struct_symbol.local_name)], struct_symbol, field_by_name, registry, expr_compiler, env, line, source
+        )
+        cons_parts = _split_invariant_conjuncts(cons_part, struct_symbol, registry, line)
+        # Idiomatic collapse: `If a S's f is non-null, it satisfies the T invariants` -> `Option.elim u.f True T.Invariant`
+        if (
+            len(antecedent_props) == 1
+            and antecedent_props[0].endswith(".isSome = true")
+            and len(antecedent_subjects) == 1
+            and antecedent_subjects[0][1].startswith("Option ")
+            and len(cons_parts) == 1
+        ):
+            clause_props, _ = _compile_struct_invariant_clause(
+                cons_parts[0], antecedent_subjects, struct_symbol, field_by_name, registry, expr_compiler, env, line, source
+            )
+            if len(clause_props) == 1 and clause_props[0].startswith(f"Option.elim {antecedent_subjects[0][0]} True "):
+                return clause_props[0]
+        consequent_props: list[str] = []
+        current_subjects = antecedent_subjects
+        for consequent_part in cons_parts:
+            component_props, current_subjects = _compile_struct_invariant_clause(
+                consequent_part, current_subjects, struct_symbol, field_by_name, registry, expr_compiler, env, line, source
+            )
+            consequent_props.extend(component_props)
+        hypothesis_prop = " ∧ ".join(antecedent_props)
+        conclusion_prop = " ∧ ".join(consequent_props)
+        return f"({hypothesis_prop} → {conclusion_prop})"
+
+    # Form 2: Declarative `[A|An|The] [<mod-pred>...] <Struct>['s <field>...] <predicate-list>`
+    subject_idx = next(
+        (
+            i
+            for i, token in enumerate(tokens)
+            if token.kind == "ref"
+            and (resolved_symbol := registry.resolve_token(token, line, required=False)) is not None
+            and resolved_symbol.id == struct_symbol.id
+        ),
+        None,
+    )
+    if subject_idx is None:
+        raise CompileError(
+            f"Invariant block does not reference subject struct '{struct_symbol.local_name}': {tokens_to_str(tokens)}",
+            source=source,
+            line=line,
+        )
+
+    hyp_conds: list[str] = []
+    for index_part, token in enumerate(tokens[:subject_idx]):
+        if token.kind == "ref":
+            pred_symbol = registry.resolve_token(token, line, required=False)
+            if pred_symbol is not None and pred_symbol.kind in ("predicate", "alias", "set"):
+                pred_fn = registry.ref_for_lean(pred_symbol)
+                negated_modifier = (
+                    index_part > 0
+                    and tokens[index_part - 1].kind == "text"
+                    and bool(re.search(r"(?:\bnot\s*$|\bnon-\s*$)", tokens[index_part - 1].val, flags=re.I))
+                )
+                hyp_conds.append(f"{pred_fn} record = {'false' if negated_modifier else 'true'}")
+
+    # Extract optional possessive field(s) right after `<Struct>`
+    field_extract = _extract_leading_fields(tokens[subject_idx:], struct_symbol, field_by_name, registry, line)
+    if field_extract is not None:
+        init_subjects, pred_tokens = field_extract
+    else:
+        init_subjects = [("record", struct_symbol.local_name)]
+        pred_tokens = tokens[subject_idx + 1 :]
+
+    pred_parts = _split_invariant_conjuncts(pred_tokens, struct_symbol, registry, line)
+    conclusion_props: list[str] = []
+    current_subjects = init_subjects
+    for pred_part in pred_parts:
+        pred_part_props, current_subjects = _compile_struct_invariant_clause(
+            pred_part, current_subjects, struct_symbol, field_by_name, registry, expr_compiler, env, line, source
+        )
+        conclusion_props.extend(pred_part_props)
+
+    conclusion_prop = " ∧ ".join(conclusion_props)
+    if hyp_conds:
+        return f"({' ∧ '.join(hyp_conds)} → {conclusion_prop})"
+    return conclusion_prop
+
+
 def compile_struct_invariant(
     invariant_els: list[Element],
     struct_symbol: Symbol,
@@ -2292,128 +2671,144 @@ def compile_struct_invariant(
 
     expr_compiler = ExprCompiler(registry, source)
     clauses: list[str] = []
+    anchor_ids: list[str] = []
     first_line = el_line(invariant_els[0])
     field_by_name = {field.name: field for field in (struct_symbol.fields or [])}
     env = {"record": "record", "_ty_record": struct_symbol.local_name}
 
     for invariant_el in invariant_els:
         line = el_line(invariant_el)
-        raw_tokens = tokenize_inline(invariant_el, ignored_classes)
-        for tokens in _strip_invariant_gloss_and_split_sentences(raw_tokens):
-            # Form 1: Conditional `If <antecedent>, [then] <consequent>`
-            if tokens[0].kind == "text" and re.match(r"^if\b", tokens[0].val.strip(), flags=re.I):
-                first_remaining = re.sub(r"^if\b", "", tokens[0].val.strip(), count=1, flags=re.I).strip()
-                body_tokens = ([Tok("text", first_remaining)] if first_remaining else []) + tokens[1:]
-                # Split at the first comma separating antecedent and consequent
-                comma_split: tuple[list[Tok], list[Tok]] | None = None
-                for idx, token in enumerate(body_tokens):
-                    if token.kind == "text" and "," in token.val:
-                        ctor_pos = token.val.find(",")
-                        pre = token.val[:ctor_pos].strip()
-                        post = re.sub(r"^then\b", "", token.val[ctor_pos + 1 :].strip(), count=1, flags=re.I).strip()
-                        antecedent_part = body_tokens[:idx] + ([Tok("text", pre)] if pre else [])
-                        cons_part = ([Tok("text", post)] if post else []) + body_tokens[idx + 1 :]
-                        comma_split = (antecedent_part, cons_part)
-                        break
-                if comma_split is None:
-                    raise CompileError(
-                        f"Conditional invariant missing comma between antecedent and consequent: {tokens_to_str(tokens)}",
-                        source=source,
-                        line=line,
-                    )
-                antecedent_part, cons_part = comma_split
-                antecedent_props, antecedent_subjects = _compile_struct_invariant_clause(
-                    antecedent_part, [("record", struct_symbol.local_name)], struct_symbol, field_by_name, registry, expr_compiler, env, line, source
-                )
-                cons_parts = _split_invariant_conjuncts(cons_part, struct_symbol, registry, line)
-                # Idiomatic collapse: `If a S's f is non-null, it satisfies the T invariants` -> `Option.elim u.f True T.Invariant`
-                if (
-                    len(antecedent_props) == 1
-                    and antecedent_props[0].endswith(".isSome = true")
-                    and len(antecedent_subjects) == 1
-                    and antecedent_subjects[0][1].startswith("Option ")
-                    and len(cons_parts) == 1
-                ):
-                    clause_props, _ = _compile_struct_invariant_clause(
-                        cons_parts[0], antecedent_subjects, struct_symbol, field_by_name, registry, expr_compiler, env, line, source
-                    )
-                    if len(clause_props) == 1 and clause_props[0].startswith(f"Option.elim {antecedent_subjects[0][0]} True "):
-                        clauses.append(clause_props[0])
-                        continue
-                cons_props: list[str] = []
-                cur_subjs = antecedent_subjects
-                for code_point in cons_parts:
-                    component_props, cur_subjs = _compile_struct_invariant_clause(
-                        code_point, cur_subjs, struct_symbol, field_by_name, registry, expr_compiler, env, line, source
-                    )
-                    cons_props.extend(component_props)
-                hyp_s = " ∧ ".join(antecedent_props)
-                concl_s = " ∧ ".join(cons_props)
-                clauses.append(f"({hyp_s} → {concl_s})")
-                continue
-
-            # Form 2: Declarative `[A|An|The] [<mod-pred>...] <Struct>['s <field>...] <predicate-list>`
-            subject_idx = next(
-                (
-                    i
-                    for i, token in enumerate(tokens)
-                    if token.kind == "ref"
-                    and (resolved_symbol := registry.resolve_token(token, line, required=False)) is not None
-                    and resolved_symbol.id == struct_symbol.id
-                ),
-                None,
+        invariant_id, sentence = _extract_single_invariant_sentence(invariant_el, ignored_classes, source)
+        anchor_ids.append(invariant_id)
+        clauses.append(
+            _compile_struct_invariant_sentence(
+                sentence, struct_symbol, field_by_name, registry, expr_compiler, env, line, source
             )
-            if subject_idx is None:
-                raise CompileError(
-                    f"Invariant block does not reference subject struct '{struct_symbol.local_name}': {tokens_to_str(tokens)}",
-                    source=source,
-                    line=line,
-                )
-
-            hyp_conds: list[str] = []
-            for index_part, token in enumerate(tokens[:subject_idx]):
-                if token.kind == "ref":
-                    pred_symbol = registry.resolve_token(token, line, required=False)
-                    if pred_symbol is not None and pred_symbol.kind in ("predicate", "alias", "set"):
-                        pred_fn = registry.ref_for_lean(pred_symbol)
-                        negated_modifier = (
-                            index_part > 0
-                            and tokens[index_part - 1].kind == "text"
-                            and bool(re.search(r"(?:\bnot\s*$|\bnon-\s*$)", tokens[index_part - 1].val, flags=re.I))
-                        )
-                        hyp_conds.append(f"{pred_fn} record = {'false' if negated_modifier else 'true'}")
-
-            # Extract optional possessive field(s) right after `<Struct>`
-            field_extract = _extract_leading_fields(tokens[subject_idx:], struct_symbol, field_by_name, registry, line)
-            if field_extract is not None:
-                init_subjs, pred_tokens = field_extract
-            else:
-                init_subjs = [("record", struct_symbol.local_name)]
-                pred_tokens = tokens[subject_idx + 1 :]
-
-            pred_parts = _split_invariant_conjuncts(pred_tokens, struct_symbol, registry, line)
-            concl_props: list[str] = []
-            cur_subjs = init_subjs
-            for pred_part in pred_parts:
-                pred_part_props, cur_subjs = _compile_struct_invariant_clause(
-                    pred_part, cur_subjs, struct_symbol, field_by_name, registry, expr_compiler, env, line, source
-                )
-                concl_props.extend(pred_part_props)
-
-            concl_s = " ∧ ".join(concl_props)
-            if hyp_conds:
-                clauses.append(f"({' ∧ '.join(hyp_conds)} → {concl_s})")
-            else:
-                clauses.append(concl_s)
+        )
 
     invariant_name = f"{struct_symbol.local_name}.Invariant"
     struct_symbol.invariant_fn = invariant_name
     body = " ∧ ".join(clauses)
     _record_invariant_deps(invariant_name, clauses, registry)
+    anchors_str = ", ".join(f"`#{anchor_id}`" for anchor_id in anchor_ids)
     return [
-        f"/-- Well-formedness invariant for `{struct_symbol.local_name}`, compiled from `{source}`:L{first_line}. -/",
+        f"/-- Well-formedness invariant for `{struct_symbol.local_name}`, compiled from `{source}`:L{first_line} ({anchors_str}). -/",
         f"def {invariant_name} (record : {struct_symbol.local_name}) : Prop :=",
         f"  {body}",
+    ]
+
+
+def compile_invariant_group(
+    items: list[InvariantGroupItem],
+    group_symbol: Symbol,
+    subject_symbol: Symbol,
+    registry: SymbolRegistry,
+    ignored_classes: frozenset[str],
+    source: str,
+    *,
+    group_line: int,
+) -> list[str]:
+    """Compile a `<dfn lean-invariant>` + `<ul>` group for a `struct` or `sum` type into a Lean `Prop` definition."""
+    invariant_name = group_symbol.local_name
+    subject_type = _invariant_type_ref_name(subject_symbol, registry)
+    if not items:
+        raise CompileError(
+            f"Invariant group `{invariant_name}` has no invariant items.",
+            source=source,
+            line=group_line,
+        )
+
+    if subject_symbol.kind == "struct":
+        from .expr import ExprCompiler
+
+        expr_compiler = ExprCompiler(registry, source)
+        field_by_name = {field.name: field for field in (subject_symbol.fields or [])}
+        env = {"record": "record", "_ty_record": subject_symbol.local_name}
+        clauses: list[str] = []
+        source_anchors: list[str] = []
+
+        for item in items:
+            if item.kind == "group_ref":
+                assert item.group_symbol is not None
+                ref_fn = registry.ref_for_lean(item.group_symbol)
+                clauses.append(f"{ref_fn} record")
+                source_anchors.append(f"#{item.anchor_id}")
+            else:
+                assert item.invariant_el is not None
+                invariant_id, sentence = _extract_single_invariant_sentence(item.invariant_el, ignored_classes, source)
+                clause_prop = _compile_struct_invariant_sentence(
+                    sentence,
+                    subject_symbol,
+                    field_by_name,
+                    registry,
+                    expr_compiler,
+                    env,
+                    el_line(item.invariant_el),
+                    source,
+                )
+                clauses.append(clause_prop)
+                source_anchors.append(f"#{invariant_id}")
+
+        body = " ∧ ".join(clauses)
+        _record_invariant_deps(invariant_name, clauses, registry)
+        anchors_str = ", ".join(f"`{anchor}`" for anchor in source_anchors)
+        return [
+            f"/-- Invariant `{invariant_name}` for `{subject_symbol.local_name}`, compiled from `{source}`:L{group_line} (`#{group_symbol.id}`; clauses: {anchors_str}). -/",
+            f"def {invariant_name} (record : {subject_type}) : Prop :=",
+            f"  {body}",
+        ]
+
+    # Sum-type invariant group
+    ctors = subject_symbol.ctors or []
+    ctor_clauses: dict[str, list[str]] = {}
+    group_ref_calls: list[str] = []
+    all_clause_strs: list[str] = []
+    source_anchors = []
+
+    for item in items:
+        if item.kind == "group_ref":
+            assert item.group_symbol is not None
+            ref_fn = registry.ref_for_lean(item.group_symbol)
+            call_expr = f"{ref_fn} value"
+            group_ref_calls.append(call_expr)
+            all_clause_strs.append(call_expr)
+            source_anchors.append(f"#{item.anchor_id}")
+        else:
+            assert item.invariant_el is not None
+            invariant_id, sentence = _extract_single_invariant_sentence(item.invariant_el, ignored_classes, source)
+            ctor_name, clause_props = _compile_sum_invariant_sentence(
+                sentence, subject_symbol, registry, el_line(item.invariant_el), source
+            )
+            ctor_clauses.setdefault(ctor_name, []).extend(clause_props)
+            all_clause_strs.extend(clause_props)
+            source_anchors.append(f"#{invariant_id}")
+
+    _record_invariant_deps(invariant_name, all_clause_strs, registry)
+    anchors_str = ", ".join(f"`{anchor}`" for anchor in source_anchors)
+    doc_line = (
+        f"/-- Invariant `{invariant_name}` for `{subject_symbol.local_name}`, "
+        f"compiled from `{source}`:L{group_line} (`#{group_symbol.id}`; clauses: {anchors_str}). -/"
+    )
+
+    if not group_ref_calls:
+        return [
+            doc_line,
+            f"def {invariant_name} : {subject_type} → Prop",
+            *_emit_sum_match_arms(ctors, ctor_clauses),
+        ]
+    if not ctor_clauses:
+        return [
+            doc_line,
+            f"def {invariant_name} (value : {subject_type}) : Prop :=",
+            f"  {' ∧ '.join(group_ref_calls)}",
+        ]
+    return [
+        doc_line,
+        f"def {invariant_name} (value : {subject_type}) : Prop :=",
+        f"  {' ∧ '.join(group_ref_calls)} ∧",
+        "  (match value with",
+        *_emit_sum_match_arms(ctors, ctor_clauses, indent="  "),
+        "  )",
     ]
 
 

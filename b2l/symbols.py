@@ -253,10 +253,13 @@ def format_params_signature(params: list[ParamSpec]) -> str:
 
 
 def is_proof_param(param: ParamSpec) -> bool:
-    """Return True iff `p` is an explicit `Prop`/equality proof parameter (e.g. `(h : xs.all p = true)`)."""
+    """Return True iff `param` is an explicit `Prop`/equality proof parameter (e.g. `(h : xs.all p = true)`)."""
     if param.implicit or param.instance or not param.type:
         return False
-    return any(token in param.type for token in ("=", "≠", "≤", "≥", "∀", "∃", "∨", "∧", "¬", ".Invariant", "Option.elim"))
+    if any(token in param.type for token in ("=", "≠", "≤", "≥", "∀", "∃", "∨", "∧", "¬", ".Invariant", "Option.elim")):
+        return True
+    # Match named invariant predicates (`StrictRecordInvariant record`, `WidgetInvariants widget`) without matching `_Invariants` bundles.
+    return bool(re.search(r"(?<!_)Invariants?\b", param.type))
 
 
 def format_function_type(params: list[ParamSpec], return_type: str) -> str:

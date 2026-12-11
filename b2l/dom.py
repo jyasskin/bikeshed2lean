@@ -381,6 +381,9 @@ def load_spec(
                 or "Attribute 'lean-" in lean_name
                 or "Scoped '" in lean_name
                 or "Opted-in theorem element" in lean_name
+                or "Invariant element" in lean_name
+                or "Lean opt-in attributes are not allowed on descendants of" in lean_name
+                or "Element cannot have both" in lean_name
             ]
             if fatal_lines:
                 raise CompileError(
@@ -736,9 +739,9 @@ def collect_opted_in_units(
                     # Heading-hosted `<hN dfn>` / `<hN dfn algorithm>`: emit the heading itself
                     # as an opted-in unit without leaking its dfn attrs into section scope.
                     heading_stack.append((level, scope, section_id))
-                    if scope.opted_in or el_has_lean_attr(ch):
+                    if scope.opted_in or el_has_lean_attr(ch) or el_attr(ch, "data-dfn-type") == "lean-invariant":
                         heading_following: list[Element] = []
-                        if el_has_attr(ch, "data-algorithm"):
+                        if el_has_attr(ch, "data-algorithm") or el_attr(ch, "data-dfn-type") == "lean-invariant":
                             for next_el in children[idx + 1:]:
                                 if next_el.tag in HEADING_LEVELS or next_el.tag in ("hr", "section"):
                                     break
@@ -772,6 +775,7 @@ def collect_opted_in_units(
             # Check whether this element itself OR any descendant dfn is opted in.
             has_opted_dfn = any(
                 el_has_lean_attr(dfn)
+                or (el_attr(dfn, "data-dfn-type") == "lean-invariant" and not el_has_attr(dfn, "data-lean-ignore"))
                 for dfn in find_all(ch, "dfn", ignored_classes, stop_tags=frozenset({"ol", "ul", "dl", "table"}))
             )
             if not (el_scope.opted_in or has_opted_dfn or is_invariant):
@@ -805,18 +809,6 @@ def collect_opted_in_theorems(
     non_theorem_ignored = ignored_classes - theorem_classes
     out: list[Element] = []
 
-    def has_opted_in_descendant(el: Element) -> bool:
-        for child in el.children:
-            if not isinstance(child, Element):
-                continue
-            if is_ignored(child, non_theorem_ignored):
-                continue
-            if el_has_lean_attr(child):
-                return True
-            if has_opted_in_descendant(child):
-                return True
-        return False
-
     def walk(container: Element, suppressed: bool) -> None:
         heading_stack: list[tuple[int, bool]] = []
         for child in container.children:
@@ -843,8 +835,53 @@ def collect_opted_in_theorems(
                 continue
 
             if el_classes(child) & theorem_classes:
-                if el_has_lean_attr(child) or has_opted_in_descendant(child):
+                if el_has_lean_attr(child):
                     out.append(child)
+                continue
+
+            walk(child, False)
+
+    walk(root, False)
+    return out
+
+
+def collect_all_invariants(
+    root: Element,
+    ignored_classes: frozenset[str],
+    *,
+    invariant_class: str = "invariant",
+) -> list[Element]:
+    """Collect all non-ignored `.invariant` elements (standalone and inside lists) in document order."""
+    invariant_classes = frozenset({"invariant", invariant_class.lower()})
+    out: list[Element] = []
+
+    def walk(container: Element, suppressed: bool) -> None:
+        heading_stack: list[tuple[int, bool]] = []
+        for child in container.children:
+            if not isinstance(child, Element):
+                continue
+            tag = child.tag
+            if tag in HEADING_LEVELS:
+                level = HEADING_LEVELS[tag]
+                while heading_stack and heading_stack[-1][0] >= level:
+                    heading_stack.pop()
+                base_sup = heading_stack[-1][1] if heading_stack else suppressed
+                if el_has_attr(child, "data-lean-ignore"):
+                    heading_stack.append((level, True))
+                elif el_has_lean_attr(child) and not el_has_attr(child, "data-dfn-type"):
+                    heading_stack.append((level, False))
+                else:
+                    heading_stack.append((level, base_sup))
+                continue
+
+            cur_sup = heading_stack[-1][1] if heading_stack else suppressed
+            if el_has_attr(child, "data-lean-ignore") or is_ignored(child, ignored_classes):
+                continue
+            if cur_sup:
+                continue
+
+            if el_classes(child) & invariant_classes:
+                out.append(child)
                 continue
 
             walk(child, False)
