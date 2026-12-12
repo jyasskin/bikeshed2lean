@@ -7161,5 +7161,200 @@ end SkipGuards
         typecheck_lean(lean_code, checks=checks)
 
 
+class TestBikeshedV9AndParamBeforeType(unittest.TestCase):
+    """Tests for Bikeshed v9 `ref-hints` / `usingMessageState`, `Let ... be based on`, and parameter-before-type inference."""
+
+    def test_v9_href_to_spec_populated_from_ref_hints(self) -> None:
+        from b2l.dom import load_spec
+
+        bs_source = make_spec(
+            """
+<pre class="anchors">
+urlPrefix: https://example.test/up-synth/; spec: UP-SYNTH; type: dfn;
+    text: alpha widget; url: #alpha-widget
+</pre>
+<section id="s-refhints" lean>
+<h2>Cross Links</h2>
+<p>See [=alpha widget=] for details.</p>
+</section>
+""",
+            shortname="v9-refs",
+            extra_meta="Lean-Namespace: V9Refs\n",
+        )
+        loaded = load_spec(content=bs_source, source_name="v9-refs.bs")
+        self.assertEqual(loaded.href_to_spec.get("https://example.test/up-synth/#alpha-widget"), "up-synth")
+
+    def test_let_based_on_switch_assign_and_param_before_type_variants(self) -> None:
+        bs_source = make_spec(
+            """
+<section id="s-v9-params" lean>
+<h2>Types</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> is text.</p>
+<p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">code point</dfn> is a character.</p>
+<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> is a sequence.</p>
+<p>A <dfn export id="t-cursor" lean-kind="type" lean-manual="Nat">cursor</dfn> indexes a string.</p>
+<p>A <dfn export id="t-byte-bag" lean-kind="type" lean-manual="SynthV9.ByteBag">byte bag</dfn> wraps bytes.</p>
+<p>A <dfn export id="st-widget">widget</dfn> is a struct.</p>
+<p>A [=widget=]'s <dfn export for="widget" id="f-widget-tag">tag</dfn> is a [=string=]. It is initially the empty string.</p>
+<p>A <dfn export id="e-mode" lean-kind="type" lean-manual="SynthV9.ModeTag">mode tag</dfn> selects a mode.</p>
+<p>The <dfn export id="c-default-mode" lean-kind="const" lean-manual="SynthV9.ModeTag.fast">default mode</dfn> is fast.</p>
+
+<h2>Algorithms</h2>
+
+<div algorithm lean-name="letBasedOnRange" lean-ret="Nat × Nat">
+<p>To <dfn export id="op-let-based">classify range</dfn>, given <var>n</var> (a number):</p>
+<ol>
+  <li>Let <var>count</var> and <var>offset</var> be based on the range <var>n</var> is in:
+    <dl class="switch">
+      <dt>0 to 9</dt>
+      <dd>1 and 10</dd>
+      <dt>10 to 99</dt>
+      <dd>2 and 100</dd>
+      <dt>Otherwise</dt>
+      <dd>3 and 1000</dd>
+    </dl>
+  </li>
+  <li>Return (<var>count</var>, <var>offset</var>).</li>
+</ol>
+</div>
+
+<div algorithm lean-name="paramVariants" lean-ret="Nat">
+<p>To <dfn export id="op-param-variants">param variants</dfn>, given <var>input</var> (a [=string=]), <var>cursor</var> (a [=cursor=] for <var>input</var>), <var>base</var> (null or a [=widget=]) with default null, <var>alt</var> (a [=widget=] or null) with default null, <var>mode</var> (a [=mode tag=]) with default [=default mode=], <var>flag</var> (a boolean) with default false, <var>limit</var> (a number) with default 7, <var>prefix</var> (a [=string=]) with default the empty string, <var>items</var> (a [=list=] of [=string=]s) with default « », <var>extra</var> (null or a [=list=] of [=string=]s) with default null, and an optional <var>otherMode</var> (a [=mode tag=]):</p>
+<ol>
+  <li>If <var>flag</var> is true, then return <var>limit</var>.</li>
+  <li>Return <var>cursor</var> + <var>limit</var>.</li>
+</ol>
+</div>
+
+<div algorithm lean-name="splitInsideDfn" lean-ret="String">
+<p>To <dfn export id="op-split-inside-dfn">split <var>input</var> (a [=string=]) on <var>delim</var> (a [=code point=])</dfn>:</p>
+<ol>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+
+<p>To <dfn export id="op-shift-bag" lean-elem-fn="shiftByte">shift byte bag</dfn> <var>input</var> (a [=byte bag=]), increase each byte <var>input</var> contains, in the range 0x41 (A) to 0x5A (Z), inclusive, by 0x20.</p>
+</section>
+""",
+            shortname="synth-v9",
+            extra_meta="Lean-Namespace: SynthV9\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="synth-v9.bs")
+
+        # Verify `Let ... be based on` compiles via `switch_assign`.
+        self.assertIn("def letBasedOnRange (n : Nat) : Nat × Nat := Id.run do", lean_code)
+        self.assertIn("let (count, offset) := if", lean_code)
+
+        # Verify every parameter-before-type signature + defaults + skipped nested `<var>input</var>`.
+        self.assertIn("(_input : String)", lean_code)
+        self.assertIn("(cursor : Nat)", lean_code)
+        self.assertIn("(_base : Option Widget := none)", lean_code)
+        self.assertIn("(_alt : Option Widget := none)", lean_code)
+        self.assertIn("(_mode : ModeTag := SynthV9.ModeTag.fast)", lean_code)
+        self.assertIn("(flag : Bool := false)", lean_code)
+        self.assertIn("(limit : Nat := 7)", lean_code)
+        self.assertIn('(_prefix_ : String := "")', lean_code)
+        self.assertIn("(_items : List String := [])", lean_code)
+        self.assertIn("(_extra : Option (List String) := none)", lean_code)
+        self.assertIn("(_otherMode : Option ModeTag := none)", lean_code)
+        # Ensure nested `<var>input</var>` inside `(a cursor for <var>input</var>)` was not emitted twice.
+        param_sig = lean_code.split("def paramVariants")[1].split(":=")[0]
+        self.assertEqual(param_sig.count("input"), 1)
+
+        # Verify nested `<var>` inside `<dfn>` gets typed paren clauses.
+        self.assertIn("def splitInsideDfn (input : String) (_delim : Char) : String := Id.run do", lean_code)
+
+        # Verify declarative subject-type inference recognizes `<var>input</var> (a [=byte bag=])`.
+        self.assertIn("def shiftByteBag (input : ByteBag) : ByteBag :=", lean_code)
+
+        preamble = """
+namespace SynthV9
+inductive ModeTag where
+  | fast
+  | safe
+  deriving DecidableEq, Repr, Inhabited
+
+structure ByteBag where
+  bytes : List UInt8
+  deriving DecidableEq, Repr, Inhabited
+
+def ByteBag.map (b : ByteBag) (f : UInt8 → UInt8) : ByteBag := ⟨b.bytes.map f⟩
+end SynthV9
+"""
+        checks = """
+namespace SynthV9
+#guard letBasedOnRange 5 == (1, 10)
+#guard letBasedOnRange 42 == (2, 100)
+#guard letBasedOnRange 500 == (3, 1000)
+#guard paramVariants "hi" 3 == 10
+#guard paramVariants "hi" 3 (flag := true) (limit := 9) == 9
+#guard splitInsideDfn "ok" ',' == "ok"
+#guard shiftByteBag ⟨[0x41, 0x62]⟩ == ⟨[0x61, 0x62]⟩
+end SynthV9
+"""
+        typecheck_lean(
+            lean_code.replace("namespace SynthV9\n", preamble + "\nnamespace SynthV9\n", 1),
+            checks=checks,
+        )
+
+    def test_param_before_type_fail_closed_cases(self) -> None:
+        # 1. Unrecognized `with default` literal fails closed with line number.
+        bad_lit = make_spec(
+            """
+<section id="s-bad-lit" lean>
+<h2>Bad Default Lit</h2>
+<div algorithm lean-name="badDefaultLit" lean-ret="Nat">
+<p>To <dfn export id="op-bad-lit">bad default lit</dfn>, given <var>n</var> (a number) with default bogusValue:</p>
+<ol><li>Return <var>n</var>.</li></ol>
+</div>
+</section>
+""",
+            shortname="bad-lit",
+            extra_meta="Lean-Namespace: BadLit\n",
+        )
+        with self.assertRaises(CompileError) as ctx1:
+            compile_spec_text(bad_lit, source_name="bad-lit.bs")
+        self.assertIn("with default", str(ctx1.exception))
+        self.assertGreater(ctx1.exception.line, 0)
+
+        # 2. Unrecognized `with default` expression (`<var>items</var>'s size`) fails closed with line number.
+        bad_expr = make_spec(
+            """
+<section id="s-bad-expr" lean>
+<h2>Bad Default Expr</h2>
+<div algorithm lean-name="badDefaultExpr" lean-ret="Nat">
+<p>To <dfn export id="op-bad-expr">bad default expr</dfn>, given <var>items</var> (a list) and <var>to</var> (a number) with default <var>items</var>'s size:</p>
+<ol><li>Return <var>to</var>.</li></ol>
+</div>
+</section>
+""",
+            shortname="bad-expr",
+            extra_meta="Lean-Namespace: BadExpr\n",
+        )
+        with self.assertRaises(CompileError) as ctx2:
+            compile_spec_text(bad_expr, source_name="bad-expr.bs")
+        self.assertIn("with default", str(ctx2.exception))
+        self.assertGreater(ctx2.exception.line, 0)
+
+        # 3. Unbalanced `(` in parameter type clause fails closed with line number.
+        unbalanced = make_spec(
+            """
+<section id="s-unbal" lean>
+<h2>Unbalanced Paren</h2>
+<div algorithm lean-name="unbalancedParam" lean-ret="String">
+<p>To <dfn export id="op-unbal">unbalanced param</dfn>, given <var>input</var> (a string:</p>
+<ol><li>Return <var>input</var>.</li></ol>
+</div>
+</section>
+""",
+            shortname="unbal",
+            extra_meta="Lean-Namespace: Unbal\n",
+        )
+        with self.assertRaises(CompileError) as ctx3:
+            compile_spec_text(unbalanced, source_name="unbal.bs")
+        self.assertIn("Unbalanced '('", str(ctx3.exception))
+        self.assertGreater(ctx3.exception.line, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

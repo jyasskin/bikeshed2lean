@@ -401,9 +401,9 @@ class ImperativeParser:
         """Parse imperative or value-producing `<dl class=switch>` inside an algorithm `<li>`."""
         lead_text = " ".join(token.val.lower() for token in lead_tokens if token.kind == "text").strip()
         # 1. Value-producing assignment switch:
-        #    `Set <v1> [and <v2>...] based on [the range] <target> [is in]:`
+        #    `Set/Let <v1> [and <v2>...] [be] based on [the range] <target> [is in]:`
         #    OR `Let <v> be the result of:`
-        if (re.match(r"^set\b", lead_text) and "based on" in lead_text) or (
+        if (re.match(r"^(?:set|let)\b", lead_text) and "based on" in lead_text) or (
             re.match(r"^let\b", lead_text) and "result of" in lead_text
         ):
             if "based on" in lead_text:

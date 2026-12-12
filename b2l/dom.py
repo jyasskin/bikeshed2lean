@@ -334,14 +334,13 @@ def load_spec(
     import io as _io
 
     buffer = _io.StringIO()
-    prev_state = bs_messages.state
-    bs_messages.state = bs_messages.MessagesState(
+    msg_state = bs_messages.MessagesState(
         silent=False,
         dieOn="nothing",
         printMode="plain",
         fh=buffer,
     )
-    try:
+    with bs_messages.usingMessageState(msg_state):
         if source_path is not None:
             spec = bikeshed.Spec(
                 inputFilename=str(source_path),
@@ -366,7 +365,7 @@ def load_spec(
         spec.assembleDocument()
         spec.processDocument()
 
-        fatal_count = bs_messages.state.categoryCounts.get("fatal", 0)
+        fatal_count = msg_state.categoryCounts.get("fatal", 0)
         if fatal_count:
             fatal_lines = [
                 lean_name
@@ -413,7 +412,8 @@ def load_spec(
                     base_urls.append(base_url)
 
         href_to_spec: dict[str, str] = {}
-        ref_hints = getattr(spec.extraJC, "refHints", None)
+        ref_hints_script = spec.extraJC.scripts.get("ref-hints")
+        ref_hints = getattr(getattr(ref_hints_script, "data", None), "refs", None)
         if isinstance(ref_hints, dict):
             for href_key, ref_obj in ref_hints.items():
                 ref_url = getattr(ref_obj, "url", None) or href_key
@@ -433,8 +433,6 @@ def load_spec(
             invariant_class=(getattr(spec.md, "invariantClass", None) or "invariant").lower(),
             theorem_class=theorem_class,
         )
-    finally:
-        bs_messages.state = prev_state
 
 
 @dataclass
