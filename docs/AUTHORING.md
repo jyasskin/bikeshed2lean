@@ -568,7 +568,7 @@ def EscapeMask.contains : EscapeMask → Char → Bool
 Compiles a `Bool`-returning predicate over strings, lists, structs, or other values from a declarative sentence, a `<ul>` conjunction/disjunction (`if all/any of the following are true:`), or an `<ol>`.
 
 **How to structure prose/DOM:**
-- Parameter types are inferred from `<type-ref> <var>`, pre-`<dfn>` subjects (`A [=gadget=] <dfn>is reserved</dfn> if ...`), post-`<dfn>` subjects (`A <dfn>token text</dfn> is a [=string=] whose ...`), or typed constants in disjunctive predicates (`is [=A=] or [=B=]`).
+- Parameter types are inferred from `<type-ref> <var>`, `<var> (<type>)`, pre-`<dfn>` subjects (`A [=gadget=] <dfn>is reserved</dfn> if ...`), post-`<dfn>` subjects (`A <dfn>token text</dfn> is a [=string=] whose ...` or `To <dfn>...</dfn> <var>input</var> (a [=string=]), ...`), or typed constants in disjunctive predicates (`is [=A=] or [=B=]`).
 - Adding `lean-refined-type="<StructName>"` emits a proof-carrying refinement `structure` alongside the predicate and automatically defaults `data-lean-value-type` to `<Namespace>.<StructName>` so downstream parameters and struct fields referencing this `<dfn>` use the refined type.
 
 **Example `.bs`:**
@@ -608,7 +608,7 @@ def isValidCodeList (chars : List Char) : Bool :=
 
 | Attribute | Effect on `predicate` | Explicit vs. inferred |
 | --- | --- | --- |
-| `lean-params` *(Proof engineer)* | Explicit parameter binders (only needed for optional polymorphic `{S C : Type} [StringLike S C] [CharLike C]` binders or type overrides). | Inferred for concrete subjects and `<type-ref> <var>`. |
+| `lean-params` *(Proof engineer)* | Explicit parameter binders (only needed for optional polymorphic `{S C : Type} [StringLike S C] [CharLike C]` binders or type overrides). | Inferred for concrete subjects, `<type-ref> <var>`, and `<var> (<type>)`. |
 | `lean-refined-type` *(Proof engineer)* | Emits proof-carrying `structure <Ident>` + standard coercion/extensionality helpers. | **Explicit** when generating a refinement type. |
 | `lean-value-type` | Lean type used when the predicate `<dfn>` is referenced as a type noun. | Defaults to `<Namespace>.<RefinedType>` when `lean-refined-type` is set; optional override (e.g. `String`). |
 | `lean-list-helper` *(Proof engineer)* | Also emits `def <name> (chars : List Char) : Bool` on `<ul>`-based `String` predicates. | **Explicit** when a `List Char` wrapper is desired. |
@@ -932,7 +932,13 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
 
 **How to structure prose/DOM:**
 - **`lean-kind="algorithm"`** is inferred automatically on `<div algorithm>` (without a state-machine `<dl>`), `<hN dfn algorithm>`, `<ol>`-backed `<p>`s, `To <dfn>...</dfn>` paragraphs, and value-returning declarative `<p>`s (`is the result of ...`, `<obj>'s <dfn>...</dfn> is the ...`).
-- **`lean-params`** is inferred from `<type-ref> <var>`, `<Container> of <Elem> <var>`, plain-text type phrases, `<var>` nested inside `<dfn>`, `<var>` names matching registered concrete types, `(default ...)` optional parameters, and Web IDL setter slots (`[=this=]'s [=gadget=]` + `the given value`).
+- **`lean-params`** is inferred from `<type-ref> <var>`, `<Container> of <Elem> <var>`, plain-text type phrases, `<var>` nested inside `<dfn>`, `<var>` names matching registered concrete types, Web IDL setter slots (`[=this=]'s [=gadget=]` + `the given value`), and parameter-before-type headers:
+  `given <var>x</var> (a [=string=])`,
+  `<var>cursor</var> (a [=cursor=] for <var>input</var>)` (ignoring nested `<var>` references inside the parenthetical type clause),
+  `an optional <var>mode</var> (a [=mode=])`,
+  and nullable/defaulted forms such as `<var>base</var> (null or a [=gadget=]) with default null`,
+  `<var>flag</var> (a boolean) with default false`,
+  `<var>mode</var> (a [=mode=]) with default [=default mode=]` (alongside legacy `(default ...)` syntax; unrecognized `with default` values or unbalanced parentheses fail closed with `CompileError`).
   Supply explicit `lean-params` when you need polymorphic `{α : Type}` / `[StringLike S C]` binders, custom parameter types overriding the prose noun, or `<var ignore>` / handler-state conventions.
 - **`lean-effect`** is inferred automatically across callers and callees:
   1. `except`: throws an exception (`throw a [=RangeError=]`), inferring the error type from the thrown `<type-ref>`.
@@ -1055,7 +1061,7 @@ def stepTracker (st : StepTracker) : Nat × StepTracker := ...
 
 | Attribute | Effect on `algorithm` | Explicit vs. inferred |
 | --- | --- | --- |
-| `lean-params` *(Proof engineer for polymorphic binders)* | Explicit parameter binder list. | Inferred for concrete `<type-ref> <var>`, `<Container> of <Elem>`, setters, and subjects; **explicit** for polymorphic `{...}` binders or type overrides. |
+| `lean-params` *(Proof engineer for polymorphic binders)* | Explicit parameter binder list. | Inferred for concrete `<type-ref> <var>`, `<var> (<type>)` / `with default`, `<Container> of <Elem>`, setters, and subjects; **explicit** for polymorphic `{...}` binders or type overrides. |
 | `lean-ret` *(Proof engineer for refined/dependent returns)* | Return payload type (inside `Option`/`Except`/`ParseOutcome`/`× Nat` for effectful algorithms). | Inferred from header prose, `<ol>` returns, and effect defaults; **explicit** for refined return upgrades or polymorphic/dependent return types. |
 | `lean-effect` *(Proof engineer for `mut-queue`)* | Calling convention (`pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, `mut-queue`). | Inferred for all except `mut-queue`; optional override. |
 | `lean-context-params` | Ambient parameters threaded into this function and all callers. | Propagated transitively; **explicit** only at the root declaration (usually a `lean-manual` oracle helper). |
