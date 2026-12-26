@@ -276,7 +276,6 @@ class SpecCompiler:
         self._lookup_tables: list[tuple[ScopedUnit, Element | None]] = []
         self._lookup_table_meta: dict[int, LookupTableMeta] = {}
         self._wrapper_type_els: list[tuple[Symbol, Element, Element]] = []
-        self._potential_measure_paragraphs: list[tuple[Symbol, Element, Element]] = []
         self._deferred_set_family_members: list[tuple[Symbol, Element, Element, ScopedUnit]] = []
         self._deferred_ctor_value_types: list[tuple[Symbol, Element, Element]] = []
         self._manual_slot_els: list[tuple[Symbol, Element, Element]] = []
@@ -905,12 +904,6 @@ class SpecCompiler:
                     self.registry.register(target_symbol, is_local=True)
                     meta.val_symbol = target_symbol
             self._lookup_table_meta[id(table_el)] = meta
-
-        # Pass 1a0d: Auto-detect grammar piece-count measure paragraphs (`The <dfn>...</dfn> of a <rule> is the number of ...`)
-        if self._grammar_comp.order_added:
-            for _, member_p_el, md_el in self._potential_measure_paragraphs:
-                if self._grammar_comp.is_measure_paragraph(member_p_el, md_el):
-                    self._grammar_comp.register_measure_paragraph(member_p_el, md_el)
 
         # Pass 1a: Parse `<ul>` sum-type variants now that all local & imported types are registered
         for p_el, dfn_el, ul_el, sum_symbol in self._sum_els.values():
@@ -1934,8 +1927,6 @@ class SpecCompiler:
                 self._algo_entries.append(algo_entry)
             else:
                 self._manual_algo_entries.append(algo_entry)
-        if manual is None and p_el.tag == "p" and kind in ("predicate", "grammar"):
-            self._potential_measure_paragraphs.append((symbol, p_el, dfn))
 
         # Sum type root registration (`lean-kind="sum"` without derived `member_of`) — requires following `<ul>` (P14 Part 1c)
         if kind == "sum" and not symbol.member_of and (manual is None or (unit.following and unit.following[0].tag == "ul")):
@@ -2027,18 +2018,10 @@ class SpecCompiler:
                 )
 
         if kind == "grammar" and manual is None:
-            # Collect following `<ul>` and trailing `any optionally...` `<p>` siblings
+            # Collect following `<ul>` / `<dl>` siblings (P16: `any optionally` is folded into the lead-in `<p>`)
             tail: list[Element] = []
             for next_el in unit.following:
-                if next_el.tag == "p" and _dfn_list(next_el, self.ignored):
-                    break
-                if next_el.tag in ("div", "ol", "table"):
-                    break
-                if next_el.tag == "p":
-                    p_text = clean_whitespace(el_text(next_el, self.ignored)).lower()
-                    if p_text.startswith("any optionally"):
-                        tail.append(next_el)
-                        self._consumed_elements.add(id(next_el))
+                if next_el.tag not in ("ul", "dl"):
                     break
                 tail.append(next_el)
                 self._consumed_elements.add(id(next_el))
@@ -3369,8 +3352,6 @@ class SpecCompiler:
                         continue
                     if symbol.field_name is not None:
                         # Emitted as part of its parent `struct`
-                        continue
-                    if symbol.id in self._grammar_comp.measure_dfn_ids:
                         continue
 
                     if symbol.kind == "const":

@@ -50,6 +50,12 @@ class GrammarRuleEntry:
     context_params: list[ParamSpec] = field(default_factory=list)
 
 
+_NOT_START_RE = re.compile(
+    r",?\s*\b(?:and\s+(?:must\s+)?not\s+start\s+with|that\s+does\s+not\s+start\s+with|not\s+starting\s+with):?",
+    re.I,
+)
+
+
 class GrammarCompiler:
     """Compiles opted-in `lean-kind=grammar` rules into topologically ordered Lean `Prop`s."""
 
@@ -64,9 +70,6 @@ class GrammarCompiler:
         self.source = source
         self.entries: dict[str, GrammarRuleEntry] = {}  # sym.id -> GrammarRuleEntry
         self.order_added: list[str] = []
-        self.measure_dfn_ids: set[str] = set()
-        # Maps rule sym.id -> additive weight `plus K` parsed from measure definitions
-        self.measure_weights: dict[str, int] = {}
         self.context_origin_lines: dict[str, int] = {}
 
     @staticmethod
@@ -136,100 +139,6 @@ class GrammarCompiler:
         if cur:
             sentences.append(cur)
         return sentences
-
-    @staticmethod
-    def _split_measure_sentence(sentence: list[Tok]) -> tuple[list[Tok], list[Tok]] | None:
-        """Split a sentence around `is the number of`, returning `(before, after)` if present."""
-        pat = re.compile(r"\bis\s+the\s+number\s+of\b", re.I)
-        before: list[Tok] = []
-        after: list[Tok] = []
-        found = False
-        for token in sentence:
-            if not found and token.kind == "text":
-                match = pat.search(token.val)
-                if match:
-                    pre = token.val[: match.start()].strip()
-                    post = token.val[match.end() :].strip()
-                    if pre:
-                        before.append(Tok("text", pre))
-                    if post:
-                        after.append(Tok("text", post))
-                    found = True
-                    continue
-            if found:
-                after.append(token)
-            else:
-                before.append(token)
-        return (before, after) if found else None
-
-    def is_measure_paragraph(self, p_el: Element, dfn_el: Element) -> bool:
-        """Return True if `<p>` defines a grammar piece-count measure (`The <dfn>...</dfn> of a <rule> is the number of ...`)."""
-        fragment = (dfn_el.get("id") or "").strip()
-        tokens = tokenize_inline(p_el, self.ignored)
-        sentences = self._split_sentences(tokens)
-        if not sentences:
-            return False
-        first = sentences[0]
-        dfn_idx = next(
-            (i for i, token in enumerate(first) if token.kind == "dfn" and (not fragment or token.meta.get("id") == fragment)),
-            -1,
-        )
-        if dfn_idx < 0:
-            return False
-        pre_text = " ".join(token.val.lower() for token in first[:dfn_idx] if token.kind == "text").strip()
-        if pre_text != "the":
-            return False
-        split = self._split_measure_sentence(first[dfn_idx + 1 :])
-        if split is None:
-            return False
-        before_num, after_num = split
-        before_text = " ".join(token.val.lower() for token in before_num if token.kind == "text").strip()
-        if not re.match(r"^of\s+(?:a|an|the)\b", before_text):
-            return False
-        line = el_line(p_el)
-        has_subj_rule = any(
-            token.kind == "ref"
-            and (resolved_symbol := self.registry.resolve_token(token, line, required=False)) is not None
-            and resolved_symbol.id in self.entries
-            and resolved_symbol.id != fragment
-            for token in before_num
-        )
-        has_counted_ref = any(token.kind == "ref" for token in after_num)
-        return has_subj_rule and has_counted_ref
-
-    def register_measure_paragraph(self, p_el: Element, dfn_el: Element) -> None:
-        """Register a grammar measure paragraph, synthesizing `(<measureParam> : Nat)` on subject rules and `plus K` weights."""
-        fragment = (dfn_el.get("id") or "").strip()
-        if fragment:
-            self.measure_dfn_ids.add(fragment)
-            if fragment in self.entries:
-                del self.entries[fragment]
-                self.order_added = [section_id for section_id in self.order_added if section_id != fragment]
-        raw_measure = clean_whitespace(el_text(dfn_el, self.ignored))
-        derived_measure = bs_lean.deriveLeanName(raw_measure, "const") if raw_measure else ""
-        measure_param = sanitize_ident(derived_measure) if derived_measure and derived_measure != "unnamed" else "measure"
-        tokens = tokenize_inline(p_el, self.ignored)
-        line = el_line(p_el)
-        for sentence in self._split_sentences(tokens):
-            split = self._split_measure_sentence(sentence)
-            if split is None:
-                continue
-            before_num, after_num = split
-            subj_entry: GrammarRuleEntry | None = None
-            for token in before_num:
-                if token.kind == "ref":
-                    ref_symbol = self.registry.resolve_token(token, line, required=False)
-                    if ref_symbol is not None and ref_symbol.id != fragment and ref_symbol.id in self.entries:
-                        subj_entry = self.entries[ref_symbol.id]
-                        break
-            if subj_entry is None:
-                continue
-            if not subj_entry.local_params:
-                subj_entry.local_params = [ParamSpec(name=measure_param, type="Nat")]
-            after_text = " ".join(token.val.lower() for token in after_num if token.kind == "text")
-            plus_match = re.search(r"\bplus\s+(\d+)\b", after_text)
-            if plus_match:
-                self.measure_weights[subj_entry.symbol.id] = int(plus_match.group(1))
 
     def _resolve_rule_ref(self, token: Tok, line: int) -> GrammarRuleEntry | None:
         symbol = self.registry.resolve_token(token, line, required=False)
@@ -336,12 +245,6 @@ class GrammarCompiler:
     def _collect_rule_deps(self, grammar_expr: GExpr) -> list[str]:
         if grammar_expr.kind in ("ref", "rule_match_filter"):
             return [grammar_expr.data["target_id"]]
-        if grammar_expr.kind == "measure_split":
-            out: list[str] = []
-            if grammar_expr.data.get("pre_id"):
-                out.append(grammar_expr.data["pre_id"])
-            out.extend(grammar_expr.data.get("post_ids", []))
-            return out
         if grammar_expr.kind == "switch":
             out = []
             for _, body in grammar_expr.data.get("cases", []):
@@ -434,7 +337,6 @@ class GrammarCompiler:
 
         ul_els = [n for n in entry.tail if n.tag == "ul"]
         dl_els = [n for n in entry.tail if n.tag == "dl"]
-        post_paragraphs = [n for n in entry.tail if n.tag == "p"]
 
         full_text = " ".join(token.val.lower() for token in tokens if token.kind == "text")
         requires_nonnull = "requires a non-null" in full_text
@@ -465,12 +367,6 @@ class GrammarCompiler:
                 )
         else:
             core = self._parse_inline(entry, rhs_tokens, line)
-
-        for post_p in post_paragraphs:
-            part_tokens = tokenize_inline(post_p, self.ignored)
-            stripped = self._strip_leading_text(part_tokens, r"^any\s+")
-            suffix_expr = self._parse_inline(entry, stripped, el_line(post_p) or line)
-            core = GExpr("seq", {"items": [core, suffix_expr]})
 
         if requires_nonnull:
             context_param = self._find_opt_context_param(entry, tokens, line)
@@ -720,54 +616,42 @@ class GrammarCompiler:
                                 },
                             )
 
-        # 3. Additive bounded measure split:
-        # `<sep>, optionally preceded by <R1>, and optionally followed by [either] <R2> [or <R3>], such that the sum of the <measure> ... is at most <M>`
-        if "such that the sum of the" in full_plain and "at most" in full_plain:
-            max_match = re.search(r"at\s+most\s+(\d+)", full_plain)
-            if not max_match:
-                raise CompileError(f"Expected integer bound after 'at most': {tokens_to_str(tokens)}", source=self.source, line=line)
-            max_total = int(max_match.group(1))
-            literal_code_points: list[int] = []
+        # 3. Unified negative lookahead (`P16`: `<base>, [and (must )?not start with | that does not start with | not starting with][:] <prefix>`)
+        if _NOT_START_RE.search(all_text):
+            base_tokens = self._tokens_before_phrase(tokens, _NOT_START_RE.pattern)
+            after_tokens: list[Tok] = []
+            matched_split = False
             for token in tokens:
-                if token.kind == "cp":
-                    literal_code_points.append(int(token.meta["int"]))
-                elif token.kind == "text" and "," in token.val:
-                    break
-            separator_literal = "".join(chr(code_point) for code_point in literal_code_points)
-            rule_refs: list[str] = []
-            for token in tokens:
-                if token.kind == "ref":
-                    re_entry = self._resolve_rule_ref(token, line)
-                    if re_entry is not None:
-                        rule_refs.append(re_entry.symbol.id)
-            if len(rule_refs) < 2:
-                raise CompileError(f"Expected at least 2 grammar rule refs in bounded split: {tokens_to_str(tokens)}", source=self.source, line=line)
-            return GExpr(
-                "measure_split",
-                {"lit": separator_literal, "pre_id": rule_refs[0], "post_ids": rule_refs[1:], "max": max_total},
-            )
-
-        # 4. `<rule-ref> with <measure-ref> <N>`
-        measure_match = re.search(r"\bwith\s+.*?\s+(\d+)$", full_plain)
-        if measure_match:
-            meas_rule_refs = [self._resolve_rule_ref(token, line) for token in tokens if token.kind == "ref"]
-            meas_refs_clean = [ref_token for ref_token in meas_rule_refs if ref_token is not None]
-            if len(meas_refs_clean) == 1 and meas_refs_clean[0].local_params:
-                return GExpr("ref", {"target_id": meas_refs_clean[0].symbol.id, "local_arg": measure_match.group(1)})
-
-        # 5. `<base> that does not start with: <gexpr>`
-        if "that does not start with:" in full_plain:
-            base_tokens = self._tokens_before_phrase(tokens, r"\bthat\s+does\s+not\s+start\s+with:")
-            idx = next(i for i, token in enumerate(tokens) if token.kind == "text" and "that does not start with:" in token.val.lower())
-            raw_after = re.split(r"that\s+does\s+not\s+start\s+with:", tokens[idx].val, maxsplit=1, flags=re.I)[1].strip()
-            prefix_tokens = ([Tok("text", raw_after)] if raw_after else []) + tokens[idx + 1 :]
-            return GExpr(
-                "filter_not_prefix_g",
-                {
-                    "base": self._parse_inline(entry, base_tokens, line),
-                    "prefix": self._parse_inline(entry, prefix_tokens, line),
-                },
-            )
+                if not matched_split and token.kind == "text":
+                    m_ns = _NOT_START_RE.search(token.val)
+                    if m_ns:
+                        tail_part = token.val[m_ns.end() :].strip()
+                        if tail_part:
+                            after_tokens.append(Tok("text", tail_part))
+                        matched_split = True
+                        continue
+                elif matched_split:
+                    after_tokens.append(token)
+            if base_tokens and after_tokens:
+                after_text = " ".join(t.val.lower() for t in after_tokens if t.kind == "text").strip()
+                count_match = re.match(r"^(one|two|three|four|\d+)\b", after_text)
+                code_points_after = [int(t.meta["int"]) for t in after_tokens if t.kind == "cp"]
+                codes_after = [t.val for t in after_tokens if t.kind == "code"]
+                refs_after = [t for t in after_tokens if t.kind == "ref"]
+                base_g = self._parse_inline(entry, base_tokens, line)
+                if count_match and len(code_points_after) == 1 and not refs_after and not codes_after:
+                    repeat_count = WORD_NUMS.get(count_match.group(1), int(count_match.group(1)) if count_match.group(1).isdigit() else 1)
+                    return GExpr("filter_not_prefix", {"base": base_g, "prefix_lit": chr(code_points_after[0]) * repeat_count})
+                if len(code_points_after) == 1 and not refs_after and not codes_after and not re.search(r"\bfollowed\s+by\b", after_text):
+                    return GExpr("filter_not_prefix", {"base": base_g, "prefix_lit": chr(code_points_after[0])})
+                if len(codes_after) == 1 and not refs_after and not code_points_after and not re.search(r"\bfollowed\s+by\b", after_text):
+                    return GExpr("filter_not_prefix", {"base": base_g, "prefix_lit": codes_after[0]})
+                if len(refs_after) == 1 and not code_points_after and not codes_after and not re.search(r"\bfollowed\s+by\b", after_text):
+                    ref_symbol = self.registry.resolve_token(refs_after[0], line, required=True)
+                    assert ref_symbol is not None
+                    if ref_symbol.kind == "const":
+                        return GExpr("filter_not_prefix", {"base": base_g, "prefix_expr": self.registry.ref_for_lean(ref_symbol)})
+                return GExpr("filter_not_prefix", {"base": base_g, "prefix_g": self._parse_inline(entry, after_tokens, line)})
 
         # 6. Chainable `, optionally followed by` / `and optionally followed by`
         if "optionally followed by" in all_text:
@@ -906,47 +790,7 @@ class GrammarCompiler:
                     if ref_symbol is not None and ref_symbol.kind in ("predicate", "algorithm"):
                         return GExpr("pred_sym", {"sym": ref_symbol})
 
-        # 3. `<base> that does not start with <word-count> U+XXXX`
-        two_part_match = re.search(r"\bthat\s+does\s+not\s+start\s+with\s+(one|two|three|four|\d+)\b", full_plain)
-        if two_part_match:
-            repeat_count = WORD_NUMS.get(two_part_match.group(1), int(two_part_match.group(1)) if two_part_match.group(1).isdigit() else 1)
-            code_point = int([token.meta["int"] for token in tokens if token.kind == "cp"][-1])
-            base_tokens = self._tokens_before_phrase(tokens, r"\bthat\s+does\s+not\s+start\s+with\b")
-            return GExpr("filter_not_prefix", {"base": self._parse_inline(entry, base_tokens, line), "prefix_lit": chr(code_point) * repeat_count})
-
-        # 4. `<base>, [and not start with | that does not start with | not starting with] <cp | code | const-ref>`
-        not_start_match = re.search(
-            r",?\s*\b(?:and\s+not\s+start\s+with|that\s+does\s+not\s+start\s+with|not\s+starting\s+with)\b",
-            all_text,
-            flags=re.I,
-        )
-        if not_start_match:
-            base_tokens = self._tokens_before_phrase(
-                tokens,
-                r",?\s*\b(?:and\s+not\s+start\s+with|that\s+does\s+not\s+start\s+with|not\s+starting\s+with)\b",
-            )
-            after_tokens = tokens[len(base_tokens) :]
-            code_points_after = [int(token.meta["int"]) for token in after_tokens if token.kind == "cp"]
-            codes_after = [token.val for token in after_tokens if token.kind == "code"]
-            refs_after = [token for token in after_tokens if token.kind == "ref"]
-            if code_points_after:
-                return GExpr("filter_not_prefix", {"base": self._parse_inline(entry, base_tokens, line), "prefix_lit": chr(code_points_after[-1])})
-            if codes_after:
-                return GExpr("filter_not_prefix", {"base": self._parse_inline(entry, base_tokens, line), "prefix_lit": codes_after[-1]})
-            if refs_after:
-                ref_symbol = self.registry.resolve_token(refs_after[-1], line, required=True)
-                assert ref_symbol is not None
-                if ref_symbol.kind == "const":
-                    return GExpr("filter_not_prefix", {"base": self._parse_inline(entry, base_tokens, line), "prefix_expr": self.registry.ref_for_lean(ref_symbol)})
-                return GExpr("filter_not_prefix_g", {"base": self._parse_inline(entry, base_tokens, line), "prefix": self._parse_inline(entry, after_tokens, line)})
-
-        # 5. `<base>, the first of which (if any) is not U+XXXX`
-        if "the first of which" in all_text and "is not" in all_text:
-            base_tokens = self._tokens_before_phrase(tokens, r",\s*the\s+first\s+of\s+which\b")
-            code_point = int([token.meta["int"] for token in tokens[len(base_tokens) :] if token.kind == "cp"][-1])
-            return GExpr("filter_first_not", {"base": self._parse_inline(entry, base_tokens, line), "cp": code_point})
-
-        # 6. `<base>, that together are not <pred1> or <pred2>`
+        # 3. `<base>, that together are not <pred1> or <pred2>`
         if "that together are not" in all_text:
             base_tokens = self._tokens_before_phrase(tokens, r",?\s*\bthat\s+together\s+are\s+not\b")
             negated_symbols: list[Symbol] = []
@@ -957,30 +801,14 @@ class GrammarCompiler:
                     negated_symbols.append(ref_symbol)
             return GExpr("filter_not_preds", {"base": self._parse_inline(entry, base_tokens, line), "preds": negated_symbols})
 
-        # 7. Numeric range (`[count] shortest possible string(s) ... range lo to hi`)
-        if "shortest possible string" in all_text and "range" in all_text:
-            range_match = re.search(r"range\s+(0x[0-9a-f]+|\d+)\s+to\s+(0x[0-9a-f]+|\d+)", all_text, flags=re.I)
-            if not range_match:
-                raise CompileError(f"Expected numeric range in {all_text!r}", source=self.source, line=line)
-            low = int(range_match.group(1), 0)
-            high = int(range_match.group(2), 0)
-            radix = 16 if "hex" in all_text else (8 if "octal" in all_text else 10)
-            num_expr = GExpr("shortest_num", {"radix": radix, "lo": low, "hi": high})
-            if "separated from each other by" in all_text:
-                separator = int([token.meta["int"] for token in tokens if token.kind == "cp"][-1])
-                count: int | None = None
-                for word, n in WORD_NUMS.items():
-                    if word == "zero":
-                        continue
-                    if re.search(rf"\b{word}\b", all_text):
-                        count = n
-                        break
-                min_n = count if count is not None else (1 if "one or more" in all_text else 0)
-                return GExpr("repeat", {"elem": num_expr, "min": min_n, "max": count, "sep": chr(separator)})
-            return num_expr
-
-        # 8. `one or more <digit-ref> representing a [decimal|hex] number that is a <UIntN-type-ref>`
+        # 4. `one or more <digit-ref> representing a [decimal|hex] number that is a <UIntN-type-ref>`
         if "representing" in all_text and "number" in all_text:
+            if "shortest" in all_text:
+                raise CompileError(
+                    f"Unsupported `shortest possible string` grammar rule: {tokens_to_str(tokens)}",
+                    source=self.source,
+                    line=line,
+                )
             radix = 16 if "hex" in all_text else 10
             range_match = re.search(r"range\s+(0x[0-9a-f]+|\d+)\s+to\s+(0x[0-9a-f]+|\d+)", all_text, flags=re.I)
             if range_match:
@@ -1180,13 +1008,7 @@ class GrammarCompiler:
         if k == "ref":
             target_id = grammar_expr.data["target_id"]
             local_arg = grammar_expr.data.get("local_arg")
-            if local_arg is None and local_var is not None and target_id in self.entries and not self.entries[target_id].local_params:
-                measure_weight = self.measure_weights.get(cur.symbol.id)
-                if measure_weight is not None:
-                    return f"{local_var} = {measure_weight} ∧ {self._call_rule(target_id, s_var)}"
             return self._call_rule(target_id, s_var, local_arg)
-        if k == "shortest_num":
-            return f"Bikeshed2Lean.isShortestRadixInRange {grammar_expr.data['radix']} {grammar_expr.data['lo']} {grammar_expr.data['hi']} {s_var} = true"
         if k == "num_range":
             return f"Bikeshed2Lean.isRadixInRange {grammar_expr.data['radix']} {grammar_expr.data['lo']} {grammar_expr.data['hi']} {s_var} = true"
         if k == "unit_seq":
@@ -1268,12 +1090,6 @@ class GrammarCompiler:
                     items.extend(item.data["items"])
                 else:
                     items.append(item)
-            weight = self.measure_weights.get(cur.symbol.id) if local_var is not None else None
-            has_local_ref = any(
-                item.kind == "ref" and item.data["target_id"] in self.entries and bool(self.entries[item.data["target_id"]].local_params)
-                for item in items
-            )
-            use_weighted_sub = weight is not None and has_local_ref
             non_lit_count = sum(1 for item in items if item.kind != "lit")
             vars_: list[str] = []
             item_vars: list[tuple[GExpr, str | None]] = []
@@ -1291,34 +1107,25 @@ class GrammarCompiler:
             inner_used = frozenset(cur_used)
             seq_conds: list[str] = []
             lit_strs: list[str] = []
-            remaining_arg = f"({local_var} - {weight})" if use_weighted_sub else None
             for item, var_idx in item_vars:
                 if var_idx is None:
                     lit_strs.append(lean_str(item.data["str"]))
                     continue
                 lit_strs.append(var_idx)
-                if use_weighted_sub and item.kind == "ref" and self.entries[item.data["target_id"]].local_params:
-                    seq_conds.append(self._call_rule(item.data["target_id"], var_idx, remaining_arg))
-                else:
-                    seq_conds.append(f"({self._compile_gexpr(item, var_idx, cur, used=inner_used)})")
+                seq_conds.append(f"({self._compile_gexpr(item, var_idx, cur, used=inner_used)})")
             if not vars_:
                 return f"{s_var} = " + " ++ ".join(lit_strs)
             quantified_vars = [f"({v} : String)" for v in vars_]
-            prefix_weight = f"{local_var} ≥ {weight + 1} ∧ " if use_weighted_sub and weight is not None else ""
-            return prefix_weight + "∃ " + " ".join(quantified_vars) + ", " + " ∧ ".join(seq_conds + [f"{s_var} = " + " ++ ".join(lit_strs)])
+            return "∃ " + " ".join(quantified_vars) + ", " + " ∧ ".join(seq_conds + [f"{s_var} = " + " ++ ".join(lit_strs)])
         if k == "filter_not_prefix":
             base_prop = self._compile_gexpr(grammar_expr.data["base"], s_var, cur, used=used)
+            if "prefix_g" in grammar_expr.data:
+                pre = self._alloc_var("leading", used)
+                post = self._alloc_var("rest", used | {pre})
+                prefix_prop = self._compile_gexpr(grammar_expr.data["prefix_g"], pre, cur, used=used | {pre, post})
+                return f"({base_prop}) ∧ ¬(∃ ({pre} : String) ({post} : String), ({prefix_prop}) ∧ {s_var} = {pre} ++ {post})"
             prefix = grammar_expr.data["prefix_expr"] if "prefix_expr" in grammar_expr.data else lean_str(grammar_expr.data["prefix_lit"])
             return f"({base_prop}) ∧ {s_var}.startsWith {prefix} = false"
-        if k == "filter_not_prefix_g":
-            base_prop = self._compile_gexpr(grammar_expr.data["base"], s_var, cur, used=used)
-            pre = self._alloc_var("leading", used)
-            post = self._alloc_var("rest", used | {pre})
-            prefix_prop = self._compile_gexpr(grammar_expr.data["prefix"], pre, cur, used=used | {pre, post})
-            return f"({base_prop}) ∧ ¬(∃ ({pre} : String) ({post} : String), ({prefix_prop}) ∧ {s_var} = {pre} ++ {post})"
-        if k == "filter_first_not":
-            base_prop = self._compile_gexpr(grammar_expr.data["base"], s_var, cur, used=used)
-            return f"({base_prop}) ∧ {s_var}.toList.head? ≠ some {lean_char(grammar_expr.data['cp'])}"
         if k == "filter_not_preds":
             base_prop = self._compile_gexpr(grammar_expr.data["base"], s_var, cur, used=used)
             negated_props = [f"{self._call_bool_pred(parts, s_var)} = false" for parts in grammar_expr.data["preds"]]
@@ -1332,21 +1139,6 @@ class GrammarCompiler:
             cond = grammar_expr.data["cond"]
             inner = self._compile_gexpr(grammar_expr.data["body"], s_var, cur, local_var=local_var, used=used | {"ctxVal"})
             return f"(∃ ctxVal, {param} = some ctxVal ∧ ({cond}) ∧ ({inner}))"
-        if k == "measure_split":
-            pre_v = self._alloc_var("before", used)
-            post_v = self._alloc_var("after", used | {pre_v})
-            min_count = self._alloc_var("count", used | {pre_v, post_v}, sibling_total=2, sibling_idx=1)
-            max_count = self._alloc_var("count", used | {pre_v, post_v, min_count}, sibling_total=2, sibling_idx=2)
-            pre_call = self._call_rule(grammar_expr.data["pre_id"], pre_v, min_count)
-            post_calls = [f"({self._call_rule(post_id, post_v, max_count)})" for post_id in grammar_expr.data["post_ids"]]
-            post_disjuncts = " ∨ ".join(post_calls)
-            return (
-                f"∃ ({pre_v} : String) ({post_v} : String) ({min_count} : Nat) ({max_count} : Nat), "
-                f"{min_count} + {max_count} ≤ {grammar_expr.data['max']} ∧ "
-                f"(({pre_v} = \"\" ∧ {min_count} = 0) ∨ {pre_call}) ∧ "
-                f"(({post_v} = \"\" ∧ {max_count} = 0) ∨ {post_disjuncts}) ∧ "
-                f"{s_var} = {pre_v} ++ {lean_str(grammar_expr.data['lit'])} ++ {post_v}"
-            )
         if k == "switch":
             default_expr = grammar_expr.data.get("default")
             accumulated = self._compile_gexpr(default_expr, s_var, cur, local_var=local_var, used=used) if default_expr is not None else "False"

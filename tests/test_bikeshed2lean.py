@@ -2709,27 +2709,6 @@ class TestTier1AttributeRemovalInferences(unittest.TestCase):
 <p>A <dfn export id="hex-digit" lean-kind="set" lean-type="Char">hex digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive, or in the range U+0061 (a) to U+0066 (f), inclusive.</p>
 <p>A <dfn export id="dec-digit" lean-kind="set" lean-type="Char">dec digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
 
-<p>A <dfn export id="quad-str" lean-kind="grammar" lean-name="ValidQuad">valid quad</dfn> must be four shortest possible strings of [=dec digit=]s, representing a decimal number in the range 0 to 255, inclusive, separated from each other by U+002E (.).</p>
-
-<p>A <dfn export id="chunk-str" lean-kind="grammar" lean-name="ValidChunk">valid chunk</dfn> is a shortest possible string of [=hex digit=]s, representing a hexadecimal number in the range 0 to 0xFFFF, inclusive.</p>
-
-<p>A <dfn export id="chunks-str" lean-kind="grammar" lean-name="ValidChunks">valid chunks</dfn> is one or more [=valid chunk=]s, separated from each other by U+003A (:).</p>
-
-<p>A <dfn export id="chunks-quad-str" lean-kind="grammar" lean-name="ValidChunksAndQuad">valid chunks-and-quad</dfn> must be one of the following:</p>
-<ul class="brief">
-  <li><p>a [=valid chunks=], followed by U+003A (:), followed by a [=valid quad=]</p></li>
-  <li><p>a [=valid quad=].</p></li>
-</ul>
-
-<p>A <dfn export id="full-addr" lean-kind="grammar" lean-name="ValidFullAddr">valid full addr</dfn> must be one of the following:</p>
-<ul class="brief">
-  <li><p>a [=valid chunks=] with [=chunk measure=] 4.</p></li>
-  <li><p>a [=valid chunks-and-quad=] with [=chunk measure=] 4.</p></li>
-  <li><p>U+003A U+003A (::), optionally preceded by a [=valid chunks=], and optionally followed by either a [=valid chunks=] or a [=valid chunks-and-quad=], such that the sum of the [=chunk measure|chunk measures=] of the preceding and following strings is at most 3.</p></li>
-</ul>
-
-<p>The <dfn export id="chunk-measure" lean-kind="predicate">chunk measure</dfn> of a [=valid chunks=] is the number of [=valid chunk=]s it contains. The [=chunk measure=] of a [=valid chunks-and-quad=] is the number of [=valid chunk=]s it contains, plus 2.</p>
-
 <p>A <dfn export id="list-type" lean-kind="type" lean-manual="List">list</dfn> has items.</p>
 <p>To check whether a list <var>xs</var> <dfn export id="list-has" lean-kind="algorithm" lean-manual="List.contains" lean-params="{α : Type} [BEq α] (xs : List α) (item : α)" lean-ret="Bool">contains</dfn> <var>item</var>.</p>
 <p>A list <var>small</var> is a <dfn export id="is-sub" lean-kind="predicate" lean-name="isSub" lean-params="{α : Type} [BEq α] (small : List α) (big : List α)">sub</dfn> of another list <var>big</var> (and conversely, <var>big</var> is a <dfn export id="is-sup" lean-kind="alias" lean-name="isSup">sup</dfn> of <var>small</var>) if <var>small</var> is empty and <var>big</var> is empty.</p>
@@ -2755,10 +2734,6 @@ class TestTier1AttributeRemovalInferences(unittest.TestCase):
             extra_meta="Lean-Namespace: Tier1Infer\n",
         )
         lean_code, manifest, _ = compile_spec_text(bs_source, source_name="tier1-infer.bs")
-        self.assertIn("def ValidChunks (chunkMeasure : Nat) (input : String) : Prop :=", lean_code)
-        self.assertIn("def ValidChunksAndQuad (chunkMeasure : Nat) (input : String) : Prop :=", lean_code)
-        self.assertIn("ValidChunks (chunkMeasure - 2)", lean_code)
-        self.assertIn("chunkMeasure = 2 ∧ ValidQuad input", lean_code)
         self.assertIn("def isSup {α : Type} [BEq α] (big : List α) (small : List α) : Bool :=\n  isSub small big", lean_code)
         self.assertIn("def parseOuter (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String :=", lean_code)
         self.assertEqual(manifest["symbols"]["parse-outer"]["error_type"], "ParseErr")
@@ -7682,6 +7657,46 @@ class TestWave3bBodiesContainersSerializers(unittest.TestCase):
         self.assertIn("inductive TagMode where", lean_code)
         self.assertIn("| _ => pure ()", lean_code)
         self.assertIn("| .fast =>", lean_code)
+
+
+class TestWave3cGrammarsP16(unittest.TestCase):
+    """Wave 3c: P16 unified negative lookahead, folded lead-in optionals, and deleted measure/shortest_num rules."""
+
+    def test_p16_unified_negative_lookahead_and_fail_closed_removed_grammar_forms(self) -> None:
+        bs_source = make_spec(
+            """
+<section lean>
+<h2>Grammars</h2>
+<p>A <dfn export id="t-alpha" lean-kind="set" lean-type="Char">alpha cp</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
+<p>A <dfn export id="g-seg" lean-kind="grammar" lean-name="ValidSeg">valid seg</dfn> is one or more [=alpha cp=]s.</p>
+<p>A <dfn export id="g-body" lean-kind="grammar" lean-name="ValidBody">valid body</dfn> is zero or more [=alpha cp=]s, and must not start with U+0061 (a).</p>
+<p>A <dfn export id="g-nodbl" lean-kind="grammar" lean-name="ValidNoDouble">valid no double</dfn> is zero or more [=alpha cp=]s, and not start with two U+0062 (b).</p>
+<p>A <dfn export id="g-noseg" lean-kind="grammar" lean-name="ValidNoSeg">valid no seg</dfn> is zero or more [=alpha cp=]s, and must not start with: [=valid seg=].</p>
+</section>
+""",
+            shortname="w3c-gram",
+            extra_meta="Lean-Namespace: W3cGram\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="w3c-gram.bs")
+        self.assertIn('startsWith "a" = false', lean_code)
+        self.assertIn('startsWith "bb" = false', lean_code)
+        self.assertIn("¬(∃ (leading : String) (rest : String), (ValidSeg leading) ∧ input = leading ++ rest)", lean_code)
+        typecheck_lean(lean_code)
+
+        # Fail closed on removed `shortest possible string` (Step 13/21/22).
+        bad_shortest = make_spec(
+            """
+<section lean>
+<h2>Bad Shortest</h2>
+<p>A <dfn export id="dec-d" lean-kind="set" lean-type="Char">dec d</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+<p>A <dfn export id="g-bad" lean-kind="grammar" lean-name="BadNum">bad num</dfn> is a shortest possible string of [=dec d=]s, representing a decimal number in the range 0 to 9, inclusive.</p>
+</section>
+""",
+            shortname="bad-short",
+            extra_meta="Lean-Namespace: BadShort\n",
+        )
+        with self.assertRaises(CompileError):
+            compile_spec_text(bad_shortest, source_name="bad-short.bs")
 
 
 if __name__ == "__main__":
