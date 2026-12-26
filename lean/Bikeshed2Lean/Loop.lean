@@ -55,29 +55,6 @@ def forEachLoopM {m : Type → Type} [Monad m] {Elem State Ret : Type}
       | .stop finalState => pure (.completed finalState)
       | .ret value => pure (.earlyReturn value)
 
-/-- Recursive structural `for each` loop combinator supporting skipping `skipCount`
-    subsequent items while tracking the zero-based item index. -/
-def forEachSkipLoopWithSkip {Elem State Ret : Type}
-    (body : Nat → Elem → State → LoopStep (State × Nat) Ret) :
-    List Elem → Nat → Nat → State → LoopOutcome State Ret
-  | [], _, _, state => .completed state
-  | _ :: rest, index, skipCount + 1, state =>
-      forEachSkipLoopWithSkip body rest (index + 1) skipCount state
-  | item :: rest, index, 0, state =>
-      match body index item state with
-      | .continue_ (nextState, skipCount) =>
-          forEachSkipLoopWithSkip body rest (index + 1) skipCount nextState
-      | .stop (finalState, _) => .completed finalState
-      | .ret value => .earlyReturn value
-
-/-- Total indexed `for each` loop combinator starting at index `0`.
-Each iteration returns `(nextState, skipCount)` inside `LoopStep.continue_` to advance past
-`skipCount` following items (for spec steps like "skip the next two bytes"). -/
-def forEachSkipLoop {Elem State Ret : Type} (items : List Elem)
-    (body : Nat → Elem → State → LoopStep (State × Nat) Ret) (state : State) :
-    LoopOutcome State Ret :=
-  forEachSkipLoopWithSkip body items 0 0 state
-
 /-- Progress-carrying stateful queue consumer: consumes from an input queue `List InElem`,
     produces output items `List OutElem`, optionally reports an error/signal `Option Err`,
     and guarantees the remaining queue never grows and strictly shrinks whenever an
@@ -331,12 +308,6 @@ def replacePair {Elem : Type} [BEq Elem] (firstTarget secondTarget replacement :
         replacement :: replacePair firstTarget secondTarget replacement rest
       else
         first :: replacePair firstTarget secondTarget replacement (second :: rest)
-
-/-- True iff `items[index + 1]?` and `items[index + 2]?` both exist and satisfy `pred`. -/
-def hasTwoFollowing {Elem : Type} (pred : Elem → Bool) (items : List Elem) (index : Nat) : Bool :=
-  match items[index + 1]?, items[index + 2]? with
-  | some first, some second => pred first && pred second
-  | _, _ => false
 
 /-- True iff `items` starts with at least two elements both satisfying `pred`. -/
 def startsWithTwo {Elem : Type} (pred : Elem → Bool) : List Elem → Bool

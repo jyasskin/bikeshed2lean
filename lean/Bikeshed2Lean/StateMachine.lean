@@ -89,6 +89,11 @@ structure StateMachineResult (Err Env : Type) where
   errors : List Err
   deriving Repr
 
+/-- Convert a `StateMachineResult` into a `ParseOutcome` by extracting the output value on success. -/
+def StateMachineResult.toParseOutcome {Error Env Value : Type} (extract : Env → Value)
+    (result : StateMachineResult Error Env) : ParseOutcome Error Value :=
+  ⟨if result.succeeded then some (extract result.env) else none, result.errors⟩
+
 /-- Exit the state machine immediately with normal completion (`succeeded := true`).
     Uses `throw .done` on Lean's `ExceptT` as a non-local early-exit jump for normal
     completion—not an error. -/

@@ -1,5 +1,6 @@
 module
 
+public import Bikeshed2Lean.ExistsUnique
 public import Bikeshed2Lean.Identity
 public import Bikeshed2Lean.Loop
 public import Bikeshed2Lean.Parse
