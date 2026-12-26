@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from .dom import (
+    WORD_NUMS,
     CompileError,
     Tok,
     lean_char,
@@ -33,7 +34,6 @@ from .symbols import (
 )
 
 _ORDINAL_IDX: dict[str, int] = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4}
-_WORD_NUMS: dict[str, int] = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 _GENERIC_CMP_RE = re.compile(
     r"^(?:is(?:\s+not)?(?:\s+(?:identical|equal)\s+to)?|"
     r"are(?:\s+not)?(?:\s+(?:identical|equal)(?:\s+to)?)?|"
@@ -51,12 +51,10 @@ class ExprCompiler:
         source: str,
         *,
         active_state_type: str | None = None,
-        inject_overrides: dict[str, str] | None = None,
     ) -> None:
         self.registry = registry
         self.source = source
         self.active_state_type = active_state_type
-        self.inject_overrides = inject_overrides or {}  # sym.id -> injected param name
 
     def _var_expr(self, name: str, env: dict[str, str]) -> str:
         if name in env:
@@ -104,8 +102,6 @@ class ExprCompiler:
         return f"({s})"
 
     def _function_name_for(self, symbol: Symbol) -> str:
-        if symbol.id in self.inject_overrides:
-            return self.inject_overrides[symbol.id]
         ref = self.registry.ref_for_lean(symbol)
         return f"({ref})" if " " in ref and not (ref.startswith("(") and ref.endswith(")")) else ref
 
@@ -306,9 +302,14 @@ class ExprCompiler:
                     if ref_symbol.manual == "none":
                         return "Option _"
                     return ref_symbol.return_type or ref_symbol.type
-        # Possessive chain `<obj>'s <prop1>'s <prop2>...`
-        if any(token.kind == "text" and "'s" in token.val for token in clean) or (
-            clean[0].kind == "text" and re.match(r"^its\b", clean[0].val, flags=re.I)
+        # Possessive chain `<obj>'s <prop1>'s <prop2>...` (skip if expression is a call starting with a callable ref or `result of`/`running`)
+        starts_with_call = (
+            (clean[0].kind == "ref" and self._is_callable_ref(clean[0], line))
+            or (clean[0].kind == "text" and bool(re.match(r"^(?:result\s+of|running)\b", clean[0].val.strip(), flags=re.I)))
+        )
+        if not starts_with_call and (
+            any(token.kind == "text" and "'s" in token.val for token in clean)
+            or (clean[0].kind == "text" and re.match(r"^its\b", clean[0].val, flags=re.I))
         ):
             last_token = clean[-1]
             if last_token.kind == "ref":
@@ -491,7 +492,7 @@ class ExprCompiler:
                     )
                     if num_match:
                         raw_n = num_match.group(1)
-                        val_s = str(_WORD_NUMS[raw_n]) if raw_n in _WORD_NUMS else raw_n
+                        val_s = str(WORD_NUMS[raw_n]) if raw_n in WORD_NUMS else raw_n
                         arg_tys.append("Nat")
                         arg_exprs.append(val_s)
             i += 1
@@ -518,58 +519,6 @@ class ExprCompiler:
                     if resolved_symbol is not None and resolved_symbol.kind in ("predicate", "alias") and resolved_symbol.return_type == "Bool":
                         return True
         return False
-
-    def _extract_subject_tokens(self, part: list[Tok]) -> list[Tok]:
-        """Extract the leading subject tokens from a clause so omitted-subject conjuncts can inherit it."""
-        subject = self._tokens_before_regex(
-            part,
-            r"\b(?:is\s+not|is|are\s+not|are|does\s+not|do\s+not|has|have|starts?|ends?|contains?|equals?|includes?)\b",
-        )
-        return subject
-
-    def _starts_with_verb_only(self, part: list[Tok]) -> bool:
-        if not part:
-            return False
-        head_text = part[0].val.strip().lower() if part[0].kind in ("text", "ref") else ""
-        return bool(
-            re.match(
-                r"^(?:contains?|does\s+not\s+contain|do\s+not\s+contain|starts?\s+with|does\s+not\s+start|ends?\s+with|does\s+not\s+end|has\b|have\b|does\s+not\s+have|includes?\b|equals?\b|does\s+not\s+equal|do\s+not\s+equal|is\b|are\b)",
-                head_text,
-                flags=re.I,
-            )
-        )
-
-    def _inherit_subjects(self, parts: list[list[Tok]]) -> list[list[Tok]]:
-        if len(parts) <= 1:
-            return parts
-        subject = self._extract_subject_tokens(parts[0])
-        if not subject:
-            return parts
-        # If clause 0 starts with `<var>'s ...`, later clauses starting with `its ...` refer to `<var>`.
-        owner_var: str | None = None
-        if (
-            len(subject) >= 2
-            and subject[0].kind == "var"
-            and subject[1].kind == "text"
-            and subject[1].val.lstrip().startswith("'s")
-        ):
-            owner_var = subject[0].val
-        out = [parts[0]]
-        for part in parts[1:]:
-            if self._starts_with_verb_only(part):
-                out.append(list(subject) + part)
-            elif (
-                owner_var is not None
-                and part
-                and part[0].kind == "text"
-                and re.match(r"^its(?:\s+|$)", part[0].val, flags=re.I)
-            ):
-                remaining = re.sub(r"^its(?:\s+|$)", "", part[0].val, flags=re.I).strip()
-                replacement = [Tok("var", owner_var), Tok("text", "'s" + (f" {remaining}" if remaining else ""))] + part[1:]
-                out.append(replacement)
-            else:
-                out.append(part)
-        return out
 
     def _split_comma_and_clauses(self, tokens: list[Tok]) -> list[list[Tok]]:
         """Split comma-separated conjunctions (`A, B, and C` or `A, and B`) while protecting value/range lists."""
@@ -746,25 +695,21 @@ class ExprCompiler:
         # 1. Comma-separated conjunctions (`A, B, and C` / `A, and B`)
         conj_clauses = self._split_comma_and_clauses(tokens)
         if len(conj_clauses) > 1:
-            conj_clauses = self._inherit_subjects(conj_clauses)
             return " && ".join(self._paren(self.compile_condition_tokens(part, env, line)) for part in conj_clauses)
 
         # 2. Comma-separated disjunctions (`A, or B and C`)
         disj_clauses = self._split_top_conj_disj(tokens, "or", require_comma=True)
         if len(disj_clauses) > 1:
-            disj_clauses = self._inherit_subjects(disj_clauses)
             return " || ".join(self._paren(self.compile_condition_tokens(part, env, line)) for part in disj_clauses)
 
         # 3. Bare `or` (lower precedence than bare `and`)
         disjuncts = self._split_top_conj_disj(tokens, "or")
         if len(disjuncts) > 1:
-            disjuncts = self._inherit_subjects(disjuncts)
             return " || ".join(self._paren(self.compile_condition_tokens(part, env, line)) for part in disjuncts)
 
         # 4. Bare `and`
         conjuncts = self._split_top_conj_disj(tokens, "and")
         if len(conjuncts) > 1:
-            conjuncts = self._inherit_subjects(conjuncts)
             return " && ".join(self._paren(self.compile_condition_tokens(part, env, line)) for part in conjuncts)
 
         return self._compile_atomic_cond(tokens, env, line)
@@ -962,11 +907,10 @@ class ExprCompiler:
                             call = f"{self._function_name_for(ref_symbol)} {context_prefix}{lhs} {rhs}{tail_part}"
                             return f"!({call})" if negated else call
 
-        # 10. General `is` / `identical to` / `equals` / `is equal to` / `are` comparisons
-        cmp_scan_text = " ".join(
-            token.val.lower() for token in tokens if token.kind == "text" or self._is_generic_cmp_ref(token, line)
-        )
-        if re.search(r"\b(?:is|are|equals|does\s+not\s+equal|do\s+not\s+equal)\b", cmp_scan_text):
+        # 10. General `is` / `identical to` / linked `equals` / `is equal to` / `are` comparisons
+        has_linked_cmp_ref = any(self._is_generic_cmp_ref(token, line) for token in tokens)
+        cmp_scan_text = " ".join(token.val.lower() for token in tokens if token.kind == "text")
+        if has_linked_cmp_ref or re.search(r"\b(?:is|are)\b", cmp_scan_text):
             return self._compile_is_comparison(tokens, env, line)
 
         # 11. Bare boolean expression (e.g. `<var>flag</var>`)
@@ -1227,7 +1171,7 @@ class ExprCompiler:
         atleast_match = re.search(r"\bat\s+least\s+(one|two|three|four|five|\d+)\s+(?:code\s+points?|bytes?|items?)\b", rhs_full)
         if atleast_match:
             n_raw = atleast_match.group(1)
-            n_val = _WORD_NUMS[n_raw] if n_raw in _WORD_NUMS else int(n_raw)
+            n_val = WORD_NUMS[n_raw] if n_raw in WORD_NUMS else int(n_raw)
             inner = f"{list_lhs}.length ≥ {n_val}"
             return f"!({inner})" if negated else f"({inner})"
 
@@ -1376,10 +1320,22 @@ class ExprCompiler:
         return " || ".join(parts)
 
     def _coalesce_comparison_tokens(self, tokens: list[Tok], line: int) -> list[Tok]:
-        """Turn generic comparison `<ref>` tokens into text and merge adjacent text tokens for verb matching."""
+        """Turn linked generic comparison `<ref>` tokens into canonical text and merge adjacent text tokens."""
         out: list[Tok] = []
         for token in tokens:
-            new_token = Tok("text", token.val) if self._is_generic_cmp_ref(token, line) else token
+            if self._is_generic_cmp_ref(token, line):
+                val_low = token.val.strip().lower()
+                if val_low == "equals":
+                    new_token = Tok("text", "is equal to")
+                elif val_low == "equal" and out and out[-1].kind == "text" and re.search(r"\b(?:does|do)\s+not\s*$", out[-1].val, flags=re.I):
+                    out[-1] = Tok("text", re.sub(r"\b(?:does|do)\s+not\s*$", "is not equal to", out[-1].val, flags=re.I))
+                    continue
+                elif val_low in ("does not equal", "do not equal"):
+                    new_token = Tok("text", "is not equal to")
+                else:
+                    new_token = Tok("text", token.val)
+            else:
+                new_token = token
             if new_token.kind == "text" and out and out[-1].kind == "text":
                 separator = " " if (out[-1].val and new_token.val and not out[-1].val[-1].isspace() and not new_token.val[0].isspace()) else ""
                 out[-1] = Tok("text", out[-1].val + separator + new_token.val)
@@ -1398,36 +1354,13 @@ class ExprCompiler:
     def _compile_is_comparison(self, tokens: list[Tok], env: dict[str, str], line: int) -> str:
         tokens = self._coalesce_comparison_tokens(tokens, line)
 
-        # Symmetric plural form: `<A> and <B> are [not] (equal|identical) [to each other]`
-        if tokens and tokens[-1].kind == "text":
-            eq_match = re.search(
-                r"\bare\s+(not\s+)?(equal|identical)(?:\s+to\s+each\s+other)?\s*\.?$",
-                tokens[-1].val,
-                flags=re.I,
-            )
-            if eq_match:
-                pre_tail = tokens[-1].val[: eq_match.start()].strip()
-                subject_tokens = tokens[:-1] + ([Tok("text", pre_tail)] if pre_tail else [])
-                a_tokens = self._tokens_before_regex(subject_tokens, r"\band\b")
-                b_tokens = self._tokens_after_regex(subject_tokens, r"\band\b")
-                if a_tokens and b_tokens:
-                    symbol_negated = bool(eq_match.group(1))
-                    symbol_kind = eq_match.group(2).lower()
-                    if symbol_kind == "equal":
-                        sym_verb = "is not equal to" if symbol_negated else "is equal to"
-                    else:
-                        sym_verb = "is not identical to" if symbol_negated else "is identical to"
-                    a_expr = self.compile_expr(a_tokens, env, line)
-                    return self._compile_single_is(a_expr, a_tokens, sym_verb, b_tokens, env, line)
-
-        # Find the first top-level comparison verb (`is`, `identical to`, `equals`, `is equal to`, `are`, etc.)
+        # Find the first top-level comparison verb (`is`, `identical to`, `is equal to`, `are`, etc.)
         verb_idx: int | None = None
         verb_match: re.Match[str] | None = None
         verb_pat = re.compile(
-            r"\b(?:is\s+not\s+greater\s+than\s+or\s+equal\s+to|is\s+greater\s+than\s+or\s+equal\s+to|"
+            r"\b(?:is\s+greater\s+than\s+or\s+equal\s+to|"
             r"is\s+less\s+than\s+or\s+equal\s+to|is\s+greater\s+than|is\s+less\s+than|"
             r"is\s+not\s+equal\s+to|is\s+equal\s+to|are\s+not\s+equal\s+to|are\s+equal\s+to|"
-            r"does\s+not\s+equal|do\s+not\s+equal|equals|"
             r"is\s+not\s+identical\s+to|is\s+identical\s+to|are\s+not\s+identical\s+to|are\s+identical\s+to|"
             r"are\s+not\s+in\s+the\s+ranges|are\s+in\s+the\s+ranges|"
             r"is\s+not\s+in\s+the\s+range|is\s+in\s+the\s+range|"
@@ -1450,27 +1383,15 @@ class ExprCompiler:
         lhs_tokens = tokens[:verb_idx] + ([Tok("text", pre)] if pre else [])
         rhs_tokens = ([Tok("text", post)] if post else []) + tokens[verb_idx + 1 :]
         verb = clean_whitespace_lower(verb_match.group(0))
+        if verb == "is not" and rhs_tokens and rhs_tokens[0].kind == "text" and re.match(r"^greater\s+than\s+or\s+equal\s+to\b", rhs_tokens[0].val, flags=re.I):
+            raise CompileError(
+                f"Disallowed negated inequality `is not greater than or equal to`; use `is less than`: {tokens_to_str(tokens)}",
+                source=self.source,
+                line=line,
+            )
 
-        # Special LHS 1: `the next two bytes after <byte> in <input> are [not] in the ranges ...`
+        # Special LHS: `any [but the last] item in <list> is <ineq/eq> <rhs>`
         lhs_full = " ".join(token.val.lower() for token in lhs_tokens if token.kind in ("text", "ref")).strip()
-        if "next two bytes after" in lhs_full and "in the ranges" in verb:
-            var_names = [token.val for token in lhs_tokens if token.kind == "var"]
-            seq_expr = self._var_expr(var_names[-1], env) if var_names else "input"
-            seq_type = self._var_type(var_names[-1], env) if var_names else ""
-            seq_arg = f"(Bikeshed2Lean.SeqLike.toList {self._atom_arg(seq_expr)})" if seq_like_elem_type(seq_type, self.registry) is not None else seq_expr
-            idx_v = env.get("_idx", "_idx")
-            negated = "not" in verb
-            lits = [int(token.meta["int"]) for token in rhs_tokens if token.kind == "byte"]
-            range_clauses: list[str] = []
-            for rhs_idx in range(0, len(lits) - 1, 2):
-                low, high = lits[rhs_idx], lits[rhs_idx + 1]
-                range_clauses.append(f"(0x{low:02X} ≤ byte && byte ≤ 0x{high:02X})")
-            pred_body = " || ".join(range_clauses)
-            pred_fn = f"(fun byte => {pred_body})"
-            check = f"(Bikeshed2Lean.hasTwoFollowing {pred_fn} {seq_arg} {idx_v})"
-            return f"!{check}" if negated else check
-
-        # Special LHS 2: `any [but the last] item in <list> is <ineq/eq> <rhs>`
         if re.match(r"^any\s+(?:but\s+the\s+last\s+)?item\s+in\b", lhs_full):
             var_names = [token.val for token in lhs_tokens if token.kind == "var"]
             if var_names:
@@ -1490,23 +1411,6 @@ class ExprCompiler:
                 item_cond = self._compile_single_is("item", [Tok("var", "item")], verb, rhs_tokens, sub_env, line)
                 return f"({seq_expr}.any (fun item => {item_cond}))"
 
-        # Special LHS 3: Factored possessive subjects (`its <f1> or <f2> <verb> <rhs>` or `<var>'s <f1> or <f2> <verb> <rhs>`)
-        if any(token.kind == "text" and re.search(r"\bor\b", token.val, flags=re.I) for token in lhs_tokens):
-            obj_prefix: list[Tok] | None = None
-            if lhs_tokens and lhs_tokens[0].kind == "text" and re.match(r"^its\b", lhs_tokens[0].val, flags=re.I):
-                obj_prefix = [Tok("text", "its")]
-            elif len(lhs_tokens) >= 2 and lhs_tokens[0].kind == "var" and lhs_tokens[1].kind == "text" and lhs_tokens[1].val.lstrip().startswith("'s"):
-                obj_prefix = [lhs_tokens[0], Tok("text", "'s")]
-            if obj_prefix is not None:
-                refs = [token for token in lhs_tokens if token.kind == "ref"]
-                if len(refs) >= 2:
-                    sub_conds = []
-                    for ref_token in refs:
-                        s_lhs = obj_prefix + [ref_token]
-                        s_expr = self.compile_expr(s_lhs, env, line)
-                        sub_conds.append(self._paren(self._compile_single_is(s_expr, s_lhs, verb, rhs_tokens, env, line)))
-                    return " || ".join(sub_conds)
-
         lhs_expr = self.compile_expr(lhs_tokens, env, line)
 
         # Factored `X is neither A nor B`
@@ -1522,17 +1426,6 @@ class ExprCompiler:
                 cond_b = self._compile_single_is(lhs_expr, lhs_tokens, "is not", b_tokens, env, line)
                 return f"{self._paren(cond_a)} && {self._paren(cond_b)}"
 
-        # Factored `X is not A and not B`
-        if verb in ("is not", "are not", "is not identical to", "are not identical to", "is not equal to", "are not equal to"):
-            rhs_text_only = " ".join(token.val.lower() for token in rhs_tokens if token.kind == "text")
-            if re.search(r"\band\s+not\b", rhs_text_only):
-                a_tokens = self._tokens_before_regex(rhs_tokens, r"\band\s+not\b")
-                b_tokens = self._tokens_after_regex(rhs_tokens, r"\band\s+not\b")
-                if a_tokens and b_tokens:
-                    cond_a = self._compile_single_is(lhs_expr, lhs_tokens, verb, a_tokens, env, line)
-                    cond_b = self._compile_single_is(lhs_expr, lhs_tokens, verb, b_tokens, env, line)
-                    return f"{self._paren(cond_a)} && {self._paren(cond_b)}"
-
         # Multi-value RHS: `X is [either] A, B, or C` / `X is not A or B` / `X is equal to A or B`
         if verb in (
             "is",
@@ -1547,9 +1440,6 @@ class ExprCompiler:
             "is not equal to",
             "are equal to",
             "are not equal to",
-            "equals",
-            "does not equal",
-            "do not equal",
         ):
             alternatives = self._split_value_or_list(rhs_tokens)
             if len(alternatives) > 1:
@@ -1720,23 +1610,28 @@ class ExprCompiler:
             ref_symbol = self.registry.resolve_token(rhs_refs[0], line, required=False)
             if ref_symbol is not None:
                 if ref_symbol.kind == "sum" and ref_symbol.member_of and ref_symbol.ctor:
-                    capture_val = ref_symbol.ctor[0].upper() + ref_symbol.ctor[1:]
-                    if lhs_type.startswith("Option "):
-                        call = f"(match {lhs_expr} with | some _v => {ref_symbol.member_of}.is{capture_val} _v | none => false)"
-                    else:
-                        call = f"({ref_symbol.member_of}.is{capture_val} {lhs_expr})"
-                    return f"!{call}" if negated else call
-                # Manual sum-type variant discriminant check (`its host is an <a>empty host</a>` / `is a <a>domain</a>`)
-                manual_var = self.registry.manual_sum_variants.get(ref_symbol.id)
+                    parent_sum = self.registry.find_sum_type(ref_symbol.member_of)
+                    if parent_sum is None or parent_sum.manual is None:
+                        capture_val = ref_symbol.ctor[0].upper() + ref_symbol.ctor[1:]
+                        if lhs_type.startswith("Option "):
+                            call = f"(match {lhs_expr} with | some _v => {ref_symbol.member_of}.is{capture_val} _v | none => false)"
+                        else:
+                            call = f"({ref_symbol.member_of}.is{capture_val} {lhs_expr})"
+                        return f"!{call}" if negated else call
+                # Sum-type variant discriminant check (`its host is an <a>empty host</a>` / `is a <a>domain</a>`)
+                sum_var = self.registry.sum_variant_by_ref_id.get(ref_symbol.id)
                 lhs_base_type = lhs_type[len("Option ") :].strip() if lhs_type.startswith("Option ") else lhs_type
-                if manual_var is not None and (
-                    not lhs_base_type or lhs_base_type.split(".")[-1] == manual_var[0].local_name.split(".")[-1]
+                if sum_var is not None and (
+                    not lhs_base_type or lhs_base_type.split(".")[-1] == sum_var[0].local_name.split(".")[-1]
                 ):
-                    _, mcspec = manual_var
+                    _, mcspec = sum_var
                     pat_ctor = f".{mcspec.ctor} _" if mcspec.payload_type else f".{mcspec.ctor}"
                     pat = f"some ({pat_ctor})" if (lhs_type.startswith("Option ") and mcspec.payload_type) else (f"some {pat_ctor}" if lhs_type.startswith("Option ") else pat_ctor)
                     yes_branch, no_branch = ("false", "true") if negated else ("true", "false")
                     return f"(match {lhs_expr} with | {pat} => {yes_branch} | _ => {no_branch})"
+                if ref_symbol.kind == "const" and ref_symbol.ctor and ref_symbol.value_type:
+                    yes_branch, no_branch = ("false", "true") if negated else ("true", "false")
+                    return f"(match {lhs_expr} with | .{ref_symbol.ctor} _ => {yes_branch} | _ => {no_branch})"
                 lhs_sum = self.registry.find_sum_type(lhs_type)
                 if lhs_sum is not None and ((rhs_refs[0].lt or rhs_refs[0].val).lower().strip() == "list" or ref_symbol.lean_name == "List"):
                     list_ctor = next((ctor for ctor in (lhs_sum.ctors or []) if ctor.is_list), None)
@@ -1747,8 +1642,13 @@ class ExprCompiler:
                 upper_bound = uint_bound(ref_symbol.lean_name) if ref_symbol.kind == "type" else None
                 if upper_bound is not None:
                     return f"({lhs_expr} ≥ {upper_bound})" if negated else f"({lhs_expr} < {upper_bound})"
-                # If `lhs` has a set-family/enum type matching `rsym.member_of` and `rsym.ctor` is set, compare constructors!
+                # If `lhs` has a set-family/enum/sum type matching `rsym.member_of` and `rsym.ctor` is set, compare constructors!
                 if ref_symbol.ctor is not None and ref_symbol.member_of and lhs_base_type.split(".")[-1] == ref_symbol.member_of.split(".")[-1]:
+                    parent_sym = self.registry.find_by_type_name(ref_symbol.member_of)
+                    if parent_sym is not None and parent_sym.kind == "sum" and any(c.payload_type for c in (parent_sym.ctors or [])):
+                        pat = f"some .{ref_symbol.ctor}" if lhs_type.startswith("Option ") else f".{ref_symbol.ctor}"
+                        yes_b, no_b = ("false", "true") if negated else ("true", "false")
+                        return f"(match {lhs_expr} with | {pat} => {yes_b} | _ => {no_b})"
                     rhs_ctor = f"{ref_symbol.member_of}.{ref_symbol.ctor}"
                     if lhs_type.startswith("Option "):
                         rhs_ctor = f"(some {rhs_ctor})"
@@ -1909,21 +1809,6 @@ class ExprCompiler:
             if concat is not None:
                 return concat
 
-        # 0e. `with a single leading U+XXXX removed, if any`
-        if "single leading" in text and "removed" in text:
-            code_points = [token for token in tokens if token.kind == "cp"]
-            base_tokens = self._tokens_before_regex(tokens, r"\bwith\s+a\s+single\s+leading\b")
-            if code_points and base_tokens:
-                ch = lean_char(int(code_points[0].meta["int"]))
-                return f"(Bikeshed2Lean.stripLeadingChar {ch} {self.compile_expr(base_tokens, env, line)})"
-
-        # 0f. `<arg> with its leading U+XXXX and trailing U+YYYY removed` (only when not preceded by an outer call!)
-        if "with its leading" in text and "trailing" in text and "removed" in text:
-            base_tokens = self._tokens_before_regex(tokens, r"\bwith\s+its\s+leading\b")
-            if base_tokens and not any(token.kind == "ref" and self._is_callable_ref(token, line) for token in base_tokens):
-                base_expr = self.compile_expr(base_tokens, env, line)
-                return f"(String.ofList (({base_expr}.toList.drop 1).dropLast))"
-
         # 0g. Postfix participial algorithm modifier: `<expr>, <algo-ref>` (e.g. `c, normalized` / `s, normalized`)
         if (
             len(tokens) >= 3
@@ -2045,26 +1930,6 @@ class ExprCompiler:
         if re.match(r"^that\s+(?:code\s+point|code\s+unit|byte|item)$", full_text) and "_that_elem" in env:
             return env["_that_elem"]
 
-        # Lookahead hex-decoded two bytes: `two bytes after <byte> in <input>, decoded, and then interpreted as a hexadecimal number`
-        if "two bytes after" in full_text and "hexadecimal" in full_text:
-            var_names = [token.val for token in tokens if token.kind == "var"]
-            seq_expr = self._var_expr(var_names[-1], env) if var_names else "input"
-            seq_type = self._var_type(var_names[-1], env) if var_names else ""
-            seq_lst = f"(Bikeshed2Lean.SeqLike.toList {self._atom_arg(seq_expr)})" if seq_like_elem_type(seq_type, self.registry) is not None else seq_expr
-            idx_v = env.get("_idx", "_idx")
-            dec_ref = next((token for token in tokens if token.kind == "ref"), None)
-            if dec_ref is not None:
-                dep_symbol = self.registry.resolve_token(dec_ref, line, required=False)
-                if dep_symbol is not None and dep_symbol.kind == "algorithm":
-                    pair_list = f"[{seq_lst}[{idx_v} + 1]!, {seq_lst}[{idx_v} + 2]!]"
-                    decoder_explicit_params = explicit_params(dep_symbol.params)
-                    if decoder_explicit_params and seq_like_elem_type(decoder_explicit_params[0].type, self.registry) is not None:
-                        pair_arg = f"(Bikeshed2Lean.SeqLike.ofList {pair_list})"
-                    else:
-                        pair_arg = pair_list
-                    return f"(Bikeshed2Lean.parseRadixNat 16 ({self._function_name_for(dep_symbol)} {pair_arg}).toList)"
-            return f"(Bikeshed2Lean.hexByteVal ({seq_lst}[{idx_v} + 1]!) * 16 + Bikeshed2Lean.hexByteVal ({seq_lst}[{idx_v} + 2]!))"
-
         # Radix integer parsing: `mathematical integer value that is represented by <var> in radix-<R/10> ...`
         if "mathematical integer value" in full_text and "radix-" in full_text:
             var_names = [token.val for token in tokens if token.kind == "var"]
@@ -2090,46 +1955,6 @@ class ExprCompiler:
                 ch_expr = f"({base_expr}.getD '\\x00')" if base_type == "Option Char" else base_expr
                 fn = "Bikeshed2Lean.hexDigitVal" if "hexadecimal" in full_text else "Bikeshed2Lean.decDigitVal"
                 return f"({fn} {ch_expr})"
-
-        # Shortest base-10 string or byte sequence:
-        # `shortest sequence of [digits | 0x30 to 0x39, inclusive,] representing <expr> in base ten`
-        if "shortest sequence" in full_text and "base ten" in full_text:
-            before_rep = self._tokens_before_regex(tokens, r"\brepresenting\b")
-            after_rep = self._tokens_after_regex(tokens, r"\brepresenting\b")
-            val_tokens = self._tokens_before_regex(after_rep, r"\bin\s+base\s+ten\b") if after_rep else []
-            num_expr: str | None = None
-            if val_tokens:
-                var_expr = self.compile_expr(val_tokens, env, line)
-                value_type = self._infer_tokens_type(val_tokens, env, line)
-                if value_type == "Option Nat":
-                    num_expr = f"({var_expr}.getD 0)"
-                elif value_type == "Option Char":
-                    num_expr = f"({var_expr}.getD '\\x00').toNat"
-                elif value_type == "Char" or is_char_like_type(value_type, env):
-                    num_expr = char_to_nat_expr(var_expr, value_type, env)
-                elif uint_bound(value_type) is not None:
-                    num_expr = f"({var_expr}.toNat)"
-                else:
-                    num_expr = var_expr
-            else:
-                var_names = [token.val for token in tokens if token.kind == "var"]
-                if var_names:
-                    var_expr = self._var_expr(var_names[0], env)
-                    value_type = self._var_type(var_names[0], env)
-                    if value_type == "Option Nat":
-                        num_expr = f"({var_expr}.getD 0)"
-                    elif value_type == "Option Char":
-                        num_expr = f"({var_expr}.getD '\\x00').toNat"
-                    elif value_type == "Char" or is_char_like_type(value_type, env):
-                        num_expr = char_to_nat_expr(var_expr, value_type, env)
-                    elif uint_bound(value_type) is not None:
-                        num_expr = f"({var_expr}.toNat)"
-                    else:
-                        num_expr = var_expr
-            if num_expr is not None:
-                if any(token.kind == "byte" for token in before_rep):
-                    return f"((Bikeshed2Lean.natToDecList {num_expr}).map (fun char => UInt8.ofNat char.toNat))"
-                return f"(String.ofList (Bikeshed2Lean.natToDecList {num_expr}))"
 
         # Queue / nominal SeqLike / string conversions
         if "converted to" in full_text:
@@ -2174,7 +1999,7 @@ class ExprCompiler:
                 rhs_type = self._infer_tokens_type(rhs_tokens, env, line)
                 if rhs_type == "UInt8":
                     return rhs_expr
-                return f"(UInt8.ofNat {self._coerce_nat_arith_operand(rhs_expr, rhs_tokens, env, line)})"
+                return f"(UInt8.ofNat {self._atom_arg(self._coerce_nat_arith_operand(rhs_expr, rhs_tokens, env, line))})"
         if re.match(r"^byte\s+sequence\s+whose\s+first\s+byte\s+is\b", full_text):
             rhs_tokens = self._tokens_after_regex(tokens, r"\bis\b")
             if rhs_tokens:
@@ -2182,7 +2007,7 @@ class ExprCompiler:
                 rhs_type = self._infer_tokens_type(rhs_tokens, env, line)
                 if rhs_type == "UInt8":
                     return f"[{rhs_expr}]"
-                return f"[UInt8.ofNat {self._coerce_nat_arith_operand(rhs_expr, rhs_tokens, env, line)}]"
+                return f"[UInt8.ofNat {self._atom_arg(self._coerce_nat_arith_operand(rhs_expr, rhs_tokens, env, line))}]"
 
         # Separated string join (`whose contents are <list>'s items, in order, separated from each other by <sep>`)
         if "whose contents are" in text and "separated" in text and "by" in text:
@@ -2439,13 +2264,6 @@ class ExprCompiler:
                 if not tail:
                     return self._var_expr(slot_var, env)
                 return self._compile_possessive([Tok("var", slot_var)] + tail, env, line)
-            if (
-                base_symbol is not None
-                and base_symbol.ctor is not None
-                and env.get("_last_matched_variant") == base_symbol.ctor
-                and env.get("_last_matched_var")
-            ):
-                return self._compile_possessive([Tok("var", env["_last_matched_var"])] + tokens[1:], env, line)
             if base_symbol is not None and base_symbol.manual != "this":
                 owner_expr = self.compile_expr([tokens[0]], env, line)
                 owner_type = self._infer_tokens_type([tokens[0]], env, line)
@@ -2522,6 +2340,18 @@ class ExprCompiler:
                     then_tokens = pre_ow[:idx] + ([Tok("text", then_tail)] if then_tail else [])
                     cond_tokens = ([Tok("text", cond_head)] if cond_head else []) + pre_ow[idx + 1 :]
                     if then_tokens and cond_tokens:
+                        # P03 #1: Option-narrowing (`<var>x</var> if <var>x</var> is given; otherwise <default>` -> `x.getD default`).
+                        if (
+                            len(then_tokens) == 1
+                            and then_tokens[0].kind == "var"
+                            and len(cond_tokens) == 2
+                            and cond_tokens[0].kind == "var"
+                            and cond_tokens[0].val == then_tokens[0].val
+                            and cond_tokens[1].kind == "text"
+                            and re.fullmatch(r"is\s+(?:given|non-?null|not\s+null)", cond_tokens[1].val.strip(), flags=re.I)
+                            and self._var_type(then_tokens[0].val, env).startswith("Option ")
+                        ):
+                            return f"({self._var_expr(then_tokens[0].val, env)}.getD {self.compile_expr(else_tokens, env, line)})"
                         cond_expr = self.compile_condition_tokens(cond_tokens, env, line)
                         then_expr = self.compile_expr(then_tokens, env, line)
                         else_expr = self.compile_expr(else_tokens, env, line)
@@ -3058,7 +2888,6 @@ class ExprCompiler:
             if len(segments) >= 2:
                 use_named = (
                     call_symbol.manual is None
-                    and call_symbol.id not in self.inject_overrides
                     and len(segments) <= len(explicit_param_list)
                     and len({param.name for param in explicit_param_list[: len(segments)]}) == len(segments)
                     and all(bool(param.name) and param.name != "_" for param in explicit_param_list[: len(segments)])
@@ -3193,19 +3022,7 @@ class ExprCompiler:
                             arg_expr = self._maybe_widen_refinement(arg_expr, arg_type, exp_type)
                 add_pos_arg(arg_expr, arg_type)
             elif token.kind == "code":
-                exp_type = explicit_param_list[pos_idx].type if pos_idx < len(explicit_param_list) else ""
-                if (
-                    exp_type
-                    and exp_type not in ("String", "Char", "Nat", "Int", "Bool")
-                    and " " not in exp_type
-                    and exp_type not in sl_map_call
-                    and exp_type not in impl_names_call
-                    and self.registry.find_refined_type(exp_type) is None
-                    and self.registry.find_wrapper_type(exp_type) is None
-                ):
-                    add_pos_arg(f".{sanitize_ident(token.val.lower())}", exp_type)
-                else:
-                    add_pos_arg(lean_str(token.val), "String")
+                add_pos_arg(lean_str(token.val), "String")
             elif token.kind == "cp":
                 code_point_int = int(token.meta["int"])
                 add_pos_arg(lean_char(code_point_int), "Char", cp_int=code_point_int)
@@ -3247,7 +3064,7 @@ class ExprCompiler:
                     )
                     assert num_match is not None
                     raw_n = num_match.group(1)
-                    add_pos_arg(str(_WORD_NUMS[raw_n]) if raw_n in _WORD_NUMS else raw_n, "Nat")
+                    add_pos_arg(str(WORD_NUMS[raw_n]) if raw_n in WORD_NUMS else raw_n, "Nat")
                 else:
                     bound_var_match = re.search(r"\b(?:on|of|with|to|from|in)\s+the\s+([A-Za-z_][A-Za-z0-9_]*)\b", token.val, flags=re.I)
                     if bound_var_match:

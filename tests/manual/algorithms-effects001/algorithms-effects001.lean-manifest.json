@@ -39,6 +39,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "badInput",
         "data-lean-kind": "enum",
         "data-lean-member-of": "EffErr",
         "data-lean-module": "SynthEff.Generated",
@@ -157,6 +158,42 @@
         ]
       }
     },
+    "counter-val": {
+      "spec": "algorithms-effects001",
+      "id": "counter-val",
+      "old_ids": [],
+      "link_texts": [
+        "count"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "counter box"
+      ],
+      "lean_name": "SynthEff.CounterBox.count",
+      "local_name": "CounterBox.count",
+      "module": "SynthEff.Generated",
+      "kind": "field",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "CounterBox",
+      "ctor": null,
+      "field_name": "count",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "count",
+        "data-lean-member-of": "CounterBox",
+        "data-lean-module": "SynthEff.Generated",
+        "data-lean-name": "SynthEff.CounterBox.count"
+      }
+    },
     "counter-box": {
       "spec": "algorithms-effects001",
       "id": "counter-box",
@@ -196,42 +233,6 @@
         "data-lean-kind": "struct",
         "data-lean-module": "SynthEff.Generated",
         "data-lean-name": "SynthEff.CounterBox"
-      }
-    },
-    "counter-val": {
-      "spec": "algorithms-effects001",
-      "id": "counter-val",
-      "old_ids": [],
-      "link_texts": [
-        "count"
-      ],
-      "dfn_type": "dfn",
-      "dfn_for": [
-        "counter box"
-      ],
-      "lean_name": "SynthEff.CounterBox.count",
-      "local_name": "CounterBox.count",
-      "module": "SynthEff.Generated",
-      "kind": "struct",
-      "type": "Nat",
-      "params": [],
-      "return_type": "Nat",
-      "effect": "pure",
-      "error_type": null,
-      "manual": null,
-      "member_of": "CounterBox",
-      "ctor": null,
-      "field_name": "count",
-      "elem_fn": null,
-      "list_helper": null,
-      "fields": null,
-      "ctors": null,
-      "context_params": [],
-      "data_lean_attrs": {
-        "data-lean-field": "count",
-        "data-lean-member-of": "CounterBox",
-        "data-lean-module": "SynthEff.Generated",
-        "data-lean-name": "SynthEff.CounterBox.count"
       }
     },
     "drive-consumer": {

@@ -19,7 +19,11 @@ inductive DocRoute where
   | list (val : List String)
   deriving DecidableEq, Repr
 
+instance : Bikeshed2Lean.ValueIdentity DocRoute where
+
 instance : Inhabited DocRoute := ⟨.list []⟩
+
+instance : Coe String DocRoute := ⟨DocRoute.raw⟩
 
 def DocRoute.isRaw : DocRoute → Bool
   | .raw _ => true
@@ -37,16 +41,17 @@ def DocRoute.isList : DocRoute → Bool
     DocRoute.isList value = !(DocRoute.isRaw value) := by
   cases value <;> rfl
 
-/-- Compiled from `sum-types001.bs`:L22 (`#make-raw-route`). -/
+/-- Compiled from `sum-types001.bs`:L26 (`#make-raw-route`). -/
 def makeRawRoute (s : String) : DocRoute := Id.run do
   return (DocRoute.raw (s))
 
-/-- Compiled from `sum-types001.bs`:L29 (`#route-count`). -/
+/-- Compiled from `sum-types001.bs`:L33 (`#route-count`). -/
 def routeCount (route : DocRoute) : Nat := Id.run do
-  if branchCondition : ((DocRoute.isRaw route)) then
+  match route with
+  | .raw _ =>
     return 1
-  else
-    return ((match caseProof : route with | .list items => items | .raw _ => False.elim (by simp_all +zetaDelta)).length)
+  | .list list =>
+    return (list.length)
 
 end SynthSum
 

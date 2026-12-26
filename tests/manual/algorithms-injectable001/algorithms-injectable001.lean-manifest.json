@@ -69,7 +69,7 @@
       "local_name": "filterValid",
       "module": "SynthInj.Generated",
       "kind": "algorithm",
-      "type": "(Char \u2192 Bool) \u2192 String \u2192 String",
+      "type": "String \u2192 String",
       "params": [
         {
           "name": "input",

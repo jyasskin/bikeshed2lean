@@ -25,21 +25,23 @@ def isUpperCp (char : Char) : Bool :=
 def isLowerCp (char : Char) : Bool :=
   (0x0061 ≤ char.toNat && char.toNat ≤ 0x007A)
 
-/-- Element-level helper for `foldLower`, compiled from `algorithms-control-flow001.bs`:L22 (`#upper-to-lower`). -/
-def foldLowerChar (char : Char) : Char :=
-  if isUpperCp char then Char.ofNat (char.toNat + 32) else char
+/-- Compiled from `algorithms-control-flow001.bs`:L23 (`#upper-to-lower`). -/
+def foldLower (input : String) : String := Id.run do
+  let mut out := ""
+  for ch in input.toList do
+    if (isUpperCp ch) then
+      out := (out.push (ch))
+    else
+      out := (out.push (ch))
+  return out
 
-/-- Compiled from `algorithms-control-flow001.bs`:L22 (`#upper-to-lower`). -/
-def foldLower (input : String) : String :=
-  String.ofList (input.toList.map foldLowerChar)
-
-/-- Compiled from `algorithms-control-flow001.bs`:L25 (`#pick-bound`). -/
+/-- Compiled from `algorithms-control-flow001.bs`:L37 (`#pick-bound`). -/
 def pickBound (from_ : Nat) (end_ : Nat) : Nat := Id.run do
   if (from_ < end_) then
     return from_
   return end_
 
-/-- Compiled from `algorithms-control-flow001.bs`:L33 (`#count-digits`). -/
+/-- Compiled from `algorithms-control-flow001.bs`:L45 (`#count-digits`). -/
 def countDigits (input : String) : Nat := Id.run do
   let mut total := 0
   for ch in input.toList do
@@ -47,7 +49,7 @@ def countDigits (input : String) : Nat := Id.run do
       total := total + 1
   return total
 
-/-- Compiled from `algorithms-control-flow001.bs`:L46 (`#countdown`). -/
+/-- Compiled from `algorithms-control-flow001.bs`:L58 (`#countdown`). -/
 def countdown (n : Nat) : Nat := Id.run do
   let rem := n
   let steps := 0

@@ -18,7 +18,7 @@ open Bikeshed2Lean
 def isLowCodePoint (char : Char) : Bool :=
   (0x0000 ≤ char.toNat && char.toNat ≤ 0x007F)
 
-/-- Compiled from `bitwise-and-switch001.bs`:L25 (`#packet-encoder`). -/
+/-- Compiled from `bitwise-and-switch001.bs`:L29 (`#packet-encoder`). -/
 def packetEncoder (_unused : Pipe Char) (cp : Option Char) : FrameOut UInt8 := Id.run do
   match cp with
   | none =>
@@ -42,7 +42,7 @@ def packetEncoder (_unused : Pipe Char) (cp : Option Char) : FrameOut UInt8 := I
     | .earlyReturn value => return value
     | .completed (bytes, _) => return bytes
 
-/-- Compiled from `bitwise-and-switch001.bs`:L62 (`#step-one`). -/
+/-- Compiled from `bitwise-and-switch001.bs`:L66 (`#step-one`). -/
 def stepOne {α : Type} {β : Type} {σ : Type} [PipePush β Char] [PipePush β (List UInt8)] (item : Option α) (runner : FrameRunner α β σ) (input : Pipe α) (output : Pipe β) (mode : FaultMode) : FrameOut β × Pipe α × Pipe β × FrameRunner α β σ := Id.run do
   let mut output := output
   let (res, input, runner) := (SynthBits.FrameRunner.run runner input item)
@@ -50,24 +50,20 @@ def stepOne {α : Type} {β : Type} {σ : Type} [PipePush β Char] [PipePush β 
   | .done =>
     output := SynthBits.PipePush.pushVal output (none : Option β)
     return (res, input, output, runner)
-  | _ =>
-    match res with
-    | .items items =>
-      output := SynthBits.PipePush.pushVal output (items)
-    | _ =>
-      match res with
-      | .fault payload =>
-        match mode with
-        | .substitute =>
-          output := SynthBits.PipePush.pushVal output (Char.ofNat 0xFFFD)
-        | .numeric =>
-          output := SynthBits.PipePush.pushVal output (([(0x26 : UInt8), (0x23 : UInt8)] ++ ((Bikeshed2Lean.natToDecList ((payload.getD default).toNat)).map (fun char => UInt8.ofNat char.toNat)) ++ [(0x3B : UInt8)]))
-        | .abort =>
-          return (res, input, output, runner)
-      | _ => pure ()
+  | .items items =>
+    output := SynthBits.PipePush.pushVal output (items)
+  | .fault _ =>
+    match mode with
+    | .substitute =>
+      output := SynthBits.PipePush.pushVal output (Char.ofNat 0xFFFD)
+    | .numeric =>
+      output := SynthBits.PipePush.pushVal output ([(0x26 : UInt8), (0x23 : UInt8)])
+    | .abort =>
+      return (res, input, output, runner)
+  | _ => pure ()
   return (FrameOut.cont, input, output, runner)
 
-/-- Compiled from `bitwise-and-switch001.bs`:L100 (`#pack-nibble`). -/
+/-- Compiled from `bitwise-and-switch001.bs`:L110 (`#pack-nibble`). -/
 def packNibble (hi : UInt8) (lo : UInt8) : Nat := Id.run do
   return ((((hi.toNat) &&& (0x0F : Nat)) <<< 4) ||| ((lo.toNat) % 16))
 

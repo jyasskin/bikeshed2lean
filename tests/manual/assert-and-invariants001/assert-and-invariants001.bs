@@ -18,9 +18,20 @@ Lean-Aliasing: no-aliasing
 <p>A <dfn export id="small-byte" lean-kind="set" lean-type="UInt8" lean-name="isSmallByte">small byte</dfn> is a byte in the range 0x00 to 0x7F, inclusive.</p>
 <p>A <dfn export id="small-char" lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)" lean-name="isSmallChar">small char</dfn> is a code point in the range U+0000 to U+007F, inclusive.</p>
 <p>A <dfn export id="small-string" lean-kind="predicate" lean-name="isSmallString" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="SmallStr">small string</dfn> is a string whose code points are all [=small char=]s.</p>
-<p>A <dfn export id="raw-decode" lean-kind="algorithm" lean-name="rawDecode" lean-params="(input : List UInt8)" lean-ret="String">raw decode</dfn> of a byte sequence <var>input</var> is a string whose code points have the same values as the values of <var>input</var>'s bytes, in the same order.</p>
+<div algorithm lean-name="rawDecode" lean-params="(input : List UInt8)" lean-ret="String">
+<p>To <dfn export id="raw-decode">raw decode</dfn> a byte sequence <var>input</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty string.</li>
+  <li>For each <var>b</var> of <var>input</var>:
+    <ol>
+      <li>Append a code point whose value is <var>b</var> to <var>output</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
+</div>
 
-<div algorithm lean-name="decodeSmall" lean-params="(input : List UInt8)" lean-ret="SmallStr">
+<div algorithm lean-name="decodeSmall" lean-params="(input : List UInt8)" lean-ret="String">
 <p>To <dfn export id="decode-small">decode small</dfn> a byte sequence <var>input</var>:</p>
 <ol>
   <li>Assert: All bytes in <var>input</var> are [=small byte=]s.</li>
@@ -28,11 +39,19 @@ Lean-Aliasing: no-aliasing
 </ol>
 </div>
 
-<p>A <dfn export id="item-payload" lean-kind="sum" lean-name="ItemPayload">item payload</dfn> is either a <dfn export for="item payload" id="raw-payload">raw payload</dfn> (a string) or a list of zero or more strings.</p>
+<p>A <dfn export id="item-payload" lean-kind="sum" lean-name="ItemPayload">item payload</dfn> is one of the following:</p>
+<ul>
+  <li>a <dfn export for="item payload" id="raw-payload">raw payload</dfn> (a string)</li>
+  <li>a list of zero or more strings</li>
+</ul>
 
-<p>An <dfn export id="item-rec" lean-kind="struct" lean-name="ItemRec">item rec</dfn> has an associated:</p>
-<p>An [=item rec=]'s <dfn export for="item rec" id="item-tag">tag</dfn> is a string, initially the empty string.</p>
-<p>An [=item rec=]'s <dfn export for="item rec" id="item-rec-payload">payload</dfn> is an [=item payload=], initially « ».</p>
+<p>An <dfn export id="item-rec" lean-kind="struct" lean-name="ItemRec">item rec</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="item rec" id="item-tag">tag</dfn></dt>
+  <dd>A string, initially the empty string.</dd>
+  <dt><dfn export for="item rec" id="item-rec-payload">payload</dfn></dt>
+  <dd>An [=item payload=], initially « ».</dd>
+</dl>
 
 <p>An [=item rec=] <dfn export id="item-is-tagged" lean-kind="predicate" lean-name="ItemRec.isTagged">is tagged</dfn> if its [=item rec/tag=] is "<code>list</code>".</p>
 <p>An [=item rec=] has a <dfn export for="item rec" id="item-has-raw" lean-kind="predicate" lean-name="ItemRec.hasRaw">raw payload</dfn> if its [=item rec/payload=] is a [=item payload/raw payload=].</p>
@@ -49,7 +68,7 @@ Lean-Aliasing: no-aliasing
 </div>
 
 <div algorithm lean-name="trimIfTagged" lean-params="(rec : ItemRec) (hinv : ItemRec.Invariant rec)" lean-ret="ItemRec">
-<p>To <dfn export id="trim-if-tagged">trim if tagged</dfn> given an [=item rec=] <var>rec</var>:</p>
+<p>To <dfn export id="trim-if-tagged">trim if tagged</dfn> given an [=item rec=] <var>rec</var>, updating <var>rec</var>:</p>
 <ol>
   <li>If <var>rec</var> [=is tagged=]:
     <ol>

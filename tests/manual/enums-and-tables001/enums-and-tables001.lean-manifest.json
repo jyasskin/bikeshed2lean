@@ -39,6 +39,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "warm",
         "data-lean-kind": "enum",
         "data-lean-member-of": "Tone",
         "data-lean-module": "SynthEnums.Generated",
@@ -73,6 +74,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "deepBlue",
         "data-lean-kind": "enum",
         "data-lean-member-of": "Tone",
         "data-lean-module": "SynthEnums.Generated",
@@ -147,6 +149,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "init",
         "data-lean-kind": "enum",
         "data-lean-member-of": "Phase",
         "data-lean-module": "SynthEnums.Generated",
@@ -181,6 +184,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "done",
         "data-lean-kind": "enum",
         "data-lean-member-of": "Phase",
         "data-lean-module": "SynthEnums.Generated",
@@ -255,6 +259,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "fast",
         "data-lean-kind": "enum",
         "data-lean-member-of": "Flag",
         "data-lean-module": "SynthEnums.Generated",
@@ -289,6 +294,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "safe",
         "data-lean-kind": "enum",
         "data-lean-member-of": "Flag",
         "data-lean-module": "SynthEnums.Generated",

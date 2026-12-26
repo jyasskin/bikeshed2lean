@@ -16,7 +16,11 @@ Lean-Aliasing: no-aliasing
 <h2 id="sums" lean>Sum Types</h2>
 
 <p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> is a sequence of code points.</p>
-<p>A <dfn export id="doc-route" lean-kind="sum" lean-name="DocRoute">doc route</dfn> is either a <dfn export for="doc route" id="raw-doc-route">raw doc route</dfn> (a [=string=]) or a list of zero or more [=string=]s.</p>
+<p>A <dfn export id="doc-route" lean-kind="sum" lean-name="DocRoute">doc route</dfn> is one of the following:</p>
+<ul>
+  <li>a <dfn export for="doc route" id="raw-doc-route">raw doc route</dfn> (a [=string=])</li>
+  <li>a list of zero or more [=string=]s</li>
+</ul>
 
 <div algorithm lean-name="makeRawRoute" lean-params="(s : String)" lean-ret="DocRoute">
 <p>To <dfn export id="make-raw-route">make raw route</dfn> given a string <var>s</var>:</p>
@@ -28,7 +32,13 @@ Lean-Aliasing: no-aliasing
 <div algorithm lean-name="routeCount" lean-params="(route : DocRoute)" lean-ret="Nat">
 <p>To <dfn export id="route-count">route count</dfn> given a [=doc route=] <var>route</var>:</p>
 <ol>
-  <li>If <var>route</var> is a [=raw doc route=], then return 1.</li>
-  <li>Return <var>route</var>'s size.</li>
+  <li>Switch on <var>route</var>:
+    <dl class="switch">
+      <dt>A [=raw doc route=]</dt>
+      <dd>Return 1.</dd>
+      <dt>A list</dt>
+      <dd>Return <var>route</var>'s size.</dd>
+    </dl>
+  </li>
 </ol>
 </div>

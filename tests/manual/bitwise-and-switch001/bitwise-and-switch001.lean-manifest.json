@@ -395,8 +395,44 @@
       ],
       "dfn_type": "dfn",
       "dfn_for": [],
-      "lean_name": "List",
-      "local_name": "List",
+      "lean_name": "SynthBits.FrameOut.items",
+      "local_name": "items",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthBits.FrameOut.items",
+      "member_of": "FrameOut",
+      "ctor": "items",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "items",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "FrameOut",
+        "data-lean-name": "SynthBits.FrameOut.items",
+        "data-lean-value-type": "List \u03b2"
+      },
+      "value_type": "List \u03b2"
+    },
+    "fault-mode": {
+      "spec": "bitwise-and-switch001",
+      "id": "fault-mode",
+      "old_ids": [],
+      "link_texts": [
+        "fault mode"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthBits.FaultMode",
+      "local_name": "FaultMode",
       "module": null,
       "kind": "type",
       "type": "",
@@ -404,7 +440,7 @@
       "return_type": "",
       "effect": "pure",
       "error_type": null,
-      "manual": "List",
+      "manual": "SynthBits.FaultMode",
       "member_of": null,
       "ctor": null,
       "field_name": null,
@@ -415,7 +451,115 @@
       "context_params": [],
       "data_lean_attrs": {
         "data-lean-kind": "type",
-        "data-lean-name": "List"
+        "data-lean-name": "SynthBits.FaultMode"
+      }
+    },
+    "fm-substitute": {
+      "spec": "bitwise-and-switch001",
+      "id": "fm-substitute",
+      "old_ids": [],
+      "link_texts": [
+        "substitute"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "fault mode"
+      ],
+      "lean_name": "SynthBits.FaultMode.substitute",
+      "local_name": "substitute",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthBits.FaultMode.substitute",
+      "member_of": "FaultMode",
+      "ctor": "substitute",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "substitute",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "FaultMode",
+        "data-lean-name": "SynthBits.FaultMode.substitute"
+      }
+    },
+    "fm-numeric": {
+      "spec": "bitwise-and-switch001",
+      "id": "fm-numeric",
+      "old_ids": [],
+      "link_texts": [
+        "numeric"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "fault mode"
+      ],
+      "lean_name": "SynthBits.FaultMode.numeric",
+      "local_name": "numeric",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthBits.FaultMode.numeric",
+      "member_of": "FaultMode",
+      "ctor": "numeric",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "numeric",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "FaultMode",
+        "data-lean-name": "SynthBits.FaultMode.numeric"
+      }
+    },
+    "fm-abort": {
+      "spec": "bitwise-and-switch001",
+      "id": "fm-abort",
+      "old_ids": [],
+      "link_texts": [
+        "abort"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "fault mode"
+      ],
+      "lean_name": "SynthBits.FaultMode.abort",
+      "local_name": "abort",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthBits.FaultMode.abort",
+      "member_of": "FaultMode",
+      "ctor": "abort",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "abort",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "FaultMode",
+        "data-lean-name": "SynthBits.FaultMode.abort"
       }
     },
     "packet-encoder": {

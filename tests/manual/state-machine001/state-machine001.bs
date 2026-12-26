@@ -19,9 +19,13 @@ Lean-Aliasing: no-aliasing
   <tr><td><dfn export id="err-bad-char">bad-char</dfn></td></tr>
 </table>
 
-<p>A <dfn export id="scan-out" lean-kind="struct" lean-name="ScanOut">scan out</dfn> is a struct.</p>
-<p>A [=scan out=]'s <dfn export for="scan out" id="scan-word">word</dfn> is a string, initially the empty string.</p>
-<p>A [=scan out=]'s <dfn export for="scan out" id="scan-count">count</dfn> is a number, initially 0.</p>
+<p>A <dfn export id="scan-out" lean-kind="struct" lean-name="ScanOut">scan out</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="scan out" id="scan-word">word</dfn></dt>
+  <dd>A string, initially the empty string.</dd>
+  <dt><dfn export for="scan out" id="scan-count">count</dfn></dt>
+  <dd>A nonnegative integer, initially 0.</dd>
+</dl>
 
 <p>An <dfn export id="alpha-cp" lean-kind="set" lean-type="Char">alpha cp</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
 <p>The <dfn export id="cur-c" lean-kind="const" lean-manual="c">c</dfn> is the current code point.</p>

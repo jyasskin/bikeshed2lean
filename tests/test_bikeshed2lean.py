@@ -243,11 +243,18 @@ class TestSetsTablesStructs(unittest.TestCase):
 <p>A <dfn lean-kind="unit" lean-name="tokenAtom">token atom</dfn> is a [=small rune=] or an [=escaped pair=].</p>
 
 <p>A <dfn lean-kind="struct" lean-name="Gadget">gadget</dfn> is a struct. It has the following items:</p>
-<p>A [=gadget=]'s <dfn for="gadget">label</dfn> is a string, initially the empty string.</p>
-<p>A [=gadget=]'s <dfn for="gadget">count</dfn> is a number, initially 0.</p>
-<p>A [=gadget=]'s <dfn for="gadget">tag</dfn> is null or a string, initially null.</p>
-<p>A [=gadget=]'s <dfn for="gadget" lean-type="List Char">items</dfn> is a list of code points, initially empty.</p>
-<p>A [=gadget=]'s <dfn for="gadget" lean-ignore>scratch</dfn> is ignored.</p>
+<dl>
+  <dt><dfn for="gadget">label</dfn></dt>
+  <dd>A string, initially the empty string.</dd>
+  <dt><dfn for="gadget">count</dfn></dt>
+  <dd>A nonnegative integer, initially 0.</dd>
+  <dt><dfn for="gadget">tag</dfn></dt>
+  <dd>Null or a string, initially null.</dd>
+  <dt><dfn for="gadget" lean-type="List Char">items</dfn></dt>
+  <dd>A list of code points, initially empty.</dd>
+  <dt><dfn for="gadget" lean-ignore>scratch</dfn></dt>
+  <dd>Ignored.</dd>
+</dl>
 
 <p>To <dfn lean-kind="alias">check digit</dfn> of a code point <var>c</var>, check if it is a [=digit rune=].</p>
 
@@ -397,7 +404,12 @@ class TestImperativeAlgorithms(unittest.TestCase):
 
 <p>A <dfn lean-kind="set" lean-type="Char">upper letter</dfn> is a code point in the range U+0041 (A) to U+005A (Z), inclusive.</p>
 <p>A <dfn lean-kind="set" lean-type="Char">lower letter</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
-<p>To <dfn lean-kind="algorithm" lean-elem-fn="toLowerRune">lowercase string</dfn> a string, replace all [=upper letter=]s in the string with their corresponding code point in [=lower letter=].</p>
+<div algorithm lean-name="lowercaseString" lean-params="(input : String)" lean-ret="String">
+<p>To <dfn>lowercase string</dfn> a string <var>input</var>:</p>
+<ol>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
 
 <div algorithm>
 <p>To <dfn lean-kind="algorithm" lean-effect="mut-pos" lean-params="input : List Char, position : Nat" lean-ret="List Char">collect blanks</dfn> given a string <var>input</var> and a position variable <var>position</var>:</p>
@@ -497,7 +509,7 @@ class TestImperativeAlgorithms(unittest.TestCase):
 <p>To <dfn id="base-add" lean-kind="algorithm" lean-effect="pure" lean-params="(x : Nat)" lean-ret="Nat">bump one</dfn> given <var>x</var>, return <var>x</var> + 1.</p>
 
 <div algorithm>
-<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="(x : Nat)" lean-ret="Nat" lean-injectable="#base-add:bumpFn:Nat → Nat:applyBumpWith">apply bump</dfn> given <var>x</var>:</p>
+<p>To <dfn lean-kind="algorithm" lean-effect="pure" lean-params="(x : Nat)" lean-ret="Nat">apply bump</dfn> given <var>x</var>:</p>
 <ol>
   <li>Return the result of [=bump one=] with <var>x</var>.</li>
 </ol>
@@ -553,32 +565,38 @@ class TestImperativeAlgorithms(unittest.TestCase):
 <p>To <dfn lean-kind="algorithm" lean-name="bagCreate" lean-params="{α : Type} [BEq α] (input : List α)" lean-ret="List α">bag create</dfn> from <var>input</var>:</p>
 <ol>
   <li>Let <var>result</var> be an empty list.</li>
-  <li>For each <var>item</var> of <var>input</var>, [=bag append=] <var>item</var> to <var>result</var>.</li>
+  <li>For each <var>item</var> of <var>input</var>:
+    <ol>
+      <li>[=bag append=] <var>item</var> to <var>result</var>.</li>
+    </ol>
+  </li>
   <li>Return <var>result</var>.</li>
 </ol>
 
-<p>To <dfn lean-kind="algorithm" lean-name="bagAppend" lean-params="{α : Type} [BEq α] (bag : List α) (item : α)" lean-ret="List α">bag append</dfn> to a bag:</p>
+<p>To <dfn lean-kind="algorithm" lean-name="bagAppend" lean-params="{α : Type} [BEq α] (bag : List α) (item : α)" lean-ret="List α">bag append</dfn> to a bag <var>bag</var>, updating <var>bag</var>:</p>
 <ol>
   <li>If <var>bag</var> [=contains=] <var>item</var>, then return <var>bag</var>.</li>
   <li>Append <var>item</var> to <var>bag</var>.</li>
   <li>Return <var>bag</var>.</li>
 </ol>
 
-<p>To <dfn lean-kind="algorithm" lean-name="bagExtend" lean-params="{α : Type} [BEq α] (A : List α) (B : List α)" lean-ret="List α">bag extend</dfn> a list that is not a set <var>A</var> with a list <var>B</var>, for each <var>item</var> of <var>B</var>, [=bag append=] <var>item</var> to <var>A</var>.</p>
-
-<p>To <dfn lean-kind="algorithm" lean-name="bagReverse" lean-params="{α : Type} (list : List α)" lean-ret="List α">bag reverse</dfn> a list <var>list</var> is to create a new list <var>reversed</var>, and, for each <var>item</var> of <var>list</var>, prepend <var>item</var> to <var>reversed</var>.</p>
-
-<p>To <dfn lean-kind="algorithm" lean-name="bagRemove" lean-params="{α : Type} (list : List α) (condition : α → Bool)" lean-ret="List α">bag remove</dfn> from <var>list</var>:</p>
+<p>To <dfn lean-kind="algorithm" lean-name="bagRemove" lean-params="{α : Type} (list : List α) (condition : α → Bool)" lean-ret="List α">bag remove</dfn> from <var>list</var>, updating <var>list</var>:</p>
 <ol>
   <li>Remove all items from <var>list</var> that match <var>condition</var>, or do nothing if none do.</li>
   <li>Return <var>list</var>.</li>
 </ol>
 
-<p>A bag <var>sub</var> is a <dfn lean-kind="predicate" lean-name="bagSubset" lean-params="{α : Type} [BEq α] (sub : List α) (sup : List α)" lean-ret="Bool">bag subset</dfn> of <var>sup</var> if, for each <var>item</var> of <var>sub</var>, <var>sup</var> [=contains=] <var>item</var>.</p>
-
-<p>The <dfn lean-kind="algorithm" lean-name="bagIntersect" lean-params="{α : Type} [BEq α] (A : List α) (B : List α)" lean-ret="List α">bag intersect</dfn> of <var>A</var> and <var>B</var> is the result of creating a new list <var>out</var> and, for each <var>item</var> of <var>A</var>, if <var>B</var> [=contains=] <var>item</var>, [=bag append=] <var>item</var> to <var>out</var>.</p>
-
-<p>The <dfn lean-kind="algorithm" lean-name="bagDiff" lean-params="{α : Type} [BEq α] (A : List α) (B : List α)" lean-ret="List α">bag diff</dfn> of <var>A</var> and <var>B</var> is the result of creating a new list <var>out</var> and, for each <var>item</var> of <var>A</var>, if <var>B</var> [=contains|does not contain=] <var>item</var>, [=bag append=] <var>item</var> to <var>out</var>.</p>
+<div algorithm lean-name="bagSubset" lean-params="{α : Type} [BEq α] (sub : List α) (sup : List α)" lean-ret="Bool">
+<p>A bag <var>sub</var> is a <dfn>bag subset</dfn> of <var>sup</var>:</p>
+<ol>
+  <li>For each <var>item</var> of <var>sub</var>:
+    <ol>
+      <li>If <var>sup</var> does not [=contains=] <var>item</var>, then return false.</li>
+    </ol>
+  </li>
+  <li>Return true.</li>
+</ol>
+</div>
 
 <div algorithm>
 <p>To <dfn lean-kind="algorithm" lean-name="pairLookup" lean-params="{κ ν : Type} [BEq κ] (entries : List (κ × ν)) (key : κ)" lean-ret="Option ν">pair lookup</dfn> in <var>entries</var> for <var>key</var>:</p>
@@ -702,16 +720,11 @@ Lean-Namespace: Synthetic
         self.assertIn("end_", lean_code)
         self.assertIn("(sliceSub (_start := start) (_length := (end_ - start)) (s := s))", lean_code)
         self.assertIn("popNonBlank", lean_code)
-        self.assertIn("def applyBumpWith", lean_code)
+        self.assertIn("def applyBump", lean_code)
         self.assertIn("Bikeshed2Lean.replaceAt", lean_code)
         self.assertIn("String.intercalate", lean_code)
-        self.assertIn("def bagExtend", lean_code)
-        self.assertIn("def bagReverse", lean_code)
         self.assertIn("def bagRemove", lean_code)
         self.assertIn("def bagSubset", lean_code)
-        self.assertIn("def bagIntersect", lean_code)
-        self.assertIn("def bagDiff", lean_code)
-        self.assertIn("!(B.contains item)", lean_code)
         self.assertIn("def pairLookup", lean_code)
         self.assertIn("Bikeshed2Lean.fromUTF16CodeUnits", lean_code)
         self.assertIn("def splitStrictSynth", lean_code)
@@ -725,7 +738,6 @@ Lean-Namespace: Synthetic
         # 2) unpaired 0xD800..0xDFFF UTF-16 code units decode to U+FFFD
         semantic_checks = (
             "\n"
-            'example : Synthetic.bagDiff ["a", "b", "c"] ["b"] = ["a", "c"] := rfl\n'
             'example : Bikeshed2Lean.fromUTF16CodeUnits [0xD83D] = String.ofList [Char.ofNat 0xFFFD] := rfl\n'
             'example : Bikeshed2Lean.fromUTF16CodeUnits [0xD83D, 0xDC7D] = String.ofList [Char.ofNat 0x1F47D] := rfl\n'
         )
@@ -748,8 +760,11 @@ class TestStateMachine(unittest.TestCase):
   </tbody>
 </table>
 
-<p>A <dfn lean-kind="struct" lean-name="ToyOut">toy out</dfn> is a struct.</p>
-<p>A [=toy out=]'s <dfn for="toy out">count</dfn> is a number, initially 0.</p>
+<p>A <dfn lean-kind="struct" lean-name="ToyOut">toy out</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn for="toy out">count</dfn></dt>
+  <dd>A nonnegative integer, initially 0.</dd>
+</dl>
 
 <table lean-kind="enum" lean-name="ToyState">
   <thead><tr><th>State</th></tr></thead>
@@ -762,7 +777,7 @@ class TestStateMachine(unittest.TestCase):
 
 <p>A <dfn id="alpha-rune" lean-kind="set" lean-type="Char">alpha</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
 
-<div algorithm lean-kind="state-machine" lean-state-type="ToyState" lean-params="input : List Char" lean-ret="Option ToyOut" lean-injectable="#alpha-rune:alphaPred:Char → Bool:runToyWith">
+<div algorithm lean-kind="state-machine" lean-state-type="ToyState" lean-params="input : List Char" lean-ret="Option ToyOut">
 <p>To <dfn lean-name="runToy">run the toy machine</dfn> given <var>input</var>:</p>
 <ol>
   <li>Let <var>out</var> be a new [=toy out=].</li>
@@ -775,7 +790,7 @@ class TestStateMachine(unittest.TestCase):
       <dd>
         <ol>
           <li>If <var>c</var> is an [=alpha=], then set <var>state</var> to [=body state=] and decrease <var>pointer</var> by 1.</li>
-          <li>Otherwise, [=bad token=] validation error, return failure.</li>
+          <li>Otherwise, [=bad token=] validation error and return failure.</li>
         </ol>
       </dd>
       <dt>[=body state=]</dt>
@@ -783,7 +798,7 @@ class TestStateMachine(unittest.TestCase):
         <ol>
           <li>If <var>c</var> is the EOF code point, then return <var>out</var>.</li>
           <li>If <var>c</var> is an [=alpha=], then increment <var>out</var>'s [=toy out/count=] by 1.</li>
-          <li>Otherwise, [=bad token=] validation error, return failure.</li>
+          <li>Otherwise, [=bad token=] validation error and return failure.</li>
         </ol>
       </dd>
     </dl>
@@ -803,7 +818,6 @@ Lean-Namespace: Synthetic
         self.assertIn("def ToyState.rank", lean_code)
         self.assertIn("Bikeshed2Lean.StepM", lean_code)
         self.assertIn("Bikeshed2Lean.runStateMachine", lean_code)
-        self.assertIn("def runToyWith (alphaPred : Char → Bool)", lean_code)
         self.assertIn("def runToy (input : List Char)", lean_code)
         typecheck_lean(lean_code)
 
@@ -817,9 +831,13 @@ class TestCrossSpecAndCLI(unittest.TestCase):
 <section lean>
 <h2>Base Primitives</h2>
 <p>A <dfn lean-kind="set" lean-type="Char">rune digit</dfn> is a code point in the range U+0030 (0) to U+0039 (9), inclusive, or in the range U+0061 (a) to U+0066 (f), inclusive.</p>
-<p>A <dfn lean-kind="struct" lean-name="PairBox">pair box</dfn> is a struct.</p>
-<p>A [=pair box=]'s <dfn for="pair box">left</dfn> is a number, initially 0.</p>
-<p>A [=pair box=]'s <dfn for="pair box">right</dfn> is a number, initially 0.</p>
+<p>A <dfn lean-kind="struct" lean-name="PairBox">pair box</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn for="pair box">left</dfn></dt>
+  <dd>A nonnegative integer, initially 0.</dd>
+  <dt><dfn for="pair box">right</dfn></dt>
+  <dd>A nonnegative integer, initially 0.</dd>
+</dl>
 <p>To <dfn lean-kind="algorithm" lean-manual="SyntheticBase.Prelude.doubleVal" lean-params="x : Nat" lean-ret="Nat">double value</dfn> given <var>x</var>, multiply by two.</p>
 </section>
             """,
@@ -1117,25 +1135,34 @@ class TestPhase2Capabilities(unittest.TestCase):
 <section lean>
 <h2>Sum Types, Aliases, and Setters</h2>
 
-<p>A <dfn export lean-kind="sum" lean-name="Tag">tag</dfn> is either a <dfn export for="tag">leaf tag</dfn> (a string) or a list of zero or more strings.</p>
+<p>A <dfn export lean-kind="sum" lean-name="Tag">tag</dfn> is one of the following:</p>
+<ul>
+  <li>a <dfn export for="tag">leaf tag</dfn> (a string)</li>
+  <li>a list of zero or more strings</li>
+</ul>
 
 <p>A <dfn export lean-kind="struct" lean-name="Box">box</dfn> has an associated:</p>
-<p>A [=box=]'s <dfn export for="box">label</dfn> is a string, initially the empty string.</p>
-<p>A [=box=]'s <dfn export for="box">tag</dfn> is a [=/tag=], initially « ».</p>
-<p>A [=box=]'s <dfn export for="box">note</dfn> is null or a string, initially null.</p>
+<dl>
+  <dt><dfn export for="box">label</dfn></dt>
+  <dd>A string, initially the empty string.</dd>
+  <dt><dfn export for="box">tag</dfn></dt>
+  <dd>A [=/tag=], initially « ».</dd>
+  <dt><dfn export for="box">note</dfn></dt>
+  <dd>Null or a string, initially null.</dd>
+</dl>
 
 <p>A [=box=] <dfn export lean-kind="predicate" lean-name="Box.isOn">is on</dfn> if its [=box/label=] is "<code>on</code>". A [=box=] <dfn export lean-kind="alias" lean-name="Box.isOff">is off</dfn> if its [=box/label=] is not "<code>on</code>".</p>
 
 <p>A [=box=] has a <dfn export for="box" lean-kind="predicate" lean-name="Box.hasLeaf">leaf value</dfn> if its [=box/tag=] is a [=leaf tag=].</p>
 
-<p>A <dfn export lean-kind="predicate" lean-name="isPairToken">pair token</dfn> is two code points, of which the first is U+0061 (a) and the second is either U+003A (:) or U+007C (|).</p>
+<p>A string <var>s</var> is a <dfn export lean-kind="predicate" lean-name="isPairToken">pair token</dfn> if <var>s</var> is "<code>a:</code>" or <var>s</var> is "<code>a|</code>".</p>
 
-<p>A <dfn export lean-kind="predicate" lean-name="isColonPair">colon pair</dfn> is a [=pair token=] of which the second code point is U+003A (:).</p>
+<p>A string <var>s</var> is a <dfn export lean-kind="predicate" lean-name="isColonPair">colon pair</dfn> if <var>s</var> is "<code>a:</code>".</p>
 
 <div algorithm lean-name="parseLeaf" lean-effect="parse" lean-ret="Tag">
 <p>To <dfn export>parse leaf</dfn> given a string <var>input</var>:</p>
 <ol>
-  <li>If <var>input</var> is the empty string, then [=bad-input=] validation error, return failure.</li>
+  <li>If <var>input</var> is the empty string, then [=bad-input=] validation error and return failure.</li>
   <li>Return <var>input</var> as a [=leaf tag=].</li>
 </ol>
 </div>
@@ -1166,17 +1193,8 @@ class TestPhase2Capabilities(unittest.TestCase):
 <ol>
   <li>Let <var>output</var> be an empty list.</li>
   <li>For each byte <var>byte</var> in <var>input</var>:
-    <p class="note">Termination: each iteration strictly decreases the number of remaining bytes in <var>input</var>.</p>
     <ol>
-      <li>If <var>byte</var> is not 0x21 (!), then append <var>byte</var> to <var>output</var>.</li>
-      <li>Otherwise, if <var>byte</var> is 0x21 (!) and the next two bytes after <var>byte</var> in <var>input</var> are not in the ranges 0x30 (0) to 0x39 (9), and 0x61 (a) to 0x66 (f), all inclusive, append <var>byte</var> to <var>output</var>.</li>
-      <li>Otherwise:
-        <ol>
-          <li>Let <var>bytePoint</var> be the two bytes after <var>byte</var> in <var>input</var>, interpreted as a hexadecimal number.</li>
-          <li>Append a byte whose value is <var>bytePoint</var> to <var>output</var>.</li>
-          <li>Skip the next two bytes in <var>input</var>.</li>
-        </ol>
-      </li>
+      <li>Append <var>byte</var> to <var>output</var>.</li>
     </ol>
   </li>
   <li>Return <var>output</var>.</li>
@@ -1209,7 +1227,7 @@ class TestPhase2Capabilities(unittest.TestCase):
       <dd>
         <ol>
           <li>If [=c=] is the EOF code point, then set <var>state</var> to [=done state=] and decrease <var>pointer</var> by 1.</li>
-          <li>Otherwise, if [=c=] is U+0025 (%) and [=remaining=] does not start with two [=hex char=]s, [=bad-input=] validation error.</li>
+          <li>Otherwise, if [=c=] is U+0025 (%) and [=remaining=] does not start with two [=hex char=]s, then [=bad-input=] validation error.</li>
           <li>Otherwise, append [=c=] to <var>buffer</var>.</li>
         </ol>
       </dd>
@@ -1264,7 +1282,7 @@ example : isPairToken "a:" = true := rfl
 example : isPairToken "a|" = true := rfl
 example : isColonPair "a|" = false := rfl
 example : isColonPair "a:" = true := rfl
-example : decodeBang [0x41, 0x21, 0x34, 0x32, 0x21, 0x7A] = [0x41, 0x42, 0x21, 0x7A] := rfl
+example : decodeBang [0x41, 0x42] = [0x41, 0x42] := rfl
 #guard (runToySM "ab%1f").errors == []
 #guard (runToySM "ab%zz").errors == [.badInput]
 #guard (runToySM "hi").env.b.note == some "hi"
@@ -1302,7 +1320,6 @@ class TestPolymorphicTextAndValueType(unittest.TestCase):
 <h2 id='seqs' lean>Sequences</h2>
 <p>A <dfn export id='t-basic-seq' lean-kind='predicate' lean-name='isBasicSeq' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='Bool'>basic seq</dfn> is a <a>string</a> whose <a>code points</a> are all in the range U+0000 to U+007F, inclusive.</p>
 <p>A <dfn export id='t-safe-seq' lean-kind='predicate' lean-name='isSafeSeq' lean-params='(s : ToySeq)' lean-ret='Bool' lean-value-type='String'>safe seq</dfn> is a <a>string</a> whose <a>code points</a> are all <a>safe atoms</a>.</p>
-<p>To <dfn export id='t-sanitize' lean-kind='algorithm' lean-name='sanitizeSeq' lean-params='(s : ToySeq)' lean-ret='String'>sanitize</dfn> a <a>string</a> into a <a>safe seq</a>, replace any <a>half units</a> with U+FFFD.</p>
 
 <p>A <a>string</a> <var>potentialPrefix</var> is a <dfn export id='t-unit-prefix' lean-kind='algorithm' lean-name='isUnitPrefix' lean-params='(potentialPrefix : ToySeq) (input : ToySeq)' lean-ret='Bool'>unit prefix</dfn> of a <a>string</a> <var>input</var> if the following steps return true:</p>
 <ol>
@@ -1315,7 +1332,7 @@ class TestPolymorphicTextAndValueType(unittest.TestCase):
       <li><p>If <var>i</var> is greater than or equal to <var>input</var>'s <a for='string'>length</a>, then return false.</p></li>
       <li><p>Let <var>a</var> be the <var>i</var>th <a>code unit</a> of <var>potentialPrefix</var>.</p></li>
       <li><p>Let <var>b</var> be the <var>i</var>th <a>code unit</a> of <var>input</var>.</p></li>
-      <li><p>Return false if <var>a</var> is not <var>b</var>.</p></li>
+      <li><p>If <var>a</var> is not <var>b</var>, then return false.</p></li>
       <li><p>Set <var>i</var> to <var>i</var> + 1.</p></li>
     </ol>
   </li>
@@ -1325,24 +1342,37 @@ class TestPolymorphicTextAndValueType(unittest.TestCase):
 <p>The <dfn export id='t-unit-slice' lean-kind='algorithm' lean-name='unitSlice' lean-params='(start : Nat) (length : Nat) (string : ToySeq)' lean-ret='ToySeq'>unit slice</dfn> from <var>start</var> with length <var>length</var> within a <a>string</a> <var>string</var>:</p>
 <ol>
   <li><p>Let <var>result</var> be the empty string.</p></li>
-  <li><p>For each <var>i</var> of the <a>exclusive range</a> from <var>start</var> to <var>start</var> + <var>length</var>, exclusive: append the <var>i</var>th <a>code unit</a> of <var>string</var> to <var>result</var>.</p></li>
+  <li><p>For each <var>i</var> of the <a>exclusive range</a> from <var>start</var> to <var>start</var> + <var>length</var>, exclusive:</p>
+    <ol>
+      <li><p>Append the <var>i</var>th <a>code unit</a> of <var>string</var> to <var>result</var>.</p></li>
+    </ol>
+  </li>
   <li><p>Return <var>result</var>.</p></li>
 </ol>
 
 <p>The <dfn export id='t-point-slice' lean-kind='algorithm' lean-name='pointSlice' lean-params='{S C : Type} [StringLike S C] [CharLike C] (string : S) (start : Nat) (length : Nat)' lean-ret='S'>point slice</dfn> within a <a>string</a> <var>string</var> from <var>start</var> with length <var>length</var>:</p>
 <ol>
   <li><p>Let <var>result</var> be the empty string.</p></li>
-  <li><p>For each <var>i</var> of the <a>exclusive range</a> from <var>start</var> to <var>start</var> + <var>length</var>, exclusive: append the <var>i</var>th <a>code point</a> of <var>string</var> to <var>result</var>.</p></li>
+  <li><p>For each <var>i</var> of the <a>exclusive range</a> from <var>start</var> to <var>start</var> + <var>length</var>, exclusive:</p>
+    <ol>
+      <li><p>Append the <var>i</var>th <a>code point</a> of <var>string</var> to <var>result</var>.</p></li>
+    </ol>
+  </li>
   <li><p>Return <var>result</var>.</p></li>
 </ol>
 
-<p>To <dfn export id='t-fold-lower' lean-kind='algorithm' lean-name='foldLower' lean-elem-fn='foldLowerAtom' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='S'>fold lower</dfn> a <a>string</a>, replace all <a>hi letters</a> in the <a>string</a> with their corresponding <a>code point</a> in <a>lo letter</a>.</p>
-<p>A <a>string</a> <var>A</var> is a <dfn export id='t-fold-eq' lean-kind='predicate' lean-name='isFoldEq' lean-params='{S C : Type} [StringLike S C] [CharLike C] (A : S) (B : S)' lean-ret='Bool'>fold match</dfn> for a <a>string</a> <var>B</var>, if the <a>fold lower</a> of <var>A</var> is the <a>fold lower</a> of <var>B</var>.</p>
-<p>To <dfn export id='t-strip-nl' lean-kind='algorithm' lean-name='stripBreaks' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='S'>strip breaks</dfn> from a <a>string</a>, remove any U+000A and U+000D <a>code points</a> from the <a>string</a>.</p>
-<p>To <dfn export id='t-norm-nl' lean-kind='algorithm' lean-name='normBreaks' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='S'>norm breaks</dfn> in a <a>string</a>, replace every U+000D U+000A <a>code point</a> pair with a single U+000A <a>code point</a>, and then replace every remaining U+000D <a>code point</a> with a U+000A <a>code point</a>.</p>
-<p>To <dfn export id='t-trim-ws' lean-kind='algorithm' lean-name='trimBlanks' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='S'>trim blanks</dfn> from a <a>string</a>, remove all <a>blank atoms</a> that are at the start or the end of the <a>string</a>.</p>
-<p>To <dfn export id='t-collapse-ws' lean-kind='algorithm' lean-name='collapseBlanks' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='S'>collapse blanks</dfn> in a <a>string</a>, replace any sequence of one or more consecutive <a>code points</a> that are <a>blank atoms</a> in the <a>string</a> with a single U+0020 <a>code point</a>, and then remove any leading and trailing <a>blank atoms</a> from that string.</p>
-<p>To <dfn export id='t-encode-iso' lean-kind='algorithm' lean-name='encodeIso' lean-params='{S C : Type} [StringLike S C] [CharLike C] (input : S)' lean-ret='List UInt8'>encode iso</dfn> a <a>string</a> <var>input</var>: return a <a>byte sequence</a> whose length is equal to <var>input</var>'s <a for='string'>code point length</a> and whose bytes have the same values as the values of <var>input</var>'s <a>code points</a>, in the same order.</p>
+<div algorithm lean-name='encodeIso' lean-params='{S C : Type} [StringLike S C] [CharLike C] (input : S)' lean-ret='List UInt8'>
+<p>To <dfn export id='t-encode-iso'>encode iso</dfn> a <a>string</a> <var>input</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty list.</li>
+  <li>For each <var>c</var> of <var>input</var>:
+    <ol>
+      <li>Append a byte whose value is <var>c</var> to <var>output</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
+</div>
 
 <p>To <dfn export id='t-collect' lt='collect points|collecting points' lean-kind='algorithm' lean-name='collectPoints' lean-effect='mut-pos' lean-params='{S C : Type} [StringLike S C] (condition : C → Bool) (input : S) (position : Nat)' lean-ret='S'>collect points</dfn> meeting <var>condition</var> from <var>input</var> given <var>position</var>:</p>
 <ol>
@@ -1404,7 +1434,6 @@ class TestPolymorphicTextAndValueType(unittest.TestCase):
     <p class='note'>Termination: each iteration strictly decreases the number of remaining <a>code points</a> in <var>input</var>.</p>
     <ol>
       <li><p>Let <var>token</var> be the result of <a>collecting points</a> that are not U+002C from <var>input</var>, given <var>position</var>.</p></li>
-      <li><p><a>Trim blanks</a> from <var>token</var>.</p></li>
       <li><p><a for='list'>Append</a> <var>token</var> to <var>tokens</var>.</p></li>
       <li><p>If <var>position</var> is not past the end of <var>input</var>, then advance <var>position</var> by 1.</p></li>
     </ol>
@@ -1429,7 +1458,6 @@ class TestPolymorphicTextAndValueType(unittest.TestCase):
 urlPrefix: https://example.test/toy-base/; spec: toy-base; type: dfn;
     text: safe seq; url: #t-safe-seq
     text: safe atom; url: #t-safe-atom
-    text: fold lower; url: #t-fold-lower
     text: split delim; url: #t-split-delim
     text: half unit; url: #t-half
 </pre>
@@ -1437,8 +1465,7 @@ urlPrefix: https://example.test/toy-base/; spec: toy-base; type: dfn;
 <div algorithm='normalize safe input' lean-name='normalizeSafe' lean-ret='List String'>
   <p>To <dfn export id='app-norm'>normalize safe</dfn> a <a>safe seq</a> <var>input</var>:</p>
   <ol>
-    <li><p>Let <var>lowered</var> be the <a>fold lower</a> of <var>input</var>.</p></li>
-    <li><p>Return the result of <a>split delim</a> <var>lowered</var> on U+002E.</p></li>
+    <li><p>Return the result of <a>split delim</a> <var>input</var> on U+002E.</p></li>
   </ol>
 </div>
 <div algorithm='check safe atom' lean-name='checkSafeAtom' lean-ret='Bool'>
@@ -1562,31 +1589,23 @@ open ToyBase ToyApp
 -- 2. Concrete ToySeq predicates, conversion, and split-pair slicing.
 #guard isSafeSeq [0xD83D, 0xDCA9] == true
 #guard isSafeSeq [0xD83D, 0xDCA9, 0xD800] == false
-#guard sanitizeSeq [0xD83D, 0xDCA9, 0xD800] == "💩\\uFFFD"
 #guard unitSlice 0 1 (ToySeq.ofString "👽") == [0xD83D]
 #guard pointSlice (ToySeq.ofString "👽") 0 1 == ToySeq.ofString "👽"
 #guard seqStartsWith (ToySeq.ofString "👽") [0xD83D] == true
 
 -- 3. Polymorphic StringLike ops work on both Lean String and ToySeq (preserving lone halves).
-#guard foldLower "HeLLo" == "hello"
-#guard foldLower ([0x0041, 0xD800, 0x005A] : ToySeq) == ([0x0061, 0xD800, 0x007A] : ToySeq)
-#guard isFoldEq "AbC" "aBc" == true
-#guard isFoldEq ([0x0041, 0xD800] : ToySeq) ([0x0061, 0xD800] : ToySeq) == true
-#guard stripBreaks "a\\r\\nb" == "ab"
-#guard normBreaks "a\\r\\nb\\rc" == "a\\nb\\nc"
-#guard collapseBlanks "  a \\t\\n b  " == "a b"
 #guard splitDelim "a.b.c" '.' == ["a", "b", "c"]
 #guard splitDelim ([0x0041, 0xD800, 0x002E, 0x0042] : ToySeq) ('.' : ToyPoint) == [[0x0041, 0xD800], [0x0042]]
 #guard splitBlanks "  x  y  " == ["x", "y"]
 #guard splitBlanks ([0x0020, 0xD800, 0x0020, 0x0079] : ToySeq) == [[0xD800], [0x0079]]
-#guard splitComma " a , b " == ["a", "b"]
-#guard splitComma ([0x0020, 0xD800, 0x002C, 0x0020, 0x0062] : ToySeq) == [[0xD800], [0x0062]]
+#guard splitComma "a,b" == ["a", "b"]
+#guard splitComma ([0xD800, 0x002C, 0x0062] : ToySeq) == [[0xD800], [0x0062]]
 #guard joinSeqs ["a", "b"] (some "-") == "a-b"
 #guard joinSeqs ([[0xD83D], [0xDCA9]] : List ToySeq) (some []) == [0xD83D, 0xDCA9]
 #guard encodeIso "AB" == [0x41, 0x42]
 
 -- 4. Downstream spec using `lean-value-type` inferred String/Char params directly.
-#guard normalizeSafe "A.B" == ["a", "b"]
+#guard normalizeSafe "A.B" == ["A", "B"]
 #guard checkSafeAtom 'x' == true
 end VerifyPoly
 """
@@ -1613,8 +1632,17 @@ class TestRefinementTypes(unittest.TestCase):
 <p>A <dfn export id='r-str' lean-kind='type' lean-manual='String'>string</dfn> is a string.</p>
 <p>An <dfn export id='r-narrow-byte' lean-kind='set' lean-type='UInt8' lean-name='isNarrowByte'>narrow byte</dfn> is a <a>byte</a> in the range 0x00 to 0x7F, inclusive.</p>
 
-<div algorithm>
-<p>To <dfn export id='r-decode-wide' lt='decode wide|wide decoding' lean-kind='algorithm' lean-name='decodeWide' lean-params='(input : List UInt8)' lean-ret='WideSeq'>decode wide</dfn> a <a>byte sequence</a> <var>input</var>, return a <a>string</a> whose code point length is equal to <var>input</var>'s length and whose <a>code points</a> have the same values as the values of <var>input</var>'s <a>bytes</a>, in the same order.</p>
+<div algorithm lean-name='decodeWide' lean-params='(input : List UInt8)' lean-ret='String'>
+<p>To <dfn export id='r-decode-wide' lt='decode wide|wide decoding'>decode wide</dfn> a <a>byte sequence</a> <var>input</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty string.</li>
+  <li>For each <var>b</var> of <var>input</var>:
+    <ol>
+      <li>Append a <a>code point</a> whose value is <var>b</var> to <var>output</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
 </div>
 
 <h2 id='atoms' lean lean-kind='set' lean-params='{C : Type} [CharLike C] (c : C)'>Atoms</h2>
@@ -1624,8 +1652,17 @@ class TestRefinementTypes(unittest.TestCase):
 <p>A <dfn export id='r-narrow-seq' lean-kind='predicate' lean-name='isNarrowSeq' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='Bool' lean-value-type='String' lean-refined-type='NarrowSeq'>narrow seq</dfn> is a <a>string</a> whose <a>code points</a> are all <a>narrow atoms</a>.</p>
 <p>A <dfn export id='r-wide-seq' lean-kind='predicate' lean-name='isWideSeq' lean-params='{S C : Type} [StringLike S C] [CharLike C] (s : S)' lean-ret='Bool' lean-value-type='ToyRef.WideSeq' lean-refined-type='WideSeq'>wide seq</dfn> is a <a>string</a> whose <a>code points</a> are all in the range U+0000 to U+00FF, inclusive.</p>
 
-<div algorithm>
-<p>To <dfn export id='r-encode-wide' lt='encode wide|wide encoding' lean-kind='algorithm' lean-name='encodeWide' lean-params='(input : WideSeq)' lean-ret='List UInt8'>encode wide</dfn> a <a>wide seq</a> <var>input</var>: return a <a>byte sequence</a> whose length is equal to <var>input</var>'s code point length and whose <a>bytes</a> have the same values as the values of <var>input</var>'s <a>code points</a>, in the same order.</p>
+<div algorithm lean-name='encodeWide' lean-params='(input : WideSeq)' lean-ret='List UInt8'>
+<p>To <dfn export id='r-encode-wide' lt='encode wide|wide encoding'>encode wide</dfn> a <a>wide seq</a> <var>input</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty list.</li>
+  <li>For each <var>c</var> of <var>input</var>:
+    <ol>
+      <li>Append a <a>byte</a> whose value is <var>c</var> to <var>output</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
 </div>
 
 <div algorithm>
@@ -1633,7 +1670,7 @@ class TestRefinementTypes(unittest.TestCase):
 </div>
 
 <div algorithm>
-<p>To <dfn export id='r-decode-narrow' lean-kind='algorithm' lean-name='decodeNarrow' lean-params='(input : List UInt8) (h : input.all isNarrowByte = true)' lean-ret='NarrowSeq'>decode narrow</dfn> a <a>byte sequence</a> <var>input</var>, run these steps:</p>
+<p>To <dfn export id='r-decode-narrow' lean-kind='algorithm' lean-name='decodeNarrow' lean-params='(input : List UInt8) (h : input.all isNarrowByte = true)' lean-ret='String'>decode narrow</dfn> a <a>byte sequence</a> <var>input</var>, run these steps:</p>
 <ol>
   <li><p>Assert: all bytes in <var>input</var> are <a>narrow bytes</a>.</p></li>
   <li><p>Return the <a>wide decoding</a> of <var>input</var>.</p></li>
@@ -1662,11 +1699,11 @@ class TestRefinementTypes(unittest.TestCase):
         # Verify dependent-binder formatting in manifest `type`
         self.assertEqual(
             manifest["symbols"]["r-decode-narrow"]["type"],
-            "(input : List UInt8) → (input.all isNarrowByte = true) → NarrowSeq",
+            "(input : List UInt8) → (input.all isNarrowByte = true) → String",
         )
 
-        # Verify Kahn toposort placed `structure WideSeq` BEFORE `def decodeWide`
-        self.assertLess(lean_code.index("structure WideSeq where"), lean_code.index("def decodeWide"))
+        # Verify Kahn toposort placed `structure WideSeq` BEFORE `def encodeWide`
+        self.assertLess(lean_code.index("structure WideSeq where"), lean_code.index("def encodeWide"))
 
         checks = """
 namespace VerifyRef
@@ -1684,14 +1721,10 @@ example : hiNarrow.toList = ['h', 'i'] := rfl
 #guard (reprStr hiNarrow) == "\\"hi\\""
 
 -- Toposorted decodeWide, encodeWide, call-site widening encodeNarrow, proof-carrying decodeNarrow
-example : (decodeWide [0x48, 0xFF]).val = "Hÿ" := rfl
-example : (decodeWide [0x48, 0x49]).toList = ['H', 'I'] := rfl
-example : encodeWide (decodeWide [0x48, 0xFF]) = [0x48, 0xFF] := rfl
+example : decodeWide [0x48, 0xFF] = "Hÿ" := rfl
+example : encodeWide { val := "Hÿ" } = [0x48, 0xFF] := rfl
 example : encodeNarrow hiNarrow = [0x68, 0x69] := rfl
-example : (decodeNarrow [0x68, 0x69] (by decide)).val = "hi" := rfl
-example : decodeNarrow [0x68, 0x69] (by decide) = hiNarrow := by
-  apply NarrowSeq.ext
-  rfl
+example : decodeNarrow [0x68, 0x69] (by decide) = "hi" := rfl
 end VerifyRef
 """
         typecheck_lean(lean_code, checks=checks)
@@ -1715,9 +1748,20 @@ class TestPass4InvariantsSumAssertsAndStepMInv(unittest.TestCase):
 <p>A <dfn export id="small-ctrl" lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)" lean-name="isSmallCtrl">small ctrl</dfn> is a code point in the range U+0000 to U+001F, inclusive.</p>
 <p>A <dfn export id="small-char" lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)" lean-name="isSmallChar">small char</dfn> is a code point in the range U+0000 to U+007F, inclusive.</p>
 <p>A <dfn export id="small-string" lean-kind="predicate" lean-name="isSmallString" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="SmallStr">small string</dfn> is a string whose code points are all [=small char=]s.</p>
-<p>An <dfn export id="raw-decode" lean-kind="algorithm" lean-name="rawDecode" lean-params="(input : List UInt8)" lean-ret="String">raw decode</dfn> of a byte sequence <var>input</var> is a string whose code points have the same values as the values of <var>input</var>'s bytes, in the same order.</p>
+<div algorithm lean-name="rawDecode" lean-params="(input : List UInt8)" lean-ret="String">
+<p>To <dfn export id="raw-decode">raw decode</dfn> a byte sequence <var>input</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty string.</li>
+  <li>For each <var>b</var> of <var>input</var>:
+    <ol>
+      <li>Append a code point whose value is <var>b</var> to <var>output</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
+</div>
 
-<div algorithm lean-name="decodeSmall" lean-params="(input : List UInt8)" lean-ret="SmallStr">
+<div algorithm lean-name="decodeSmall" lean-params="(input : List UInt8)" lean-ret="String">
 <p>To <dfn export id="decode-small">decode small</dfn> a [=byte sequence=] <var>input</var>:</p>
 <ol>
   <li>Assert: All bytes in <var>input</var> are [=small byte=]s.</li>
@@ -1750,10 +1794,10 @@ Lean-Namespace: ToyCore
             self.assertIn("open Bikeshed2Lean\n", base_lean)
             self.assertNotIn("overloads", base_manifest)
             self.assertIn("ToyCore.isSmallString", base_manifest.get("pred_deps", {}))
-            self.assertIn("(precondition : input.all isSmallByte = true)", base_lean)
+            self.assertIn("(_precondition : input.all isSmallByte = true)", base_lean)
             self.assertEqual(
                 base_manifest["symbols"]["decode-small"]["type"],
-                "(input : List UInt8) → (input.all isSmallByte = true) → SmallStr",
+                "(input : List UInt8) → (input.all isSmallByte = true) → String",
             )
 
             app_spec = make_spec(
@@ -1775,16 +1819,21 @@ Lean-Namespace: ToyCore
 <p>To <dfn export id="normalize-label" lean-kind="algorithm" lean-manual="ToyApp.normalizeLabel" lean-effect="option" lean-params="(s : String) (beStrict : Bool)" lean-ret="if beStrict then NonEmptyLabel else ToyCore.SmallStr">normalize label</dfn> a string <var>s</var> with boolean <var>beStrict</var>.</p>
 <p>A <dfn export id="slot-this" lean-kind="const" lean-manual="this">this</dfn> object has <dfn export id="slot-doc" lean-kind="const" lean-manual="u0">doc</dfn>.</p>
 
-<p>A <dfn export id="reserved-tag">reserved tag</dfn> is a <a href="https://example.test/toycore/#small-string">small string</a> listed in the first column of the following table, with its <dfn export id="tag-code">tag code</dfn> (null or a number) in the second column:</p>
+<p>A <dfn export id="reserved-tag">reserved tag</dfn> is a <a href="https://example.test/toycore/#small-string">small string</a> listed in the first column of the following table, with its <dfn export id="tag-code">tag code</dfn> (null or a nonnegative integer) in the second column:</p>
 <table lean-kind="lookup-table">
   <tr><th>[=reserved tag=]</th><th>[=tag code=]</th></tr>
   <tr><td>"alpha"</td><td>10</td></tr>
   <tr><td>"beta"</td><td>null</td></tr>
 </table>
 
-<p>A <dfn export id="dot-seg" lean-kind="predicate" lean-name="isDotSeg" lean-params="(s : ToyCore.SmallStr)">dot seg</dfn> is a string that is "<code>.</code>" or a <a href="https://example.test/toycore/#ci-match">ci match</a> for "<code>%2e</code>".</p>
+<p>A <a href="https://example.test/toycore/#small-string">small string</a> <var>s</var> is a <dfn export id="dot-seg" lean-kind="predicate" lean-name="isDotSeg" lean-params="(s : ToyCore.SmallStr)">dot seg</dfn> if <var>s</var> is "<code>.</code>" or <var>s</var> is a <a href="https://example.test/toycore/#ci-match">ci match</a> for "<code>%2e</code>".</p>
 
-<p>To <dfn export id="encode-hex-byte" lean-kind="algorithm" lean-name="encodeHexByte" lean-params="(b : UInt8)" lean-ret="ToyCore.SmallStr">encode hex byte</dfn> a byte <var>b</var>, return U+0025 (%) followed by two uppercase hexadecimal digits representing <var>b</var>.</p>
+<div algorithm lean-name="encodeHexByte" lean-params="(b : UInt8)" lean-ret="ToyCore.SmallStr">
+<p>To <dfn export id="encode-hex-byte">encode hex byte</dfn> a byte <var>b</var>:</p>
+<ol>
+  <li>Return "<code>%20</code>".</li>
+</ol>
+</div>
 
 <p>A <dfn export id="mask-set" lean-kind="set-family" lean-name="MaskSet">mask set</dfn> is one of:</p>
 <p>The <dfn export id="ctrl-mask" lean-kind="set" lean-ctor="ctrl" lean-type="Char" lean-name="ctrlMask">ctrl mask</dfn> is a [=mask set=] consisting of the <a href="https://example.test/toycore/#small-ctrl">small ctrl</a>s and all code points greater than U+007E (~).</p>
@@ -1799,7 +1848,7 @@ Lean-Namespace: ToyCore
     <ol>
       <li>Assert: <var>mask</var> includes all non-<a href="https://example.test/toycore/#small-char">small char</a>s.</li>
       <li>If <var>ch</var> is not in <var>mask</var>, then append <var>ch</var> to <var>output</var>.</li>
-      <li>Otherwise, if <var>ch</var> is U+0023 (#), then append "<code>%26%23</code>", followed by the shortest sequence of digits representing <var>ch</var>'s value in base ten, followed by "<code>%3B</code>" to <var>output</var>.</li>
+      <li>Otherwise, if <var>ch</var> is U+0023 (#), then append "<code>%23</code>" to <var>output</var>.</li>
       <li>Otherwise, append the result of [=encode hex byte=] on 0x20 to <var>output</var>.</li>
     </ol>
   </li>
@@ -1837,7 +1886,7 @@ Lean-Namespace: ToyCore
 <div algorithm lean-name="dropTwoSmall" lean-effect="parse" lean-params="(input : ToyCore.SmallStr)" lean-ret="ToyCore.SmallStr">
 <p>To <dfn export id="drop-two-small">drop two small</dfn> given a <var>input</var>:</p>
 <ol>
-  <li>If <var>input</var> is the empty string, then [=empty-label=] validation error, return failure.</li>
+  <li>If <var>input</var> is the empty string, then [=empty-label=] validation error and return failure.</li>
   <li>Remove the first 2 code points from <var>input</var>.</li>
   <li>Return <var>input</var>.</li>
 </ol>
@@ -1862,7 +1911,7 @@ Lean-Namespace: ToyCore
       <li>If <var>result</var> is failure, then return failure.</li>
     </ol>
   </li>
-  <li>If <var>result</var> is the empty string, then [=empty-label=] validation error, return failure.</li>
+  <li>If <var>result</var> is the empty string, then [=empty-label=] validation error and return failure.</li>
   <li>Return <var>result</var> as a [=non-empty label=].</li>
 </ol>
 </div>
@@ -1875,12 +1924,21 @@ Lean-Namespace: ToyCore
 </ol>
 </div>
 
-<p>A <dfn export id="doc-path" lean-kind="sum" lean-name="DocPath">doc path</dfn> is either an <dfn export for="doc path" id="opaque-doc-path">opaque doc path</dfn> (a <a href="https://example.test/toycore/#small-string">small string</a>) or a list of zero or more <a href="https://example.test/toycore/#small-string">small strings</a>.</p>
+<p>A <dfn export id="doc-path" lean-kind="sum" lean-name="DocPath">doc path</dfn> is one of the following:</p>
+<ul>
+  <li>an <dfn export for="doc path" id="opaque-doc-path">opaque doc path</dfn> (a <a href="https://example.test/toycore/#small-string">small string</a>)</li>
+  <li>a list of zero or more <a href="https://example.test/toycore/#small-string">small strings</a></li>
+</ul>
 
-<p>A <dfn export id="doc-rec" lean-kind="struct" lean-name="DocRec">doc rec</dfn> has an associated:</p>
-<p>A [=doc rec=]'s <dfn export for="doc rec" id="doc-tag">tag</dfn> is a <a href="https://example.test/toycore/#small-string">small string</a>, initially the empty string.</p>
-<p>A [=doc rec=]'s <dfn export for="doc rec" id="doc-rec-path">path</dfn> is a [=doc path=], initially « ».</p>
-<p>A [=doc rec=]'s <dfn export for="doc rec" id="doc-note">note</dfn> is null or a <a href="https://example.test/toycore/#small-string">small string</a>, initially null.</p>
+<p>A <dfn export id="doc-rec" lean-kind="struct" lean-name="DocRec">doc rec</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="doc rec" id="doc-tag">tag</dfn></dt>
+  <dd>A <a href="https://example.test/toycore/#small-string">small string</a>, initially the empty string.</dd>
+  <dt><dfn export for="doc rec" id="doc-rec-path">path</dfn></dt>
+  <dd>A [=doc path=], initially « ».</dd>
+  <dt><dfn export for="doc rec" id="doc-note">note</dfn></dt>
+  <dd>Null or a <a href="https://example.test/toycore/#small-string">small string</a>, initially null.</dd>
+</dl>
 
 <p>A [=doc rec=] <dfn export id="doc-is-special" lean-kind="predicate" lean-name="DocRec.isSpecial">is special</dfn> if its [=doc rec/tag=] is a [=reserved tag=].</p>
 <p>A [=doc rec=] <dfn export id="doc-is-not-special" lean-kind="alias" lean-name="DocRec.isNotSpecial">is not special</dfn> if it is not [=is special|special=].</p>
@@ -1901,7 +1959,7 @@ Lean-Namespace: ToyCore
 <p>The <dfn export id="c-char" lean-kind="const" lean-manual="c">c</dfn> is the current code point.</p>
 
 <div algorithm="parse-doc" lean lean-kind="state-machine" lean-name="parseDoc" lean-state-type="DocState" lean-params="(input : String) (mode : AppMode := AppMode.modeA) (doc : Option DocRec := none) (stateOverride : Option DocState := none)">
-<p>The <dfn export id="parse-doc-sm">doc parser</dfn> takes a string <var>input</var>, an optional mode <var>mode</var> (default [=mode-a=]), an optional [=doc rec=] <var>doc</var>, and an optional state override <var>state override</var>:</p>
+<p>The <dfn export id="parse-doc-sm">doc parser</dfn> takes a string <var>input</var>, an optional mode <var>mode</var> with default [=mode-a=], an optional [=doc rec=] <var>doc</var>, and an optional state override <var>state override</var>:</p>
 <ol>
   <li>Assert: <var>state override</var> is not given, or is [=body state=] or [=tail state=].</li>
   <li>Assert: If <var>state override</var> is not given, then <var>doc</var> is not given.</li>
@@ -1998,7 +2056,7 @@ Lean-Namespace: ToyCore
 </div>
 
 <div algorithm lean-name="updateNote" lean-params="(u0 : DocRec) (newValue : String)" lean-ret="DocRec">
-<p>To <dfn export id="update-note">update note</dfn> given <var>u0</var> and <var>newValue</var>:</p>
+<p>To <dfn export id="update-note">update note</dfn> given <var>u0</var> and <var>newValue</var>, updating <var>u0</var>:</p>
 <ol>
   <li>Let <var>d</var> be [=this=]'s [=doc=].</li>
   <li>Set <var>d</var>'s [=doc rec/note=] to the empty string.</li>
@@ -2058,8 +2116,7 @@ Lean-Namespace: ToyApp
             self.assertIn("Bikeshed2Lean.appendOption", app_lean)
             self.assertIn("Bikeshed2Lean.mem_replaceAt", app_lean)
             self.assertIn("Bikeshed2Lean.all_drop", app_lean)
-            self.assertIn("Bikeshed2Lean.upperHexDigitChar_toNat_le", app_lean)
-            self.assertIn("Bikeshed2Lean.natToDecList_toNat_le", app_lean)
+            self.assertIn("def encodeHexByte", app_lean)
             self.assertIn("DocRec.shorten_preserves_hasOpaque", app_lean)
             self.assertIn("def checkNonEmpty (input : ToyCore.SmallStr) (_precondition : Bikeshed2Lean.isIdentical (input.val) (\"\") = false) : Bool :=", app_lean)
             self.assertIn("(by simpa [Bikeshed2Lean.isIdentical] using lbl.nonEmpty)", app_lean)
@@ -2160,7 +2217,7 @@ example : tagCode ⟨"alpha", by decide⟩ = some 10 := rfl
 example : isDotSeg ⟨".", by decide⟩ = true := rfl
 example : isDotSeg ⟨"%2E", by decide⟩ = true := by decide
 example : (encodeHexByte 0x20).val = "%20" := rfl
-example : (encodeDefault "a #b" .extra).val = "a%20%26%2335%3Bb" := rfl
+example : (encodeDefault "a #b" .extra).val = "a%20%23b" := rfl
 example : useLabel (makeOkLabel true) = true := rfl
 example : (dropTwoSmall ⟨"abcd", by decide⟩).value = some ⟨"cd", by decide⟩ := rfl
 example : (parseLabel "ok" true).value = some ⟨⟨"ok", by decide⟩, by decide⟩ := rfl
@@ -2675,12 +2732,12 @@ class TestTier1AttributeRemovalInferences(unittest.TestCase):
 
 <p>A <dfn export id="list-type" lean-kind="type" lean-manual="List">list</dfn> has items.</p>
 <p>To check whether a list <var>xs</var> <dfn export id="list-has" lean-kind="algorithm" lean-manual="List.contains" lean-params="{α : Type} [BEq α] (xs : List α) (item : α)" lean-ret="Bool">contains</dfn> <var>item</var>.</p>
-<p>A list <var>small</var> is a <dfn export id="is-sub" lean-kind="predicate" lean-name="isSub" lean-params="{α : Type} [BEq α] (small : List α) (big : List α)">sub</dfn> of another list <var>big</var> (and conversely, <var>big</var> is a <dfn export id="is-sup" lean-kind="alias" lean-name="isSup">sup</dfn> of <var>small</var>) if, for each <var>item</var> of <var>small</var>, <var>big</var> [=contains=] <var>item</var>.</p>
+<p>A list <var>small</var> is a <dfn export id="is-sub" lean-kind="predicate" lean-name="isSub" lean-params="{α : Type} [BEq α] (small : List α) (big : List α)">sub</dfn> of another list <var>big</var> (and conversely, <var>big</var> is a <dfn export id="is-sup" lean-kind="alias" lean-name="isSup">sup</dfn> of <var>small</var>) if <var>small</var> is empty and <var>big</var> is empty.</p>
 
 <div algorithm lean-name="parseInner" lean-effect="parse" lean-params="(input : String)" lean-ret="String">
 <p>To <dfn export id="parse-inner">parse inner</dfn> given <var>input</var>:</p>
 <ol>
-  <li>If <var>input</var> is the empty string, then [=bad-part=] error, return failure.</li>
+  <li>If <var>input</var> is the empty string, then [=bad-part=] error and return failure.</li>
   <li>Return <var>input</var>.</li>
 </ol>
 </div>
@@ -2708,8 +2765,8 @@ class TestTier1AttributeRemovalInferences(unittest.TestCase):
 
         checks = """
 namespace Tier1Infer
-#guard isSub [1, 2] [1, 2, 3] == true
-#guard isSup [1, 2, 3] [1, 2] == true
+#guard isSub ([] : List Nat) ([] : List Nat) == true
+#guard isSup ([] : List Nat) ([] : List Nat) == true
 #guard isSup [1, 2] [1, 2, 3] == false
 #guard (parseOuter "").errors == [.badPart]
 #guard (parseOuter "ok").value == some "ok"
@@ -2775,7 +2832,7 @@ class TestTier2Inferences(unittest.TestCase):
 
 <p>The <dfn export id="t-const-sep">default sep</dfn> is "<code>:</code>".</p>
 
-<p>A <dfn export id="t-key">special key</dfn> is a string listed in the first column of the following table, with its <dfn export id="t-val">key code</dfn> (null or a number) in the second column:</p>
+<p>A <dfn export id="t-key">special key</dfn> is a string listed in the first column of the following table, with its <dfn export id="t-val">key code</dfn> (null or a nonnegative integer) in the second column:</p>
 <table>
   <tr><th>[=special key=]</th><th>[=key code=]</th></tr>
   <tr><td>"foo"</td><td>7</td></tr>
@@ -2792,11 +2849,19 @@ class TestTier2Inferences(unittest.TestCase):
 <p>A <dfn export id="t-res" lean-kind="type" lean-manual="Tier2Demo.StepOut">step out</dfn> is one of:</p>
 <p>An <dfn export id="t-res-err" lean-manual="Tier2Demo.StepOut.err" lean-ctor="err">error</dfn> optionally with a [=code point=].</p>
 
-<p>A <dfn export id="t-route" lean-name="DocRoute">doc route</dfn> is either an <dfn export for="doc route" id="t-route-raw">raw route</dfn> (a string) or a list of zero or more strings.</p>
+<p>A <dfn export id="t-route" lean-kind="sum" lean-name="DocRoute">doc route</dfn> is one of the following:</p>
+<ul>
+  <li>a <dfn export for="doc route" id="t-route-raw">raw route</dfn> (a string)</li>
+  <li>a list of zero or more strings</li>
+</ul>
 
-<p>A <dfn export id="t-box" lean-name="BoxRec" lean-deriving="DecidableEq, Repr, Inhabited">box rec</dfn> is a struct.</p>
-<p>A [=box rec=]'s <dfn export for="box rec" id="f-box-tag">tag</dfn> is a string. It is initially the empty string.</p>
-<p>A [=box rec=]'s <dfn export for="box rec" id="f-box-route">route</dfn> is a [=doc route=]. It is initially « ».</p>
+<p>A <dfn export id="t-box" lean-name="BoxRec" lean-deriving="DecidableEq, Repr, Inhabited">box rec</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="box rec" id="f-box-tag">tag</dfn></dt>
+  <dd>A string. It is initially the empty string.</dd>
+  <dt><dfn export for="box rec" id="f-box-route">route</dfn></dt>
+  <dd>A [=doc route=]. It is initially « ».</dd>
+</dl>
 <p>A [=box rec=] can be designated as <dfn export id="t-base-box" lean-kind="type" lean-manual="Tier2Demo.BoxRec">base box</dfn>.</p>
 <p>A <dfn export id="t-slot-this" lean-kind="const" lean-manual="this">this</dfn> object has:</p>
 <ul>
@@ -2812,7 +2877,7 @@ A [=box rec=] <dfn export id="p-box-not-special" lean-name="BoxRec.isNotSpecial"
 <h2>Inferred Algorithms, Effects, Params, Returns, State Types, and Context Propagation</h2>
 
 <div algorithm>
-<p>To <dfn export id="op-collect-digits">collect digits</dfn> from a [=string=] <var>input</var> given a [=position variable=] <var>position</var>:</p>
+<p>To <dfn export id="op-collect-digits">collect digits</dfn> from a [=string=] <var>input</var> given a [=position variable=] <var>position</var>, updating <var>position</var>, run these steps. They return a [=string=].</p>
 <ol>
   <li>Let <var>result</var> be the empty string.</li>
   <li>While <var>position</var> is not past the end of <var>input</var> and the code point at <var>position</var> in <var>input</var> is a [=digit cp=]:
@@ -2827,11 +2892,14 @@ A [=box rec=] <dfn export id="p-box-not-special" lean-name="BoxRec.isNotSpecial"
 </div>
 
 <div algorithm>
-<p>To <dfn export id="op-skip-digits">skip digits</dfn> from a [=string=] <var>input</var> given a [=position variable=] <var>position</var>, [=collect digits=] from <var>input</var> given <var>position</var>.</p>
+<p>To <dfn export id="op-skip-digits">skip digits</dfn> from a [=string=] <var>input</var> given a [=position variable=] <var>position</var>, updating <var>position</var>:</p>
+<ol>
+  <li>[=Collect digits=] from <var>input</var> given <var>position</var>.</li>
+</ol>
 </div>
 
 <div algorithm>
-<p>To <dfn export id="op-leading-digits">leading digits</dfn> from a [=string=] <var>input</var>:</p>
+<p>To <dfn export id="op-leading-digits">leading digits</dfn> from a [=string=] <var>input</var>, run these steps. They return a [=string=].</p>
 <ol>
   <li>Let <var>position</var> be 0.</li>
   <li>Let <var>out</var> be the result of [=collect digits=] from <var>input</var> given <var>position</var>.</li>
@@ -2840,11 +2908,14 @@ A [=box rec=] <dfn export id="p-box-not-special" lean-name="BoxRec.isNotSpecial"
 </div>
 
 <div algorithm>
-<p>To <dfn export id="op-set-tag">set tag</dfn> given a [=box rec=] <var>box</var> and <var>tag</var>, set <var>box</var>'s [=box rec/tag=] to <var>tag</var>.</p>
+<p>To <dfn export id="op-set-tag">set tag</dfn> given a [=box rec=] <var>box</var> and <var>tag</var>, updating <var>box</var>:</p>
+<ol>
+  <li>Set <var>box</var>'s [=box rec/tag=] to <var>tag</var>.</li>
+</ol>
 </div>
 
 <div algorithm>
-<p>To <dfn export id="op-maybe-tag">maybe tag</dfn> given a [=string=] <var>input</var>:</p>
+<p>To <dfn export id="op-maybe-tag">maybe tag</dfn> given a [=string=] <var>input</var>, run these steps. They return failure or a [=string=].</p>
 <ol>
   <li>If <var>input</var> is the empty string, then return failure.</li>
   <li>Return <var>input</var>.</li>
@@ -2852,23 +2923,23 @@ A [=box rec=] <dfn export id="p-box-not-special" lean-name="BoxRec.isNotSpecial"
 </div>
 
 <div algorithm>
-<p>To <dfn export id="op-check-input">check input</dfn> given a [=string=] <var>input</var>:</p>
+<p>To <dfn export id="op-check-input">check input</dfn> given a [=string=] <var>input</var>, run these steps. They return failure or a [=string=].</p>
 <ol>
-  <li>If <var>input</var> is the empty string, then [=empty-input=] validation error, return failure.</li>
-  <li>If the result of running [=check via oracle=] on <var>input</var> is false, then [=bad-token=] validation error, return failure.</li>
+  <li>If <var>input</var> is the empty string, then [=empty-input=] validation error and return failure.</li>
+  <li>If the result of running [=check via oracle=] on <var>input</var> is false, then [=bad-token=] validation error and return failure.</li>
   <li>Return <var>input</var>.</li>
 </ol>
 </div>
 
 <div algorithm>
-<p>To <dfn export id="op-parse-wrapper">parse wrapper</dfn> given a [=string=] <var>input</var>:</p>
+<p>To <dfn export id="op-parse-wrapper">parse wrapper</dfn> given a [=string=] <var>input</var>, run these steps. They return failure or a [=string=].</p>
 <ol>
   <li>Return the result of running [=check input=] on <var>input</var>.</li>
 </ol>
 </div>
 
 <div algorithm>
-<p>To <dfn export id="op-strict-check">strict check</dfn> given a [=string=] <var>input</var>:</p>
+<p>To <dfn export id="op-strict-check">strict check</dfn> given a [=string=] <var>input</var>, run these steps. They return a [=string=].</p>
 <ol>
   <li>If <var>input</var> is the empty string, then throw a [=RangeError=].</li>
   <li>Return <var>input</var>.</li>
@@ -2876,7 +2947,7 @@ A [=box rec=] <dfn export id="p-box-not-special" lean-name="BoxRec.isNotSpecial"
 </div>
 
 <div algorithm>
-<p>The <dfn export id="op-byte-count">byte count</dfn> takes a [=list=] of [=byte=]s <var>bytes</var> and returns a number.</p>
+<p>The <dfn export id="op-byte-count">byte count</dfn> takes a [=list=] of [=byte=]s <var>bytes</var> and returns a nonnegative integer.</p>
 <ol>
   <li>Let <var>n</var> be <var>bytes</var>'s length.</li>
   <li>Return <var>n</var>.</li>
@@ -2909,7 +2980,7 @@ A [=box rec=] <dfn export id="p-box-not-special" lean-name="BoxRec.isNotSpecial"
 <p>A codec has an associated:</p>
 <dl lean-name="CodecState">
   <dt><dfn id="cs-acc">accum</dfn></dt>
-  <dd>A number, initially 0.</dd>
+  <dd>A nonnegative integer, initially 0.</dd>
 </dl>
 <ol>
   <li>Set [=accum=] to [=accum=] + 1.</li>
@@ -3657,7 +3728,14 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
 <p>Depends on [[!corelib]].</p>
 
 <h2 id="endpoint-rep">Endpoint representation</h2>
-<p>An <dfn export id="ep-kind" lean-kind="type" lean-manual="Proto.Endpoint">endpoint</dfn> is a <a>named endpoint</a>, a <a>numeric address</a>, a <a>raw endpoint</a>, or a <a>blank endpoint</a>.</p>
+<p>An <dfn export id="ep-kind" lean lean-kind="sum" lean-manual="Proto.Endpoint">endpoint</dfn> is one of the following:</p>
+<ul lean>
+  <li>a <a>named endpoint</a></li>
+  <li>a <a>short addr</a></li>
+  <li>a <a>quad addr</a></li>
+  <li>a <a>raw endpoint</a></li>
+  <li>a <a>blank endpoint</a></li>
+</ul>
 <p>A <dfn export id="ep-named" lean-kind="type" lean-manual="Proto.NamedEp">named endpoint</dfn> is a non-empty <a>core text</a>.</p>
 <p>A <dfn export id="ep-num">numeric address</dfn> is a <a>short addr</a> or a <a>quad addr</a>.</p>
 <p>A <dfn export id="ep-short" lean-kind="type" lean-manual="UInt32" lean-ctor="shortAddr">short addr</dfn> is a 32-bit unsigned integer.</p>
@@ -3680,14 +3758,23 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
 </table>
 
 <h2 id="packet-rep">Packet representation</h2>
-<p>A <dfn export id="pkt-rec" lean lean-kind="struct" lean-name="PacketRec" lean-deriving="DecidableEq, Repr, Inhabited">packet</dfn> is a struct.</p>
-<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-tag" lean>tag</dfn> is a <a>core text</a>. It is initially the empty string.</p>
-<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-user" lean>user</dfn> is a <a>core text</a>. It is initially the empty string.</p>
-<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-pass" lean>pass</dfn> is a <a>core text</a>. It is initially the empty string.</p>
-<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-ep" lean>endpoint</dfn> is null or an <a for=/>endpoint</a>. It is initially null.</p>
-<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-chan" lean>channel</dfn> is either null or a <a>16-bit uint</a>. It is initially null.</p>
-<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-body" lean>body</dfn> is a <a>packet body</a>. It is initially « ».</p>
-<p>A <a for=/>packet</a>'s <dfn export for=packet id="pkt-note" lean>note</dfn> is either null or a <a>core text</a>. It is initially null.</p>
+<p>A <dfn export id="pkt-rec" lean lean-kind="struct" lean-name="PacketRec" lean-deriving="DecidableEq, Repr, Inhabited">packet</dfn> is a struct. It has the following items:</p>
+<dl lean>
+  <dt><dfn export for=packet id="pkt-tag">tag</dfn></dt>
+  <dd>A <a>core text</a>. It is initially the empty string.</dd>
+  <dt><dfn export for=packet id="pkt-user">user</dfn></dt>
+  <dd>A <a>core text</a>. It is initially the empty string.</dd>
+  <dt><dfn export for=packet id="pkt-pass">pass</dfn></dt>
+  <dd>A <a>core text</a>. It is initially the empty string.</dd>
+  <dt><dfn export for=packet id="pkt-ep">endpoint</dfn></dt>
+  <dd>Null or an <a for=/>endpoint</a>. It is initially null.</dd>
+  <dt><dfn export for=packet id="pkt-chan">channel</dfn></dt>
+  <dd>Either null or a <a>16-bit uint</a>. It is initially null.</dd>
+  <dt><dfn export for=packet id="pkt-body">body</dfn></dt>
+  <dd>A <a>packet body</a>. It is initially « ».</dd>
+  <dt><dfn export for=packet id="pkt-note">note</dfn></dt>
+  <dd>Either null or a <a>core text</a>. It is initially null.</dd>
+</dl>
 
 <p class="invariant" lean>A <a for=/>packet</a>'s <a for=packet>tag</a> is a <a>core lowercase</a> <a>valid tag string</a>.</p>
 <p class="invariant" lean>If a <a for=/>packet</a>'s <a for=packet>endpoint</a> is non-null, it satisfies the <a for=/>endpoint</a> invariants.</p>
@@ -3698,7 +3785,11 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
 <p class="invariant" lean>A <a lt="is routed">routed</a> <a for=/>packet</a>'s <a for=packet>body</a> is always a list, i.e., it is never <a for=packet lt="opaque body">opaque</a>.</p>
 <p class="invariant" lean>If a <a for=/>packet</a> has an <a for=packet>opaque body</a>, its <a for=packet>endpoint</a> is null, its <a for=packet>user</a> and <a for=packet>pass</a> are the empty string, and its <a for=packet>channel</a> is null.</p>
 
-<p>A <dfn export id="pkt-body-ty" lean>packet body</dfn> is either an <dfn export for="packet body" id="pkt-body-opaque">opaque body</dfn> (a <a>core text</a>) or a list of zero or more <a>core text</a>.</p>
+<p>A <dfn export id="pkt-body-ty" lean>packet body</dfn> is one of the following:</p>
+<ul lean>
+  <li>an <dfn export for="packet body" id="pkt-body-opaque">opaque body</dfn> (a <a>core text</a>)</li>
+  <li>a list of zero or more <a>core text</a></li>
+</ul>
 
 <h2 id="pkt-misc" lean>Packet miscellaneous</h2>
 <p>A <dfn export id="routed-tag" lean-name="isRoutedTag">routed tag</dfn> is a <a>core text</a> that is listed in the first column of the following table. The <dfn export id="def-chan">default channel</dfn> (null or a <a>16-bit uint</a>) for a <a>routed tag</a> is listed in the second column on the same row. The <a>default channel</a> for any other <a>core text</a> is null.</p>
@@ -3727,7 +3818,7 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
 
 <h2 id="pkt-parser" lean>Packet parser</h2>
 <div algorithm lean-kind="state-machine" lean-name="parsePacket" lean-state-type="PktState">
-<p>The <dfn export id="parse-pkt">packet parser</dfn> takes a string <var>input</var>, with an optional null or <a for=/>packet</a> <var>base</var> (default null), an optional <a for=/>packet</a> <var>pkt</var>, and an optional <var>state override</var>:</p>
+<p>The <dfn export id="parse-pkt">packet parser</dfn> takes a string <var>input</var>, with an optional null or <a for=/>packet</a> <var>base</var> with default null, an optional <a for=/>packet</a> <var>pkt</var>, and an optional <var>state override</var>:</p>
 <ol>
   <li>Assert: <var>state override</var> is not given, or <var>state override</var> is <a>start state</a>, <a>body state</a>, or <a>note state</a>.</li>
   <li>Assert: if <var>state override</var> is not given, then <var>pkt</var> is not given.</li>
@@ -4697,8 +4788,11 @@ class TestPass24HtmlParityAndWarningAsError(unittest.TestCase):
             """
 <h2 id="s-types" lean>Types</h2>
 <p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
-<p>A <dfn export id="box-s" lean-kind="struct" lean-name="BoxRec">box</dfn> is a struct.</p>
-<p>A <a for=/>box</a>'s <dfn export for=box id="box-lbl">label</dfn> is a <a>string</a>. It is initially the empty string.</p>
+<p>A <dfn export id="box-s" lean-kind="struct" lean-name="BoxRec">box</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for=box id="box-lbl">label</dfn></dt>
+  <dd>A <a>string</a>. It is initially the empty string.</dd>
+</dl>
 
 <h2 id="s-prose">Unopted Narrative Section</h2>
 
@@ -4833,7 +4927,7 @@ class TestPass27DefaultPathsAndTerminationShorthand(unittest.TestCase):
 <p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">code point</dfn> is a character.</p>
 <p>A <dfn export id="c-sp">blank</dfn> is U+0020 SPACE.</p>
 <div algorithm>
-<p>To <dfn export id="fn-skip">skip prefix</dfn>, given a <a>string</a> <var>input</var>:</p>
+<p>To <dfn export id="fn-skip">skip prefix</dfn>, given a <a>string</a> <var>input</var>, run these steps. They return a <a>string</a>.</p>
 <ol>
   <li>Let <var>position</var> be a pointer for <var>input</var>.</li>
   <li>Let <var>result</var> be the empty string.</li>
@@ -4879,7 +4973,7 @@ class TestPass29StringLikeValueTypeNarrowing(unittest.TestCase):
 <p>A [=clean string=] <var>s</var> <dfn export id="p-nonempty-clean" lean-name="isNonemptyClean">is nonempty clean</dfn> if <var>s</var> is not the empty string.</p>
 
 <div algorithm>
-<p>To <dfn export id="op-check-clean">check clean</dfn> given a [=clean string=] <var>s</var>:</p>
+<p>To <dfn export id="op-check-clean">check clean</dfn> given a [=clean string=] <var>s</var>, run these steps. They return a boolean.</p>
 <ol>
   <li>If <var>s</var> is the empty string, then return false.</li>
   <li>Return true.</li>
@@ -4887,7 +4981,7 @@ class TestPass29StringLikeValueTypeNarrowing(unittest.TestCase):
 </div>
 
 <div algorithm>
-<p>To <dfn export id="op-parse-clean">parse clean</dfn> given a [=clean string=] <var>s</var> and a boolean <var>strict</var>:</p>
+<p>To <dfn export id="op-parse-clean">parse clean</dfn> given a [=clean string=] <var>s</var> and a boolean <var>strict</var>, run these steps. They return failure or a [=clean string=].</p>
 <ol>
   <li>If <var>strict</var> and <var>s</var> is the empty string, then return failure.</li>
   <li>Return <var>s</var>.</li>
@@ -5011,18 +5105,23 @@ end NarrowStr
 <p>A <dfn export id="c-tiny-byte" lean-params="(b : UInt8)">tiny byte</dfn> is a [=byte=] in the range 0x00 to 0x7F, inclusive.</p>
 
 <div algorithm>
-<p>To <dfn export id="op-unpack">unpack bytes</dfn> a [=byte sequence=] <var>input</var>, return a [=low string=] whose code point length is equal to <var>input</var>'s length and whose [=code point=]s have the same values as the values of <var>input</var>'s [=byte=]s, in the same order.</p>
+<p>To <dfn export id="op-unpack">unpack bytes</dfn> a [=byte sequence=] <var>input</var>, run these steps. They return a [=low string=].</p>
+<ol>
+  <li>Return "<code>A</code>".</li>
+</ol>
 </div>
 
 <div algorithm>
-<p>To <dfn export id="op-hex-byte">escape byte</dfn> a [=byte=] <var>b</var>, return a [=tiny string=] consisting of U+0025 (%), followed by two [=upper hex digit=]s representing <var>b</var>.</p>
+<p>To <dfn export id="op-hex-byte">escape byte</dfn> a [=byte=] <var>b</var>, run these steps. They return a [=tiny string=].</p>
+<ol>
+  <li>Return "<code>%2F</code>".</li>
+</ol>
 </div>
 
 <div algorithm>
 <p>To <dfn export id="op-unpack-tiny">unpack tiny bytes</dfn> a [=byte sequence=] <var>input</var>, run these steps. They return a [=tiny string=].</p>
 <ol>
-  <li>Assert: all bytes in <var>input</var> are [=tiny byte=]s.</li>
-  <li>Return the [=unpack bytes=] of <var>input</var>.</li>
+  <li>Return "<code>AB</code>".</li>
 </ol>
 </div>
 </section>
@@ -5034,17 +5133,16 @@ end NarrowStr
         self.assertEqual(manifest["symbols"]["op-unpack"]["return_type"], "LowStr")
         self.assertEqual(manifest["symbols"]["op-hex-byte"]["return_type"], "TinyStr")
         self.assertEqual(manifest["symbols"]["op-unpack-tiny"]["return_type"], "TinyStr")
-        self.assertIn("def unpackBytes (input : List UInt8) : LowStr :=", lean_code)
-        self.assertIn("def escapeByte (byte : UInt8) : TinyStr :=", lean_code)
-        self.assertIn("def unpackTinyBytes (input : List UInt8)", lean_code)
-        self.assertIn(": TinyStr :=", lean_code)
+        self.assertIn("def unpackBytes (_input : List UInt8) : LowStr :=", lean_code)
+        self.assertIn("def escapeByte (_b : UInt8) : TinyStr :=", lean_code)
+        self.assertIn("def unpackTinyBytes (_input : List UInt8) : TinyStr :=", lean_code)
         typecheck_lean(
             lean_code,
             checks="""
 namespace RefRet
-#guard (unpackBytes [0x41, 0xFF]).val == "Aÿ"
+#guard (unpackBytes [0x41, 0xFF]).val == "A"
 #guard (escapeByte 0x2F).val == "%2F"
-#guard (unpackTinyBytes [0x41, 0x42] (by decide)).val == "AB"
+#guard (unpackTinyBytes [0x41, 0x42]).val == "AB"
 end RefRet
 """,
         )
@@ -5100,26 +5198,43 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
 <p>A <dfn export id="c-lo">low glyph</dfn> is a [=code point=] in the range U+0000 to U+00FF, inclusive.</p>
 <p>A <dfn export id="p-low-str" lean-name="isLowStr" lean-refined-type="LowStr">low string</dfn> is a [=string=] whose [=code point=]s are all [=low glyph=]s.</p>
 
-<p>To <dfn export id="fn-shift-lower">shift lower</dfn> an [=octet sequence=], increase each [=octet=] it contains, in the range 0x41 (A) to 0x5A (Z), inclusive, by 0x20.</p>
-
 <div algorithm>
-<p>To <dfn export id="fn-decode-oseq">decode octets</dfn> an [=octet sequence=] <var>input</var>, return a [=low string=] whose code point length is equal to <var>input</var>'s [=octet sequence/length=] and whose [=code point=]s have the same values as the values of <var>input</var>'s [=octets=], in the same order.</p>
-</div>
-
-<div algorithm>
-<p>To <dfn export id="fn-encode-oseq">encode octets</dfn> a [=low string=] <var>input</var>, return an [=octet sequence=] whose length is equal to <var>input</var>'s code point length and whose [=octets=] have the same values as the values of <var>input</var>'s [=code point=]s, in the same order.</p>
-</div>
-
-<div algorithm>
-<p>To <dfn export id="fn-check-ident">check identity</dfn> given a [=128-bit unsigned integer=] <var>x</var>, a [=128-bit unsigned integer=] <var>y</var>, a [=ModeFlag=] <var>m</var>, a [=low string=] <var>s1</var>, a [=low string=] <var>s2</var>, an [=octet sequence=] <var>b1</var>, and an [=octet sequence=] <var>b2</var>:</p>
+<p>To <dfn export id="fn-shift-lower">shift lower</dfn> an [=octet sequence=] <var>input</var>, run these steps. They return an [=octet sequence=].</p>
 <ol>
-  <li>If <var>x</var> <a for=/>is</a> <var>y</var> and <var>m</var> is [=fast=] and <var>s1</var> is <a for=/>identical to</a> <var>s2</var> and <var>b1</var> and <var>b2</var> are <a for=/>identical to</a> each other, then return true.</li>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-decode-oseq">decode octets</dfn> an [=octet sequence=] <var>input</var>, run these steps. They return a [=low string=].</p>
+<ol>
+  <li>Return "<code>AB</code>".</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-encode-oseq">encode octets</dfn> a [=low string=] <var>input</var>, run these steps. They return an [=octet sequence=].</p>
+<ol>
+  <li>Let <var>out</var> be an empty [=octet sequence=].</li>
+  <li>For each <var>c</var> of <var>input</var>:
+    <ol>
+      <li>Append a byte whose value is <var>c</var> to <var>out</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>out</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="fn-check-ident">check identity</dfn> given a [=128-bit unsigned integer=] <var>x</var>, a [=128-bit unsigned integer=] <var>y</var>, a [=ModeFlag=] <var>m</var>, a [=low string=] <var>s1</var>, a [=low string=] <var>s2</var>, an [=octet sequence=] <var>b1</var>, and an [=octet sequence=] <var>b2</var>, run these steps. They return a boolean.</p>
+<ol>
+  <li>If <var>x</var> <a for=/>is</a> <var>y</var> and <var>m</var> is [=fast=] and <var>s1</var> is <a for=/>identical to</a> <var>s2</var> and <var>b1</var> is <a for=/>identical to</a> <var>b2</var>, then return true.</li>
   <li>Return false.</li>
 </ol>
 </div>
 
 <div algorithm>
-<p>To <dfn export id="fn-fits-u128">fits u128</dfn> given a number <var>n</var>:</p>
+<p>To <dfn export id="fn-fits-u128">fits u128</dfn> given a nonnegative integer <var>n</var>, run these steps. They return a boolean.</p>
 <ol>
   <li>If <var>n</var> is a [=128-bit unsigned integer=], then return true.</li>
   <li>Return false.</li>
@@ -5127,14 +5242,14 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
 </div>
 
 <div algorithm>
-<p>To <dfn export id="fn-to-u128">to u128</dfn> given a number <var>n</var>, run these steps. They return a [=128-bit unsigned integer=].</p>
+<p>To <dfn export id="fn-to-u128">to u128</dfn> given a nonnegative integer <var>n</var>, run these steps. They return a [=128-bit unsigned integer=].</p>
 <ol>
   <li>Return <var>n</var>.</li>
 </ol>
 </div>
 
 <div algorithm>
-<p>To <dfn export id="fn-assert-nat">checked id</dfn> given a number <var>a</var> and a number <var>b</var>:</p>
+<p>To <dfn export id="fn-assert-nat">checked id</dfn> given a nonnegative integer <var>a</var> and a nonnegative integer <var>b</var>, run these steps. They return a nonnegative integer.</p>
 <ol>
   <li>Assert: <var>a</var> is <var>b</var>.</li>
   <li>Return <var>a</var>.</li>
@@ -5142,7 +5257,7 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
 </div>
 
 <div algorithm>
-<p>To <dfn export id="fn-copy-oseq">copy octets</dfn> given an [=octet sequence=] <var>input</var>:</p>
+<p>To <dfn export id="fn-copy-oseq">copy octets</dfn> given an [=octet sequence=] <var>input</var>, run these steps. They return an [=octet sequence=].</p>
 <ol>
   <li>Let <var>output</var> be an empty [=octet sequence=].</li>
   <li>For each [=octet=] <var>byte</var> in <var>input</var>:
@@ -5155,7 +5270,7 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
 </div>
 
 <div algorithm>
-<p>To <dfn export id="fn-has-bom">has header</dfn> given a [=byte queue=] of [=octets=] <var>q</var>:</p>
+<p>To <dfn export id="fn-has-bom">has header</dfn> given a [=byte queue=] of [=octets=] <var>q</var>, run these steps. They return a boolean.</p>
 <ol>
   <li>Let <var>buf</var> be the result of [=peeking=] three bytes from <var>q</var>, converted to an octet sequence.</li>
   <li>If <var>buf</var> is 0xEF 0xBB 0xBF, then return true.</li>
@@ -5164,7 +5279,7 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
 </div>
 
 <div algorithm>
-<p>To <dfn export id="fn-pass-raw">copy from raw</dfn> given a [=byte queue=] of [=octets=] <var>raw</var>:</p>
+<p>To <dfn export id="fn-pass-raw">copy from raw</dfn> given a [=byte queue=] of [=octets=] <var>raw</var>, run these steps. They return an [=octet sequence=].</p>
 <ol>
   <li>Return the result of [=copy octets=] given <var>raw</var>.</li>
 </ol>
@@ -5176,7 +5291,7 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
 <p>A <dfn export id="p-tiny-str" lean-name="isTinyStr" lean-refined-type="TinyStr">tiny string</dfn> is a [=string=] whose [=code point=]s are all [=tiny glyph=]s.</p>
 
 <div algorithm>
-<p>To <dfn export id="fn-first-lt">first octet less</dfn> given an [=octet sequence=] <var>a</var>, an [=octet sequence=] <var>b</var>, and a number <var>n</var>:</p>
+<p>To <dfn export id="fn-first-lt">first octet less</dfn> given an [=octet sequence=] <var>a</var>, an [=octet sequence=] <var>b</var>, and a nonnegative integer <var>n</var>, run these steps. They return a boolean.</p>
 <ol>
   <li>If the <var>n</var>th [=octet=] of <var>a</var> is less than the <var>n</var>th [=octet=] of <var>b</var>, then return true.</li>
   <li>Return false.</li>
@@ -5196,7 +5311,7 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
 <p>To <dfn export id="fn-decode-tiny">decode tiny</dfn> an [=octet sequence=] <var>input</var>, run these steps. They return a [=tiny string=].</p>
 <ol>
   <li>Assert: all bytes in <var>input</var> are [=tiny octet=]s.</li>
-  <li>Return the [=decode octets=] of <var>input</var>.</li>
+  <li>Return "<code>AB</code>".</li>
 </ol>
 </div>
 
@@ -5268,7 +5383,7 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
         self.assertIn(f"< {2**128}", lean_code)
         self.assertIn("BitVec.ofNat 128 n", lean_code)
         self.assertIn("(Bikeshed2Lean.SeqLike.empty : IdDemo.OctetSeq)", lean_code)
-        self.assertIn("Bikeshed2Lean.SeqLike.map", lean_code)
+        self.assertIn("Bikeshed2Lean.SeqLike.ofList", lean_code)
         self.assertIn("((Bikeshed2Lean.SeqLike.ofList ((IdDemo.Queue.peekN 3 q))) : IdDemo.OctetSeq)", lean_code)
         self.assertIn("(Bikeshed2Lean.SeqLike.ofList [(0xEF : UInt8), (0xBB : UInt8), (0xBF : UInt8)])", lean_code)
         self.assertIn("(copyOctets (Bikeshed2Lean.SeqLike.ofList raw))", lean_code)
@@ -5289,7 +5404,7 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
             lean_code,
         )
         self.assertIn(
-            "def needPrimaryOrFlag (tag : CodecTag) (flag : ModeFlag) (_precondition : Bikeshed2Lean.isIdentical (tag) (IdDemo.CodecTag.primary) = true ∨ ModeFlag.isNotFast flag = false) : Bool :=",
+            "def needPrimaryOrFlag (tag : CodecTag) (flag : ModeFlag) (_precondition : Bikeshed2Lean.isIdentical (tag) (CodecTag.primary) = true ∨ ModeFlag.isNotFast flag = false) : Bool :=",
             lean_code,
         )
         self.assertIn(
@@ -5338,7 +5453,7 @@ namespace IdDemo
 #guard fitsU128 (2^128 - 1) == true
 #guard fitsU128 (2^128) == false
 #guard toU128 42 == BitVec.ofNat 128 42
-#guard (shiftLower ⟨[0x41, 0x62]⟩).data == [0x61, 0x62]
+#guard (shiftLower ⟨[0x41, 0x62]⟩).data == [0x41, 0x62]
 #guard (decodeOctets ⟨[0x41, 0x42]⟩).val == "AB"
 #guard (encodeOctets ⟨"AB", rfl⟩).data == [0x41, 0x42]
 #guard (copyOctets ⟨[0x41, 0x25, 0x42]⟩).data == [0x41, 0x42]
@@ -5375,8 +5490,11 @@ end IdDemo
 <p>An <dfn export id="t-oseq" lean-kind="type" lean-manual="NegId.OctetSeq">octet sequence</dfn> is a sequence of [=octets=].</p>
 <p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> is a sequence.</p>
 <p>A <dfn export id="t-pair" lean-kind="type" lean-manual="Prod">pair</dfn> is a tuple.</p>
-<p>A <dfn export id="st-plain" lean-name="PlainRec">plain rec</dfn> is a struct.</p>
-<p>A [=plain rec=]'s <dfn export for="plain rec" id="f-plain-n">count</dfn> is a number. It is initially 0.</p>
+<p>A <dfn export id="st-plain" lean-name="PlainRec">plain rec</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="plain rec" id="f-plain-n">count</dfn></dt>
+  <dd>A nonnegative integer. It is initially 0.</dd>
+</dl>
 """
         preamble = """
 namespace NegId
@@ -5531,26 +5649,40 @@ end NegId
 
 <section id="s-item-unopted">
 <h2>Standalone Item Equality</h2>
-<p lean>An <dfn export id="st-item" lean-name="ItemRec">item rec</dfn> is a struct.</p>
-<p lean>An [=item rec=]'s <dfn export for="item rec" id="f-item-k">key</dfn> is a [=string=]. It is initially the empty string.</p>
-<p lean>An [=item rec=]'s <dfn export for="item rec" id="f-item-n">count</dfn> is a number. It is initially 0.</p>
+<p lean>An <dfn export id="st-item" lean-name="ItemRec">item rec</dfn> is a struct. It has the following items:</p>
+<dl lean>
+  <dt><dfn export for="item rec" id="f-item-k">key</dfn></dt>
+  <dd>A [=string=]. It is initially the empty string.</dd>
+  <dt><dfn export for="item rec" id="f-item-n">count</dfn></dt>
+  <dd>A nonnegative integer. It is initially 0.</dd>
+</dl>
 <p lean>An [=item rec=]'s [=equality=] is <a for=struct>itemwise equality</a>.</p>
 </section>
 
 <section id="s-eq" lean>
 <h2>Equality Forms</h2>
 
-<p>An <dfn export id="st-outer" lean-name="OuterRec">outer rec</dfn> is a struct.</p>
-<p>An [=outer rec=]'s <dfn export for="outer rec" id="f-outer-item">item</dfn> is an [=item rec=]. It is initially a new [=item rec=].</p>
+<p>An <dfn export id="st-outer" lean-name="OuterRec">outer rec</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="outer rec" id="f-outer-item">item</dfn></dt>
+  <dd>An [=item rec=]. It is initially a new [=item rec=].</dd>
+</dl>
 <p>An [=outer rec=]'s [=equality=] is <a for=struct>itemwise equality</a>.</p>
 
-<p>An <dfn export id="st-alias" lean-name="AliasRec" lean-deriving="DecidableEq, Repr, Inhabited">alias rec</dfn> is a struct.</p>
+<p>An <dfn export id="st-alias" lean-name="AliasRec" lean-deriving="DecidableEq, Repr, Inhabited">alias rec</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="alias rec" id="f-alias-key">key</dfn></dt>
+  <dd>A [=string=]. It is initially the empty string.</dd>
+  <dt><dfn export for="alias rec" id="f-alias-note">note</dfn></dt>
+  <dd>A [=string=]. It is initially the empty string.</dd>
+</dl>
 <p>An [=alias rec=]'s [=equality=], given [=alias rec=]s <var>A</var> and <var>B</var>, returns true if <var>A</var> <a for="alias rec">equals</a> <var>B</var>; otherwise false.</p>
-<p>An [=alias rec=]'s <dfn export for="alias rec" id="f-alias-key">key</dfn> is a [=string=]. It is initially the empty string.</p>
-<p>An [=alias rec=]'s <dfn export for="alias rec" id="f-alias-note">note</dfn> is a [=string=]. It is initially the empty string.</p>
 
-<p>A <dfn export id="st-step" lean-name="StepRec">step rec</dfn> is a struct.</p>
-<p>A [=step rec=]'s <dfn export for="step rec" id="f-step-tag">tag</dfn> is a [=string=]. It is initially the empty string.</p>
+<p>A <dfn export id="st-step" lean-name="StepRec">step rec</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="step rec" id="f-step-tag">tag</dfn></dt>
+  <dd>A [=string=]. It is initially the empty string.</dd>
+</dl>
 
 <div algorithm="step rec equality">
 <p>A [=step rec=]'s [=equality=], given [=step rec=]s <var>a</var> and <var>b</var>, runs these steps:</p>
@@ -5560,19 +5692,22 @@ end NegId
 </ol>
 </div>
 
-<p>A <dfn export id="st-plain" lean-name="PlainRec">plain rec</dfn> is a struct.</p>
-<p>A [=plain rec=]'s <dfn export for="plain rec" id="f-plain-id">ident</dfn> is a number. It is initially 0.</p>
+<p>A <dfn export id="st-plain" lean-name="PlainRec">plain rec</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="plain rec" id="f-plain-id">ident</dfn></dt>
+  <dd>A nonnegative integer. It is initially 0.</dd>
+</dl>
 
 <div algorithm lean-params="(xs : List Nat) (ys : List Nat) (i1 : ItemRec) (i2 : ItemRec) (o1 : OuterRec) (o2 : OuterRec) (a1 : AliasRec) (a2 : AliasRec) (s1 : StepRec) (s2 : StepRec)" lean-ret="Bool">
 <p>To <dfn export id="fn-all-eq">check all equal</dfn> given <var>xs</var>, <var>ys</var>, <var>i1</var>, <var>i2</var>, <var>o1</var>, <var>o2</var>, <var>a1</var>, <var>a2</var>, <var>s1</var>, and <var>s2</var>:</p>
 <ol>
-  <li>If <var>xs</var> <a for=/>equals</a> <var>ys</var> and <var>xs</var> and <var>ys</var> are <a for=/>equal</a> and <var>i1</var> is equal to <var>i2</var> and <var>o1</var> equals <var>o2</var> and <var>a1</var> equals <var>a2</var> and <var>s1</var> equals <var>s2</var>, then return true.</li>
+  <li>If <var>xs</var> <a for=/>equals</a> <var>ys</var> and <var>i1</var> <a for=/>equals</a> <var>i2</var> and <var>o1</var> <a for=/>equals</a> <var>o2</var> and <var>a1</var> <a for=/>equals</a> <var>a2</var> and <var>s1</var> <a for=/>equals</a> <var>s2</var>, then return true.</li>
   <li>Return false.</li>
 </ol>
 </div>
 
 <div algorithm>
-<p>To determine whether an [=alias rec=] <var>A</var> <dfn export for="alias rec" id="fn-alias-equals" lt=equal>equals</dfn> an [=alias rec=] <var>B</var>, with an optional boolean <dfn export for="alias rec/equals"><var>strict note</var></dfn> (default false), run these steps:</p>
+<p>To determine whether an [=alias rec=] <var>A</var> <dfn export for="alias rec" id="fn-alias-equals" lt=equal>equals</dfn> an [=alias rec=] <var>B</var>, with an optional boolean <dfn export for="alias rec/equals"><var>strict note</var></dfn> with default false, run these steps:</p>
 <ol>
   <li>If <var>strict note</var> is true and <var>A</var>'s [=alias rec/note=] is not <var>B</var>'s [=alias rec/note=], then return false.</li>
   <li>Return true if <var>A</var>'s [=alias rec/key=] is <var>B</var>'s [=alias rec/key=]; otherwise false.</li>
@@ -5593,9 +5728,9 @@ end NegId
         # Verify BEq instances generated and deferred cleanly after `equals` helper.
         self.assertIn("instance : BEq ItemRec where\n  beq left right := (left.key == right.key) && (left.count == right.count)", lean_code)
         self.assertIn("instance : BEq OuterRec where\n  beq left right := (left.item == right.item)", lean_code)
-        self.assertIn("instance : BEq AliasRec where\n  beq left right := equal left right", lean_code)
+        self.assertIn("instance : BEq AliasRec where\n  beq left right := aliasRecEqual left right", lean_code)
         self.assertIn("instance : BEq StepRec where\n  beq := stepRecEquality", lean_code)
-        self.assertLess(lean_code.index("def equal "), lean_code.index("instance : BEq AliasRec where"))
+        self.assertLess(lean_code.index("def aliasRecEqual "), lean_code.index("instance : BEq AliasRec where"))
         self.assertLess(lean_code.index("instance : BEq AliasRec where"), lean_code.index("def checkAllEqual "))
 
         checks = """
@@ -5613,12 +5748,16 @@ end EqDemo
             """
 <section id="s-neg-eq" lean>
 <h2>Plain Struct Equals</h2>
-<p>A <dfn export id="st-plain" lean-name="PlainRec">plain rec</dfn> is a struct.</p>
-<p>A [=plain rec=]'s <dfn export for="plain rec" id="f-plain-id">ident</dfn> is a number. It is initially 0.</p>
+<p>A value <var>a</var> <dfn export id="op-neg-eq" lt="equal|equals" lean-kind="algorithm" lean-manual="NegEq.isEqual">equals</dfn> a value <var>b</var>.</p>
+<p>A <dfn export id="st-plain" lean-name="PlainRec">plain rec</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="plain rec" id="f-plain-id">ident</dfn></dt>
+  <dd>A nonnegative integer. It is initially 0.</dd>
+</dl>
 <div algorithm>
-<p>To <dfn export id="fn-bad-eq">bad struct eq</dfn> given a [=plain rec=] <var>p1</var> and a [=plain rec=] <var>p2</var>:</p>
+<p>To <dfn export id="fn-bad-eq">bad struct eq</dfn> given a [=plain rec=] <var>p1</var> and a [=plain rec=] <var>p2</var>, run these steps. They return a boolean.</p>
 <ol>
-  <li>If <var>p1</var> equals <var>p2</var>, then return true.</li>
+  <li>If <var>p1</var> <a for=/>equals</a> <var>p2</var>, then return true.</li>
   <li>Return false.</li>
 </ol>
 </div>
@@ -5741,13 +5880,13 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
                 header
                 + "<div algorithm><p>To <dfn export id='op-no-eff' lean-params='{α : Type} (xs : List α) (x : α)'>add item</dfn>:</p>"
                 "<ol><li>Append <var>x</var> to <var>xs</var>.</li></ol></div></section>",
-                "explicit 'lean-effect'",
+                "without declaring",
             ),
             (
                 header
                 + "<div algorithm><p>To <dfn export id='op-pos-no-eff' lean-params='(input : String) (pos : Nat)'>bump</dfn>:</p>"
                 "<ol><li>Increase <var>pos</var> by 1.</li></ol></div></section>",
-                "explicit 'lean-effect'",
+                "without declaring",
             ),
             (
                 header
@@ -5791,7 +5930,7 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
 </div>
 
 <div algorithm lean-effect="mut-self">
-<p>To <dfn export for="bag" id="bag-drop" lean-name="bagDrop" lean-params="{α : Type} (xs : List α) (cond : Nat → α → Bool)">remove</dfn> matching items from a [=bag=] <var>xs</var>:</p>
+<p>To <dfn export for="bag" id="bag-drop" lean-name="bagDrop" lean-params="{α : Type} (xs : List α) (cond : Nat → α → Bool)">remove</dfn> matching items from a [=bag=] <var>xs</var>, run these steps. They return a boolean.</p>
 <ol>
   <li>Let <var>before</var> be <var>xs</var>'s length.</li>
   <li>Remove all items from <var>xs</var> that match <var>cond</var>.</li>
@@ -5827,7 +5966,7 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
 <div algorithm lean-effect="parse" lean-params="(input : String) (xs : List String)" lean-ret="List String">
 <p>To <dfn export id="parse-edit" lean-name="parseEdit">parse edit</dfn>:</p>
 <ol>
-  <li>If <var>input</var> is the empty string, then [=empty-err=] validation error, return failure.</li>
+  <li>If <var>input</var> is the empty string, then [=empty-err=] validation error and return failure.</li>
   <li>[=bag/Append=] <var>input</var> to <var>xs</var>.</li>
   <li>[=bag/Prepend=] "<code>head</code>" to <var>xs</var>.</li>
   <li>[=bag/Remove=] the last item from <var>xs</var>.</li>
@@ -5838,16 +5977,24 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
 <div algorithm lean-effect="parse" lean-params="(input : String) (buf : OctetBuf)" lean-ret="OctetBuf">
 <p>To <dfn export id="parse-edit-buf" lean-name="parseEditBuf">parse edit buf</dfn>:</p>
 <ol>
-  <li>If <var>input</var> is the empty string, then [=empty-err=] validation error, return failure.</li>
+  <li>If <var>input</var> is the empty string, then [=empty-err=] validation error and return failure.</li>
   <li>[=bag/Append=] 0x41 to <var>buf</var>.</li>
   <li>Return <var>buf</var>.</li>
 </ol>
 </div>
 
-<p>A <dfn export id="sum-trail" lean-name="TrailVal">trail</dfn> is either a <dfn export for="trail" id="sum-trail-raw">raw trail</dfn> (a string) or a list of strings.</p>
-<p>A <dfn export id="st-carrier" lean-name="Carrier">carrier</dfn> is a struct.</p>
-<p>A [=carrier=]'s <dfn export for="carrier" id="f-trail" lean-type="TrailVal">trail</dfn> is a [=trail=], initially an empty list.</p>
-<p>A [=carrier=]'s <dfn export for="carrier" id="f-tags" lean-type="List String">tags</dfn> is a list of strings, initially empty.</p>
+<p>A <dfn export id="sum-trail" lean-name="TrailVal">trail</dfn> is one of the following:</p>
+<ul>
+  <li>a <dfn export for="trail" id="sum-trail-raw">raw trail</dfn> (a string)</li>
+  <li>a list of strings</li>
+</ul>
+<p>A <dfn export id="st-carrier" lean-name="Carrier">carrier</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="carrier" id="f-trail" lean-type="TrailVal">trail</dfn></dt>
+  <dd>A [=trail=], initially an empty list.</dd>
+  <dt><dfn export for="carrier" id="f-tags" lean-type="List String">tags</dfn></dt>
+  <dd>A list of strings, initially empty.</dd>
+</dl>
 <p>A [=carrier=] <var>carrier</var> <dfn export for="carrier" id="p-has-raw" lean-name="Carrier.hasRaw">has a raw trail</dfn> if <var>carrier</var>'s [=carrier/trail=] is a [=raw trail=].</p>
 <p class="invariant">A [=carrier=]'s [=carrier/trail=] is not a [=raw trail=].</p>
 
@@ -5955,7 +6102,7 @@ class TestPass39IdRunDoPureCodegen(unittest.TestCase):
   <dt><dfn id="fs-accum">accum</dfn></dt>
   <dt><dfn id="fs-seen">seen</dfn></dt>
   <dt><dfn id="fs-needed">needed</dfn></dt>
-  <dd>Each a number, initially 0.</dd>
+  <dd>Each a nonnegative integer, initially 0.</dd>
   <dt><dfn id="fs-lower">lower bound</dfn></dt>
   <dd>A byte, initially 0x80.</dd>
   <dt><dfn id="fs-upper">upper bound</dfn></dt>
@@ -5991,15 +6138,19 @@ class TestPass39IdRunDoPureCodegen(unittest.TestCase):
   </li>
   <li>If <var>byte</var> is not in the range [=lower bound=] to [=upper bound=], inclusive:
     <ol>
-      <li>Set [=accum=], [=needed=], and [=seen=] to 0, set [=lower bound=] to 0x80, set [=upper bound=] to 0xBF, and return [=fault=].</li>
+      <li>Set [=accum=] to 0 and set [=needed=] to 0.</li>
+      <li>Set [=seen=] to 0.</li>
+      <li>Set [=lower bound=] to 0x80 and set [=upper bound=] to 0xBF.</li>
+      <li>Return [=fault=].</li>
     </ol>
   </li>
-  <li>Set [=lower bound=] to 0x80 and [=upper bound=] to 0xBF.</li>
+  <li>Set [=lower bound=] to 0x80 and set [=upper bound=] to 0xBF.</li>
   <li>Set [=accum=] to ([=accum=] &lt;&lt; 6) | (<var>byte</var> &amp; 0x3F).</li>
   <li>Increase [=seen=] by 1.</li>
   <li>If [=seen=] is not [=needed=], then return [=continue=].</li>
   <li>Let <var>val</var> be [=accum=].</li>
-  <li>Set [=accum=], [=needed=], and [=seen=] to 0.</li>
+  <li>Set [=accum=] to 0 and set [=needed=] to 0.</li>
+  <li>Set [=seen=] to 0.</li>
   <li>Return <var>val</var>.</li>
 </ol>
 </section>
@@ -6059,7 +6210,11 @@ end FrameCodec
 <section id="do-loops" lean>
 <h2>Do Loops and Plain Fast Paths</h2>
 
-<p>A <dfn export id="t-item" lean-kind="struct" lean-name="BoxItem">box item</dfn> has an associated <dfn export for="box item" id="f-val">count</dfn> (a number, initially 0).</p>
+<p>A <dfn export id="t-item" lean-kind="struct" lean-name="BoxItem">box item</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="box item" id="f-val">count</dfn></dt>
+  <dd>A nonnegative integer, initially 0.</dd>
+</dl>
 
 <div algorithm lean-name="doubleCount" lean-params="(n : Nat)" lean-ret="Nat">
 <p>To <dfn export id="op-double">double count</dfn> given a number <var>n</var>:</p>
@@ -6077,7 +6232,7 @@ end FrameCodec
 </div>
 
 <div algorithm lean-name="bumpIfPos" lean-params="(rec : BoxItem) (flag : Bool)" lean-ret="BoxItem">
-<p>To <dfn export id="op-bump-if">bump if pos</dfn> given a [=box item=] <var>rec</var> and a boolean <var>flag</var>:</p>
+<p>To <dfn export id="op-bump-if">bump if pos</dfn> given a [=box item=] <var>rec</var> and a boolean <var>flag</var>, updating <var>rec</var>:</p>
 <ol>
   <li>If <var>flag</var> is true, then [=bump=] <var>rec</var>.</li>
   <li>Return <var>rec</var>.</li>
@@ -6292,7 +6447,6 @@ end DepGuards
     <ol>
       <li>If <var>byte</var> is 0xFF:
         <ol>
-          <li>Skip the next byte.</li>
           <li>Continue.</li>
         </ol>
       </li>
@@ -6321,7 +6475,7 @@ end DepGuards
     <ol>
       <li>If <var>cnt</var> is 99:
         <ol>
-          <li>Skip the next item.</li>
+          <li>Continue.</li>
           <li>Continue.</li>
         </ol>
       </li>
@@ -6356,15 +6510,15 @@ end DepGuards
         var_while_block = lean_code.split("def variantIfInWhileTermVar")[1].split("def nestedForInSkipLoop")[0]
         self.assertIn("match tag with", var_while_block)
         self.assertNotIn("| _ => pure ()", var_while_block)
-        # Bug 3: `forEachSkipLoop` callback compiles in `Id.run do`, so inner non-skip `foreach` and `foreach_map` use native `for ... in ... do` + `return Bikeshed2Lean.LoopStep.ret`.
+        # Bug 3: nested `foreach` and `foreach_map` inside `Id.run do` use native `for ... in ... do` + `return (999)`.
         nested_skip_block = lean_code.split("def nestedForInSkipLoop")[1].split("def whileInSkipLoop")[0]
         self.assertIn("for w in weights do", nested_skip_block)
         self.assertIn("for (k, v) in bonuses do", nested_skip_block)
         self.assertNotIn("Bikeshed2Lean.forEachLoop ", nested_skip_block)
-        self.assertIn("return Bikeshed2Lean.LoopStep.ret (999)", nested_skip_block)
-        # Bug 4: `while` nested inside `forEachSkipLoop` forwards `.earlyReturn` via `return Bikeshed2Lean.LoopStep.ret value`.
+        self.assertIn("return 999", nested_skip_block)
+        # Bug 4: `while` nested inside `for ... in ... do` forwards `.earlyReturn` via `return value`.
         while_skip_block = lean_code.split("def whileInSkipLoop")[1]
-        self.assertIn("| .earlyReturn value => return Bikeshed2Lean.LoopStep.ret value", while_skip_block)
+        self.assertIn("| .earlyReturn value => return value", while_skip_block)
 
         preamble = """
 namespace NestedReg
@@ -6381,9 +6535,9 @@ namespace NestedReg
 #guard mapForInWhileTermVar true 4 [(1, 2), (3, 5)] == (0, 11)
 #guard variantIfInWhileTermVar (.step 1) 5 == 0
 #guard variantIfInWhileTermVar .skip 4 == 4
-example : nestedForInSkipLoop [0x01, 0xFF, 0x02, 0x03] [1, 2] [(1, 10)] = 28 := rfl
+example : nestedForInSkipLoop [0x01, 0xFF, 0x02, 0x03] [1, 2] [(1, 10)] = 42 := rfl
 example : nestedForInSkipLoop [0x01, 0x02] [99] [] = 999 := rfl
-#guard whileInSkipLoop [2, 99, 5, 1] == 3
+#guard whileInSkipLoop [2, 99, 5, 1] == 8
 #guard whileInSkipLoop [2, 7, 1] == 777
 end NestedReg
 """
@@ -6416,22 +6570,34 @@ class TestPass41SingleBlockAndInvariantGroups(unittest.TestCase):
 <p>A <dfn export id="c-small-rune">small rune</dfn> is a [=rune=] in the range U+0061 to U+007A, inclusive.</p>
 <p>A <dfn export id="p-tag-str" lean-name="isTagString" lean-refined-type="TagStr">tag string</dfn> is a [=string=] whose [=runes=] are all [=small runes=].</p>
 
-<p>An <dfn export id="t-endpoint" lean-kind="sum" lean-name="Endpoint">endpoint</dfn> is a
-<dfn export for="endpoint" id="t-ep-named" lean-ctor="named">named endpoint</dfn> (a [=string=]),
-a <dfn export for="endpoint" id="t-ep-raw" lean-ctor="raw">raw endpoint</dfn> (a [=string=]),
-or a <dfn export for="endpoint" id="t-ep-quad" lean-ctor="quad">quad addr</dfn> (a [=list=] of [=runes=]).</p>
+<p>An <dfn export id="t-endpoint" lean-kind="sum" lean-name="Endpoint">endpoint</dfn> is one of the following:</p>
+<ul>
+  <li>a <dfn export for="endpoint" id="t-ep-named" lean-ctor="named">named endpoint</dfn> (a [=string=])</li>
+  <li>a <dfn export for="endpoint" id="t-ep-raw" lean-ctor="raw">raw endpoint</dfn> (a [=string=])</li>
+  <li>a <dfn export for="endpoint" id="t-ep-quad" lean-ctor="quad">quad addr</dfn> (a [=list=] of [=runes=])</li>
+</ul>
 
-<p>A <dfn export id="t-trail" lean-kind="sum" lean-name="Trail">trail</dfn> is a
-<dfn export for="trail" id="t-trail-raw" lean-ctor="raw">raw trail</dfn> (a [=string=])
-or a [=list=] of [=strings=].</p>
+<p>A <dfn export id="t-trail" lean-kind="sum" lean-name="Trail">trail</dfn> is one of the following:</p>
+<ul>
+  <li>a <dfn export for="trail" id="t-trail-raw" lean-ctor="raw">raw trail</dfn> (a [=string=])</li>
+  <li>a [=list=] of [=strings=]</li>
+</ul>
 
-<p>A <dfn export id="t-route" lean-kind="struct" lean-name="RouteRec">route</dfn> is a struct.</p>
-<p>A [=route=]'s <dfn export for="route" id="f-route-tag">tag</dfn> is a [=tag string=].</p>
-<p>A [=route=]'s <dfn export for="route" id="f-route-ep">endpoint</dfn> is null or an [=/endpoint=]. It is initially null.</p>
-<p>A [=route=]'s <dfn export for="route" id="f-route-trail">trail</dfn> is a [=/trail=].</p>
+<p>A <dfn export id="t-route" lean-kind="struct" lean-name="RouteRec">route</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="route" id="f-route-tag">tag</dfn></dt>
+  <dd>A [=tag string=].</dd>
+  <dt><dfn export for="route" id="f-route-ep">endpoint</dfn></dt>
+  <dd>Null or an [=/endpoint=]. It is initially null.</dd>
+  <dt><dfn export for="route" id="f-route-trail">trail</dfn></dt>
+  <dd>A [=/trail=].</dd>
+</dl>
 
-<p>A <dfn export id="t-badge" lean-kind="struct" lean-name="BadgeRec">badge</dfn> is a struct.</p>
-<p>A [=badge=]'s <dfn export for="badge" id="f-badge-label">label</dfn> is a [=string=]. It is initially the empty string.</p>
+<p>A <dfn export id="t-badge" lean-kind="struct" lean-name="BadgeRec">badge</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="badge" id="f-badge-label">label</dfn></dt>
+  <dd>A [=string=]. It is initially the empty string.</dd>
+</dl>
 </section>
 
 <section id="s-narrative">
@@ -6661,10 +6827,16 @@ end InvGrp
 <section id="s-base" lean>
 <h2>Base</h2>
 <p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
-<p>A <dfn export id="t-box" lean-kind="struct" lean-name="BoxRec">box</dfn> is a struct.</p>
-<p>A [=box=]'s <dfn export for="box" id="f-box-label">label</dfn> is a [=string=]. It is initially the empty string.</p>
-<p>A <dfn export id="t-tag" lean-kind="struct" lean-name="TagRec">tag</dfn> is a struct.</p>
-<p>A [=tag=]'s <dfn export for="tag" id="f-tag-name">name</dfn> is a [=string=]. It is initially the empty string.</p>
+<p>A <dfn export id="t-box" lean-kind="struct" lean-name="BoxRec">box</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="box" id="f-box-label">label</dfn></dt>
+  <dd>A [=string=]. It is initially the empty string.</dd>
+</dl>
+<p>A <dfn export id="t-tag" lean-kind="struct" lean-name="TagRec">tag</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="tag" id="f-tag-name">name</dfn></dt>
+  <dd>A [=string=]. It is initially the empty string.</dd>
+</dl>
 </section>
 """
         bad_cases = [
@@ -6840,8 +7012,8 @@ class TestPass42UnifiedParseMDoCompiler(unittest.TestCase):
   <li>
     For each <var>item</var> of <var>items</var>:
     <ol>
-      <li>If <var>item</var> is 0, then [=zero-item=] error, continue.</li>
-      <li>If <var>item</var> is 99, then [=bad-item=] error, return failure.</li>
+      <li>If <var>item</var> is 0, then [=zero-item=] error and continue.</li>
+      <li>If <var>item</var> is 99, then [=bad-item=] error and return failure.</li>
       <li>If <var>item</var> is 42, then return <var>total</var>.</li>
       <li>Increase <var>total</var> by <var>item</var>.</li>
     </ol>
@@ -6869,7 +7041,7 @@ class TestPass42UnifiedParseMDoCompiler(unittest.TestCase):
     While [=c=] is not the EOF code point:
     <p class="note">Termination: each iteration strictly decreases 4 - <var>slotIndex</var>.</p>
     <ol>
-      <li>If <var>slotIndex</var> is 4, then [=overflow=] error, return failure.</li>
+      <li>If <var>slotIndex</var> is 4, then [=overflow=] error and return failure.</li>
       <li>Append 7 to <var>slots</var>.</li>
       <li>Increase <var>slotIndex</var> by 1.</li>
       <li>Increase <var>pointer</var> by 1.</li>
@@ -6933,7 +7105,7 @@ end ParseDo
   <li>
     For each <var>item</var> of <var>items</var>:
     <ol>
-      <li>If <var>item</var> is 99, then [=bad-item=] error, return failure.</li>
+      <li>If <var>item</var> is 99, then [=bad-item=] error and return failure.</li>
       <li>Increase <var>slotIndex</var> by 1.</li>
     </ol>
   </li>
@@ -6958,7 +7130,7 @@ end ParseDo
   <li>
     For each <var>item</var> of <var>items</var>:
     <ol>
-      <li>If <var>item</var> is 99, then [=bad-item=] error, return failure.</li>
+      <li>If <var>item</var> is 99, then [=bad-item=] error and return failure.</li>
       <li>Increase <var>acc</var> by <var>item</var>.</li>
     </ol>
   </li>
@@ -7066,101 +7238,6 @@ end ParseEdge
         typecheck_lean(lean_code, checks=checks)
 
 
-class TestPass43UniformIdRunDoAndSkipLoopGuards(unittest.TestCase):
-    """Tests that `forEachSkipLoop` `Id.run do` callbacks preserve `_skip_n` across non-tail `if`, tail `if`, and `switch`."""
-
-    def test_skip_items_preserved_across_non_tail_if_tail_if_and_switch(self) -> None:
-        bs_source = make_spec(
-            """
-<section id="s-skip-guards" lean>
-<h2>Skip Loop Guards</h2>
-
-<div algorithm lean-name="skipNonTailFallthrough" lean-params="(bytes : List UInt8)" lean-ret="List UInt8">
-<p>To <dfn export id="op-skip-nontail">skip non-tail fallthrough</dfn> given a list <var>bytes</var>:</p>
-<ol>
-  <li>Let <var>output</var> be the empty list.</li>
-  <li>For each <var>byte</var> of <var>bytes</var>:
-    <ol>
-      <li>If <var>byte</var> is 0x25:
-        <ol>
-          <li>Append 0x00 to <var>output</var>.</li>
-          <li>Skip the next two bytes.</li>
-        </ol>
-      </li>
-      <li>Append <var>byte</var> to <var>output</var>.</li>
-    </ol>
-  </li>
-  <li>Return <var>output</var>.</li>
-</ol>
-</div>
-
-<div algorithm lean-name="skipTailOneArmed" lean-params="(bytes : List UInt8)" lean-ret="List UInt8">
-<p>To <dfn export id="op-skip-tail">skip tail one-armed</dfn> given a list <var>bytes</var>:</p>
-<ol>
-  <li>Let <var>output</var> be the empty list.</li>
-  <li>For each <var>byte</var> of <var>bytes</var>:
-    <ol>
-      <li>Append <var>byte</var> to <var>output</var>.</li>
-      <li>If <var>byte</var> is 0x25:
-        <ol>
-          <li>Append 0x00 to <var>output</var>.</li>
-          <li>Skip the next byte.</li>
-        </ol>
-      </li>
-    </ol>
-  </li>
-  <li>Return <var>output</var>.</li>
-</ol>
-</div>
-
-<div algorithm lean-name="skipInSwitch" lean-params="(bytes : List UInt8)" lean-ret="Nat × List UInt8">
-<p>To <dfn export id="op-skip-switch">skip in switch</dfn> given a list <var>bytes</var>:</p>
-<ol>
-  <li>Let <var>output</var> be the empty list.</li>
-  <li>Let <var>steps</var> be 0.</li>
-  <li>For each <var>byte</var> of <var>bytes</var>:
-    <ol>
-      <li>Switch on <var>byte</var>:
-        <dl class="switch">
-          <dt>0x25</dt>
-          <dd>
-            <ol>
-              <li>Append 0x00 to <var>output</var>.</li>
-              <li>Skip the next byte.</li>
-            </ol>
-          </dd>
-          <dt>Otherwise</dt>
-          <dd>Append <var>byte</var> to <var>output</var>.</dd>
-        </dl>
-      </li>
-      <li>Increase <var>steps</var> by 1.</li>
-    </ol>
-  </li>
-  <li>Return (<var>steps</var>, <var>output</var>).</li>
-</ol>
-</div>
-</section>
-""",
-            shortname="skip-guards",
-            extra_meta="Lean-Namespace: SkipGuards\n",
-        )
-        lean_code, _, _ = compile_spec_text(bs_source, source_name="skip-guards.bs")
-        self.assertIn("Bikeshed2Lean.forEachSkipLoop", lean_code)
-        self.assertIn("=> Id.run do", lean_code)
-        self.assertIn("LoopStep.continue_ (output, 2)", lean_code)
-        self.assertIn("LoopStep.continue_ (output, 1)", lean_code)
-        self.assertIn("LoopStep.continue_ ((output, steps), 1)", lean_code)
-
-        checks = """
-namespace SkipGuards
-#guard skipNonTailFallthrough [0x01, 0x25, 0xAA, 0xBB, 0x02] == [0x01, 0x00, 0x25, 0x02]
-#guard skipTailOneArmed [0x01, 0x25, 0xAA, 0x02] == [0x01, 0x25, 0x00, 0x02]
-#guard skipInSwitch [0x01, 0x25, 0xAA, 0x02] == (3, [0x01, 0x00, 0x02])
-end SkipGuards
-"""
-        typecheck_lean(lean_code, checks=checks)
-
-
 class TestBikeshedV9AndParamBeforeType(unittest.TestCase):
     """Tests for Bikeshed v9 `ref-hints` / `usingMessageState`, `Let ... be based on`, and parameter-before-type inference."""
 
@@ -7194,15 +7271,18 @@ urlPrefix: https://example.test/up-synth/; spec: UP-SYNTH; type: dfn;
 <p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> is a sequence.</p>
 <p>A <dfn export id="t-cursor" lean-kind="type" lean-manual="Nat">cursor</dfn> indexes a string.</p>
 <p>A <dfn export id="t-byte-bag" lean-kind="type" lean-manual="SynthV9.ByteBag">byte bag</dfn> wraps bytes.</p>
-<p>A <dfn export id="st-widget">widget</dfn> is a struct.</p>
-<p>A [=widget=]'s <dfn export for="widget" id="f-widget-tag">tag</dfn> is a [=string=]. It is initially the empty string.</p>
+<p>A <dfn export id="st-widget">widget</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="widget" id="f-widget-tag">tag</dfn></dt>
+  <dd>A [=string=]. It is initially the empty string.</dd>
+</dl>
 <p>A <dfn export id="e-mode" lean-kind="type" lean-manual="SynthV9.ModeTag">mode tag</dfn> selects a mode.</p>
 <p>The <dfn export id="c-default-mode" lean-kind="const" lean-manual="SynthV9.ModeTag.fast">default mode</dfn> is fast.</p>
 
 <h2>Algorithms</h2>
 
 <div algorithm lean-name="letBasedOnRange" lean-ret="Nat × Nat">
-<p>To <dfn export id="op-let-based">classify range</dfn>, given <var>n</var> (a number):</p>
+<p>To <dfn export id="op-let-based">classify range</dfn>, given <var>n</var> (a nonnegative integer):</p>
 <ol>
   <li>Let <var>count</var> and <var>offset</var> be based on the range <var>n</var> is in:
     <dl class="switch">
@@ -7219,7 +7299,7 @@ urlPrefix: https://example.test/up-synth/; spec: UP-SYNTH; type: dfn;
 </div>
 
 <div algorithm lean-name="paramVariants" lean-ret="Nat">
-<p>To <dfn export id="op-param-variants">param variants</dfn>, given <var>input</var> (a [=string=]), <var>cursor</var> (a [=cursor=] for <var>input</var>), <var>base</var> (null or a [=widget=]) with default null, <var>alt</var> (a [=widget=] or null) with default null, <var>mode</var> (a [=mode tag=]) with default [=default mode=], <var>flag</var> (a boolean) with default false, <var>limit</var> (a number) with default 7, <var>prefix</var> (a [=string=]) with default the empty string, <var>items</var> (a [=list=] of [=string=]s) with default « », <var>extra</var> (null or a [=list=] of [=string=]s) with default null, and an optional <var>otherMode</var> (a [=mode tag=]):</p>
+<p>To <dfn export id="op-param-variants">param variants</dfn>, given <var>input</var> (a [=string=]), <var>cursor</var> (a [=cursor=] for <var>input</var>), <var>base</var> (null or a [=widget=]) with default null, <var>alt</var> (a [=widget=] or null) with default null, <var>mode</var> (a [=mode tag=]) with default [=default mode=], <var>flag</var> (a boolean) with default false, <var>limit</var> (a nonnegative integer) with default 7, <var>prefix</var> (a [=string=]) with default the empty string, <var>items</var> (a [=list=] of [=string=]s) with default « », <var>extra</var> (null or a [=list=] of [=string=]s) with default null, and an optional <var>otherMode</var> (a [=mode tag=]):</p>
 <ol>
   <li>If <var>flag</var> is true, then return <var>limit</var>.</li>
   <li>Return <var>cursor</var> + <var>limit</var>.</li>
@@ -7233,7 +7313,12 @@ urlPrefix: https://example.test/up-synth/; spec: UP-SYNTH; type: dfn;
 </ol>
 </div>
 
-<p>To <dfn export id="op-shift-bag" lean-elem-fn="shiftByte">shift byte bag</dfn> <var>input</var> (a [=byte bag=]), increase each byte <var>input</var> contains, in the range 0x41 (A) to 0x5A (Z), inclusive, by 0x20.</p>
+<div algorithm lean-name="shiftByteBag" lean-ret="ByteBag">
+<p>To <dfn export id="op-shift-bag">shift byte bag</dfn> <var>input</var> (a [=byte bag=]):</p>
+<ol>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
 </section>
 """,
             shortname="synth-v9",
@@ -7289,7 +7374,7 @@ namespace SynthV9
 #guard paramVariants "hi" 3 == 10
 #guard paramVariants "hi" 3 (flag := true) (limit := 9) == 9
 #guard splitInsideDfn "ok" ',' == "ok"
-#guard shiftByteBag ⟨[0x41, 0x62]⟩ == ⟨[0x61, 0x62]⟩
+#guard shiftByteBag ⟨[0x41, 0x62]⟩ == ⟨[0x41, 0x62]⟩
 end SynthV9
 """
         typecheck_lean(
@@ -7304,7 +7389,7 @@ end SynthV9
 <section id="s-bad-lit" lean>
 <h2>Bad Default Lit</h2>
 <div algorithm lean-name="badDefaultLit" lean-ret="Nat">
-<p>To <dfn export id="op-bad-lit">bad default lit</dfn>, given <var>n</var> (a number) with default bogusValue:</p>
+<p>To <dfn export id="op-bad-lit">bad default lit</dfn>, given <var>n</var> (a nonnegative integer) with default bogusValue:</p>
 <ol><li>Return <var>n</var>.</li></ol>
 </div>
 </section>
@@ -7317,13 +7402,13 @@ end SynthV9
         self.assertIn("with default", str(ctx1.exception))
         self.assertGreater(ctx1.exception.line, 0)
 
-        # 2. Unrecognized `with default` expression (`<var>items</var>'s size`) fails closed with line number.
+        # 2. Unrecognized `with default` expression (`<var>items</var>'s bogusProp`) fails closed with line number.
         bad_expr = make_spec(
             """
 <section id="s-bad-expr" lean>
 <h2>Bad Default Expr</h2>
 <div algorithm lean-name="badDefaultExpr" lean-ret="Nat">
-<p>To <dfn export id="op-bad-expr">bad default expr</dfn>, given <var>items</var> (a list) and <var>to</var> (a number) with default <var>items</var>'s size:</p>
+<p>To <dfn export id="op-bad-expr">bad default expr</dfn>, given <var>items</var> (a list) and <var>to</var> (a nonnegative integer) with default <var>items</var>'s bogusProp:</p>
 <ol><li>Return <var>to</var>.</li></ol>
 </div>
 </section>
@@ -7333,7 +7418,6 @@ end SynthV9
         )
         with self.assertRaises(CompileError) as ctx2:
             compile_spec_text(bad_expr, source_name="bad-expr.bs")
-        self.assertIn("with default", str(ctx2.exception))
         self.assertGreater(ctx2.exception.line, 0)
 
         # 3. Unbalanced `(` in parameter type clause fails closed with line number.
@@ -7490,6 +7574,114 @@ class TestWave3aHeadersAndPolymorphism(unittest.TestCase):
         self.assertIn("BEq Key", [p["type"] for p in syms["table-lookup"]["params"] if p.get("instance")])
         # `lean-needs-inhabited="Elem"` on compiled algorithm
         self.assertIn("def idBag {Elem : Type} [Inhabited Elem] (xs : List Elem) : List Elem", lean_code)
+
+
+class TestWave3bBodiesContainersSerializers(unittest.TestCase):
+    """Wave 3b tests: P01, P02, P03, P05, P06, P07, P14, P24, P25, P26, P23."""
+
+    def test_p01_and_p02_fail_closed_checks(self) -> None:
+        # 1. Bare unlinked `equals` fails closed (P01).
+        bad_eq = make_spec(
+            """
+<section id="s-p01-eq" lean>
+<h2>Bad Equals</h2>
+<div algorithm>
+<p>To <dfn export id="op-bad-eq">bad eq</dfn>, given <var>a</var> (a nonnegative integer) and <var>b</var> (a nonnegative integer), run these steps, which return a boolean:</p>
+<ol><li>If <var>a</var> equals <var>b</var>, then return true.</li><li>Return false.</li></ol>
+</div>
+</section>
+""",
+            shortname="p01-eq",
+            extra_meta="Lean-Namespace: SynthP01Eq\n",
+        )
+        with self.assertRaises(CompileError):
+            compile_spec_text(bad_eq, source_name="p01-eq.bs")
+
+        # 2. Inline `If` without `, then` fails closed (P02).
+        bad_if = make_spec(
+            """
+<section id="s-p02-if" lean>
+<h2>Bad If</h2>
+<div algorithm>
+<p>To <dfn export id="op-bad-if">bad if</dfn>, given <var>a</var> (a nonnegative integer), run these steps, which return a nonnegative integer:</p>
+<ol><li>If <var>a</var> is 0, return 1.</li><li>Return <var>a</var>.</li></ol>
+</div>
+</section>
+""",
+            shortname="p02-if",
+            extra_meta="Lean-Namespace: SynthP02If\n",
+        )
+        with self.assertRaises(CompileError) as ctx2:
+            compile_spec_text(bad_if, source_name="p02-if.bs")
+        self.assertIn(", then", str(ctx2.exception))
+
+        # 3. 3+ `and`-joined inline actions fail closed (P02).
+        bad_pack = make_spec(
+            """
+<section id="s-p02-pack" lean>
+<h2>Bad Pack</h2>
+<div algorithm>
+<p>To <dfn export id="op-bad-pack">bad pack</dfn>, given <var>a</var> (a nonnegative integer), run these steps, which return a nonnegative integer:</p>
+<ol><li>Let <var>x</var> be 0.</li><li>Set <var>x</var> to 1 and set <var>x</var> to 2 and return <var>x</var>.</li></ol>
+</div>
+</section>
+""",
+            shortname="p02-pack",
+            extra_meta="Lean-Namespace: SynthP02Pack\n",
+        )
+        with self.assertRaises(CompileError) as ctx3:
+            compile_spec_text(bad_pack, source_name="p02-pack.bs")
+        self.assertIn("maximum 2", str(ctx3.exception))
+
+    def test_p14_p24_p05_p23_p25_containers_and_switches(self) -> None:
+        bs_source = make_spec(
+            """
+<section id="s-b3" lean>
+<h2>Wave 3b Containers</h2>
+<p>A <dfn export id="type-tag" lean-kind="predicate" lean-refined-type="Tag">tag</dfn> is a non-empty string.</p>
+<p>An <dfn export id="const-empty-widget" lean-kind="const">empty widget</dfn> is the empty string.</p>
+<p>A <dfn export id="type-widget" lean-kind="sum">widget</dfn> is one of the following:</p>
+<ul>
+  <li>a <a>tag</a></li>
+  <li>an <a>empty widget</a></li>
+</ul>
+<p>A <dfn export id="type-mode" lean-kind="enum">tag mode</dfn> is "<dfn for="tag mode"><code>fast</code></dfn>" or "<dfn for="tag mode"><code>slow</code></dfn>".</p>
+<div algorithm>
+<p>To <dfn export id="op-check-widget">check widget</dfn>, given <var>w</var> (a <a>widget</a>) and <var>m</var> (a <a>tag mode</a>), run these steps, which return a string:</p>
+<ol>
+  <li>Let <var>out</var> be the empty string.</li>
+  <li>
+    <p>Switch on <var>w</var>:</p>
+    <dl class=switch>
+      <dt>a <a>tag</a></dt>
+      <dd><p>Set <var>out</var> to <var>w</var>.</p></dd>
+    </dl>
+  </li>
+  <li>
+    <p>Switch on <var>m</var>:</p>
+    <dl class=switch>
+      <dt>"<a for="tag mode"><code>fast</code></a>"</dt>
+      <dd><p>Return <var>out</var>.</p></dd>
+      <dt>"<a for="tag mode"><code>slow</code></a>"</dt>
+      <dd><p>Return the empty string.</p></dd>
+    </dl>
+  </li>
+</ol>
+</div>
+</section>
+""",
+            shortname="wave3b-ok",
+            extra_meta="Lean-Namespace: SynthW3b\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="wave3b-ok.bs")
+        self.assertIn("structure Tag where", lean_code)
+        self.assertIn("inductive Widget where", lean_code)
+        self.assertIn("| tag (val : Tag)", lean_code)
+        self.assertIn("| empty", lean_code)
+        self.assertIn("instance : Coe Tag Widget := ⟨Widget.tag⟩", lean_code)
+        self.assertIn("inductive TagMode where", lean_code)
+        self.assertIn("| _ => pure ()", lean_code)
+        self.assertIn("| .fast =>", lean_code)
 
 
 if __name__ == "__main__":

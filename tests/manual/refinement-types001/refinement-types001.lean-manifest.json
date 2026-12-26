@@ -153,7 +153,7 @@
       "local_name": "decodeWide",
       "module": "SynthRef.Generated",
       "kind": "algorithm",
-      "type": "List UInt8 \u2192 WideSeq",
+      "type": "List UInt8 \u2192 String",
       "params": [
         {
           "name": "input",
@@ -161,7 +161,7 @@
           "raw_binder": "(input : List UInt8)"
         }
       ],
-      "return_type": "WideSeq",
+      "return_type": "String",
       "effect": "pure",
       "error_type": null,
       "manual": null,
@@ -178,7 +178,7 @@
         "data-lean-module": "SynthRef.Generated",
         "data-lean-name": "SynthRef.decodeWide",
         "data-lean-params": "(input : List UInt8)",
-        "data-lean-ret": "WideSeq"
+        "data-lean-ret": "String"
       }
     },
     "r-narrow-atom": {

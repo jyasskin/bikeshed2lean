@@ -29,19 +29,19 @@ structure CounterBox where
   count : Nat := 0
   deriving Repr, Inhabited
 
-/-- Compiled from `algorithms-effects001.bs`:L29 (`#find-first`). -/
+/-- Compiled from `algorithms-effects001.bs`:L32 (`#find-first`). -/
 def findFirst (xs : List Nat) : Option Nat := Id.run do
   if (xs.isEmpty) then
     return none
   return some ((xs.head!))
 
-/-- Compiled from `algorithms-effects001.bs`:L37 (`#check-nonzero`). -/
+/-- Compiled from `algorithms-effects001.bs`:L40 (`#check-nonzero`). -/
 def checkNonZero (n : Nat) : Except String Nat := Id.run do
   if (Bikeshed2Lean.isIdentical (n) (0)) then
     return Except.error default
   return Except.ok (n)
 
-/-- Compiled from `algorithms-effects001.bs`:L45 (`#parse-nonempty`). -/
+/-- Compiled from `algorithms-effects001.bs`:L48 (`#parse-nonempty`). -/
 def parseNonEmpty (input : String) : Bikeshed2Lean.ParseOutcome EffErr String :=
   Bikeshed2Lean.runParseM (do
     if (Bikeshed2Lean.isIdentical (input) ("")) then
@@ -50,7 +50,7 @@ def parseNonEmpty (input : String) : Bikeshed2Lean.ParseOutcome EffErr String :=
     return (input)
   ) input.toList
 
-/-- Compiled from `algorithms-effects001.bs`:L53 (`#collect-alpha`). -/
+/-- Compiled from `algorithms-effects001.bs`:L56 (`#collect-alpha`). -/
 def collectAlpha (input : String) (position : Nat) : String × Nat :=
   let collected := Bikeshed2Lean.collectWhile (isAlphaCp) input.toList position
   (String.ofList collected.1, collected.2)
@@ -58,12 +58,12 @@ def collectAlpha (input : String) (position : Nat) : String × Nat :=
 @[simp] theorem collectAlpha_snd (input : String) (position : Nat) :
     (collectAlpha input position).2 = (Bikeshed2Lean.collectWhile (isAlphaCp) input.toList position).2 := rfl
 
-/-- Compiled from `algorithms-effects001.bs`:L68 (`#bump-box`). -/
+/-- Compiled from `algorithms-effects001.bs`:L71 (`#bump-box`). -/
 def bumpBox (box : CounterBox) (val : Nat) : CounterBox := Id.run do
   let box := { box with count := val }
   return box
 
-/-- Compiled from `algorithms-effects001.bs`:L75 (`#drain-queue`). -/
+/-- Compiled from `algorithms-effects001.bs`:L78 (`#drain-queue`). -/
 def drainQueue (queue : List Char) (consumer : Bikeshed2Lean.QueueConsumer Char Char Unit) : List Char := Id.run do
   let output := []
   let rec loop output (queue : List Char) : Bikeshed2Lean.LoopOutcome _ (List Char) := Id.run do

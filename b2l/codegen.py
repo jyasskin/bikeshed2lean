@@ -11,6 +11,7 @@ from bikeshed.h.tree import Element
 
 from .dom import (
     IGNORED_CLASSES,
+    WORD_NUMS,
     CompileError,
     Tok,
     clean_whitespace,
@@ -55,29 +56,6 @@ from .symbols import (
     uint_bound,
     uint_of_nat,
 )
-
-
-def _has_skip_or_lookahead(stmts: list[Stmt]) -> bool:
-    for stmt in stmts:
-        if stmt.kind == "skip_items":
-            return True
-        if stmt.kind == "if":
-            cond = stmt.data.get("cond")
-            if _cond_has_text(cond, "after"):
-                return True
-            if _has_skip_or_lookahead(stmt.data["then"]) or _has_skip_or_lookahead(stmt.data["else"]):
-                return True
-        elif stmt.kind == "let":
-            text = " ".join(token.val.lower() for token in stmt.data.get("expr", []) if token.kind == "text")
-            if "bytes after" in text or "code points after" in text:
-                return True
-        elif stmt.kind in ("while", "foreach", "foreach_map"):
-            if _has_skip_or_lookahead(stmt.data["body"]):
-                return True
-        elif stmt.kind == "switch":
-            if any(_has_skip_or_lookahead(arm["body"]) for arm in stmt.data["arms"]):
-                return True
-    return False
 
 
 def _cond_has_text(cond: Any, needle: str) -> bool:
@@ -1463,7 +1441,7 @@ class ImperativeCompiler:
                         src_ref = self.registry.find_refined_type(src_type)
                         base_expr = f"({val_expr}).val" if src_ref is not None else val_expr
                         all_proof = next((header_p for header_p in self.proof_params if ".all " in header_p.type), None)
-                        if all_proof is not None:
+                        if all_proof is not None and not base_expr.startswith('"'):
                             header_p = all_proof
                             callees: list[str] = []
                             for token in expr_tokens:
@@ -1673,11 +1651,10 @@ class ImperativeCompiler:
                         cur_visible.add(sanitize_ident(v))
                 elif k == "foreach":
                     body: list[Stmt] = stmt.data["body"]
-                    if not _has_skip_or_lookahead(body):
-                        lean_var = sanitize_ident(stmt.data["var"])
-                        body_muts = block_muts(body)
-                        if not (body_muts & excluded_vars):
-                            muts.update(v for v in body_muts if v in cur_visible and v != lean_var)
+                    lean_var = sanitize_ident(stmt.data["var"])
+                    body_muts = block_muts(body)
+                    if not (body_muts & excluded_vars):
+                        muts.update(v for v in body_muts if v in cur_visible and v != lean_var)
                 elif k == "foreach_map":
                     body = stmt.data["body"]
                     key_var, val_var = sanitize_ident(stmt.data["key_var"]), sanitize_ident(stmt.data["val_var"])
@@ -2042,6 +2019,9 @@ class ImperativeCompiler:
         seq_refined = self.registry.find_refined_type(seq_type)
         if seq_type == "String" or (len(seq_tokens) == 1 and seq_tokens[0].kind == "var" and env.get(f"_ty_{seq_tokens[0].val}") == "String"):
             return f"{seq_expr}.toList", "Char"
+        if is_string_like_type(seq_type, env):
+            char_type = env_string_like_map(env).get(seq_type, "Char")
+            return to_chars_expr(seq_expr, seq_type, env), char_type
         if seq_refined is not None and (seq_refined.refined_base or "String") == "String":
             return f"{seq_expr}.toList", "Char"
         seq_like_elem = seq_like_elem_type(seq_type, self.registry)
@@ -2420,12 +2400,6 @@ class ImperativeCompiler:
                 return ["Bikeshed2Lean.MonadParse.fail"]
             return [self._format_return_stmt(self._wrap_failure(env), do_ctx)]
 
-        if k == "skip_items":
-            next_env = dict(env)
-            prev_n = int(env.get("_skip_n", "0"))
-            next_env["_skip_n"] = str(prev_n + int(stmt.data.get("n", 1)))
-            return self._compile_seq(rest, next_env, do_ctx=do_ctx)
-
         if k == "continue":
             if do_ctx.in_for_loop:
                 return ["continue"]
@@ -2434,8 +2408,6 @@ class ImperativeCompiler:
             if do_ctx.loop_state_vars is None:
                 raise CompileError("`continue` outside loop.", source=self.source, line=line)
             state_tuple = self._state_tuple(do_ctx.loop_state_vars, env)
-            if env.get("_skip_loop") == "1":
-                return [f"return Bikeshed2Lean.LoopStep.continue_ ({state_tuple}, {env.get('_skip_n', '0')})"]
             return [f"return Bikeshed2Lean.LoopStep.continue_ {state_tuple}"]
 
         if k == "break":
@@ -3930,13 +3902,9 @@ class ImperativeCompiler:
                         target_var = val_tokens[0].val
                         named_raw_vars[named_param_key] = val_tokens[0].val
 
-        # Assemble arguments in `sym.params` order: [inj_expr] [ctx_params] [invariants] [input] [named optional params] [named non-default proof params]
+        # Assemble arguments in `sym.params` order: [ctx_params] [invariants] [input] [named optional params] [named non-default proof params]
         context_names = {context_param.name for context_param in symbol.context_params}
         args: list[str] = []
-        if has_invariant:
-            inj_expr = unit_meta.get("inv_default_inj_expr")
-            if inj_expr:
-                args.append(str(inj_expr))
         for context_param in symbol.context_params:
             if context_param.name in env:
                 args.append(env[context_param.name])
@@ -4200,173 +4168,6 @@ class ImperativeCompiler:
                             return True
         return False
 
-    def _try_compile_variant_if(
-        self,
-        stmt: Stmt,
-        rest: list[Stmt],
-        env: dict[str, str],
-        *,
-        do_ctx: _DoContext,
-    ) -> list[str] | None:
-        """Emit `match <var> with | .<ctor> [<payload>] => ... | _ => ...` for inductive/variant constructor guards."""
-        cond = stmt.data["cond"]
-        then_body: list[Stmt] = stmt.data["then"]
-        else_body: list[Stmt] = stmt.data["else"]
-        if not (isinstance(cond, tuple) and len(cond) == 2 and cond[0] == "raw"):
-            return None
-        cond_tokens: list[Tok] = cond[1]
-        # Exclude compound `and` conditions (`or` is allowed inside `one or more`)
-        if any(token.kind == "text" and re.search(r"\band\b", token.val, flags=re.I) for token in cond_tokens):
-            return None
-        if not (len(cond_tokens) >= 2 and cond_tokens[0].kind == "var" and cond_tokens[1].kind == "text" and re.match(r"^\s*is(?:\s+not)?\b", cond_tokens[1].val, flags=re.I)):
-            return None
-        negated = bool(re.match(r"^\s*is\s+not\b", cond_tokens[1].val, flags=re.I))
-        v = cond_tokens[0].val
-        var_expr = env.get(v, sanitize_ident(v))
-        v_type = env.get(f"_ty_{v}", "")
-        if not v_type or v_type.startswith("Option ") or v_type.startswith("List "):
-            return None
-
-        rhs_tokens = ExprCompiler._tokens_after_regex(cond_tokens, r"\bis(?:\s+not)?\b")
-        rhs_refs = [token for token in rhs_tokens if token.kind == "ref"]
-        rhs_full = " ".join(token.val.lower() for token in rhs_tokens if token.kind in ("text", "ref")).strip(" .")
-
-        ctor_name: str | None = None
-        payload_mode: str = "none"  # none | payload | rebind
-        payload_type: str = ""
-
-        # Case 1: `<var> is [not] one or more <noun>` (list-payload variant of a non-List inductive)
-        if re.match(r"^one\s+or\s+more\b", rhs_full):
-            sum_symbol = self.registry.find_sum_type(v_type)
-            if sum_symbol is not None and sum_symbol.ctors:
-                list_ctor = next((ctor for ctor in sum_symbol.ctors if ctor.is_list), None)
-                if list_ctor is not None:
-                    ctor_name = list_ctor.ctor
-                    payload_type = list_ctor.payload_type or ""
-                    payload_mode = "rebind"
-            if ctor_name is None:
-                noun = re.sub(r"^one\s+or\s+more\s+", "", rhs_full).strip()
-                ctor_name = sanitize_ident(noun.split()[0]) if noun else "items"
-                ty_parts = v_type.split()
-                payload_type = f"List {ty_parts[1]}" if len(ty_parts) >= 2 else ""
-                payload_mode = "rebind"
-        # Case 2: `<var> is [not] [a|an] <ctor-ref>`
-        elif len(rhs_refs) == 1 and not any(token.kind in ("var", "code", "cp", "byte") for token in rhs_tokens):
-            resolved_symbol = self.registry.resolve_token(rhs_refs[0], stmt.line, required=False)
-            if resolved_symbol is not None and resolved_symbol.ctor:
-                is_param_inductive = (" " in v_type) or (resolved_symbol.value_type is not None)
-                if is_param_inductive:
-                    ctor_name = resolved_symbol.ctor
-                    if resolved_symbol.value_type:
-                        payload_mode = "payload"
-                        payload_type = resolved_symbol.value_type
-
-        if ctor_name is None:
-            return None
-
-        then_exits = self._always_exits(then_body)
-        muts_in = {
-            sanitize_ident(v)
-            for v in _split_top_vars(
-                then_body + else_body,
-                self.registry,
-                state_struct_var=self.state_struct_var,
-                state_struct_type=self.state_struct_type,
-            )
-        }
-        # In `do`-blocks, compile non-tail variant `if` flat so subsequent statements are never duplicated or staircased,
-        # except when a branch mutates a `termination_by` var or non-`let mut` live outer var, or tail-calls `ParseM` `while` via `continue`.
-        flat_do = (
-            bool(rest)
-            and not (self._while_rec is not None and bool(muts_in & do_ctx.term_vars))
-            and not self._has_non_mut_outer_mutation(then_body + else_body, env, do_ctx, live_rest=rest)
-            and not (self.effect == "parse" and self._while_rec is not None and self._stmts_have_direct_continue(then_body + else_body))
-            and not (not else_body and then_exits and len(rest) == 1 and rest[0].kind in ("return", "return_failure", "throw"))
-        )
-        if flat_do:
-            then_stmts = then_body
-            else_stmts = else_body
-        else:
-            then_stmts = then_body if (not rest or then_exits) else (then_body + rest)
-            else_stmts = else_body if not rest else (else_body + rest)
-
-        then_env = dict(env)
-        else_env = dict(env)
-        pat_str = f".{ctor_name}"
-        if not negated:
-            if payload_mode == "payload":
-                if self._stmts_use_payload(then_stmts):
-                    param_var = "payload"
-                    pat_str = f".{ctor_name} {param_var}"
-                    then_env[f"_payload_{var_expr}"] = param_var
-                    then_env[f"_payload_ty_{var_expr}"] = payload_type
-                    then_env["_last_matched_payload"] = param_var
-                    then_env["_last_matched_payload_ty"] = payload_type
-                    then_env["_last_matched_var"] = v
-                    then_env["_last_matched_variant"] = ctor_name
-                else:
-                    pat_str = f".{ctor_name} _"
-            elif payload_mode == "rebind":
-                if _stmts_mention_var(then_stmts, v):
-                    rebound_var = sanitize_ident(v)
-                    active_vals = {val for k, val in env.items() if not k.startswith("_")} | set(do_ctx.active_muts)
-                    if rebound_var == var_expr or rebound_var in do_ctx.active_muts:
-                        # Avoid shadowing the matched scrutinee or an active `let mut` var.
-                        candidate = sanitize_ident(ctor_name) if ctor_name else ""
-                        if candidate and candidate != var_expr and candidate not in active_vals:
-                            rebound_var = candidate
-                        elif candidate:
-                            rebound_var = f"matched{candidate[0].upper() + candidate[1:]}"
-                        else:
-                            rebound_var = "matchedPayload"
-                    pat_str = f".{ctor_name} {rebound_var}"
-                    then_env[v] = rebound_var
-                    if payload_type:
-                        then_env[f"_ty_{v}"] = payload_type
-                        then_env[f"_ty_{rebound_var}"] = payload_type
-                else:
-                    pat_str = f".{ctor_name} _"
-        else:
-            if payload_mode in ("payload", "rebind"):
-                pat_str = f".{ctor_name} _"
-
-        if flat_do:
-            then_local_muts = self._find_do_mut_vars(then_stmts, then_env, exclude_vars=do_ctx.term_vars, falls_through_end=True)
-            else_local_muts = self._find_do_mut_vars(else_stmts, else_env, exclude_vars=do_ctx.term_vars, falls_through_end=True)
-            then_lines = self._compile_seq(
-                then_stmts,
-                then_env,
-                do_ctx=replace(do_ctx, is_subblock=True, end_return_vars=None, end_subtype_proof=False, scope_muts=do_ctx.scope_muts | frozenset(then_local_muts)),
-            )
-            else_lines = self._compile_seq(
-                else_stmts,
-                else_env,
-                do_ctx=replace(do_ctx, is_subblock=True, end_return_vars=None, end_subtype_proof=False, scope_muts=do_ctx.scope_muts | frozenset(else_local_muts)),
-            )
-        else:
-            then_lines = self._compile_seq(then_stmts, then_env, do_ctx=do_ctx)
-            else_lines = self._compile_seq(else_stmts, else_env, do_ctx=do_ctx)
-        if not then_lines:
-            then_lines = ["pure ()"]
-        if not else_lines:
-            else_lines = ["pure ()"]
-        if negated:
-            out = [f"match {var_expr} with", f"| {pat_str} =>"]
-            out.extend("  " + lean_line for lean_line in else_lines)
-            out.append("| _ =>")
-            out.extend("  " + lean_line for lean_line in then_lines)
-        else:
-            out = [f"match {var_expr} with", f"| {pat_str} =>"]
-            out.extend("  " + lean_line for lean_line in then_lines)
-            if len(else_lines) == 1 and else_lines[0] == "pure ()":
-                out.append("| _ => pure ()")
-            else:
-                out.append("| _ =>")
-                out.extend("  " + lean_line for lean_line in else_lines)
-        if flat_do:
-            out.extend(self._compile_seq(rest, self._invalidate_mutated_env(env, muts_in), do_ctx=do_ctx))
-        return out
-
     def _compile_if(
         self,
         stmt: Stmt,
@@ -4378,9 +4179,6 @@ class ImperativeCompiler:
         option_match_lines = self._try_compile_option_none_if(stmt, rest, env, do_ctx=do_ctx)
         if option_match_lines is not None:
             return option_match_lines
-        variant_match_lines = self._try_compile_variant_if(stmt, rest, env, do_ctx=do_ctx)
-        if variant_match_lines is not None:
-            return variant_match_lines
         cond_expr = self.expr.compile_cond(stmt.data["cond"], env, stmt.line)
         then_body: list[Stmt] = stmt.data["then"]
         else_body: list[Stmt] = stmt.data["else"]
@@ -4613,10 +4411,8 @@ class ImperativeCompiler:
         if target_expr is None or target_tokens is None:
             return self.expr.compile_cond(("raw", dt_tokens), env, line)
         if len(dt_tokens) == 1 and dt_tokens[0].kind == "code":
-            if target_type in ("String", "") or self.registry.find_refined_type(target_type) is not None:
-                lhs = f"{target_expr}.val" if self.registry.find_refined_type(target_type) is not None else target_expr
-                return f"(Bikeshed2Lean.isIdentical ({lhs}) ({lean_str(dt_tokens[0].val)}))"
-            return f"(Bikeshed2Lean.isIdentical ({target_expr}) (.{sanitize_ident(dt_tokens[0].val.lower())}))"
+            lhs = f"{target_expr}.val" if self.registry.find_refined_type(target_type) is not None else target_expr
+            return f"(Bikeshed2Lean.isIdentical ({lhs}) ({lean_str(dt_tokens[0].val)}))"
         return self.expr._compile_single_is(target_expr, target_tokens, "is", dt_tokens, env, line)
 
     def _compile_switch_assign(
@@ -4682,6 +4478,251 @@ class ImperativeCompiler:
         lines.extend(self._compile_seq(rest, next_env, do_ctx=next_ctx))
         return lines
 
+    def _try_compile_sum_or_enum_switch(
+        self,
+        target_tokens: list[Tok],
+        target_expr: str,
+        target_type: str,
+        arms: list[dict[str, Any]],
+        rest: list[Stmt],
+        env: dict[str, str],
+        arm_muts: set[str],
+        flat_do: bool,
+        compile_arm_body: Any,
+        do_ctx: _DoContext,
+        line: int,
+    ) -> list[str] | None:
+        """Emit clean Lean `match` for sum types, `Sum A B`, and linked enum `<dl class=switch>` (P05 Option 1b, P23, P25 Part A)."""
+        if not target_type:
+            return None
+        target_var = target_tokens[0].val if (len(target_tokens) == 1 and target_tokens[0].kind == "var") else None
+
+        # Case A: `Sum A B` (e.g. `WidgetRecord` vs `WidgetPath`)
+        sum_ab_match = re.fullmatch(r"Sum\s+(\S+)\s+(\S+)", target_type.strip())
+        if sum_ab_match:
+            type_a, type_b = sum_ab_match.group(1), sum_ab_match.group(2)
+            out_ab = [f"match {target_expr} with"]
+            for arm in arms:
+                if len(arm["dts"]) != 1:
+                    return None
+                disc = arm["dts"][0]
+                arm_env = dict(env)
+                if disc["kind"] == "otherwise":
+                    pat = "_"
+                else:
+                    dt_toks: list[Tok] = disc.get("toks", [])
+                    dt_ref = next((t for t in dt_toks if t.kind == "ref"), None)
+                    rs = self.registry.resolve_token(dt_ref, arm["line"], required=False) if dt_ref is not None else None
+                    resolved_ty = _resolve_symbol_as_lean_type(rs, self.registry) if rs is not None else ""
+                    if resolved_ty.split(".")[-1] == type_a.split(".")[-1]:
+                        binder = sanitize_ident(target_var) if target_var else "val"
+                        if binder == target_expr or binder in do_ctx.active_muts:
+                            binder = "leftVal"
+                        pat = f".inl {binder}"
+                        if target_var:
+                            arm_env[target_var] = binder
+                            arm_env[f"_ty_{target_var}"] = type_a
+                            arm_env[f"_ty_{binder}"] = type_a
+                    elif resolved_ty.split(".")[-1] == type_b.split(".")[-1]:
+                        binder = sanitize_ident(target_var) if target_var else "val"
+                        if binder == target_expr or binder in do_ctx.active_muts:
+                            binder = "rightVal"
+                        pat = f".inr {binder}"
+                        if target_var:
+                            arm_env[target_var] = binder
+                            arm_env[f"_ty_{target_var}"] = type_b
+                            arm_env[f"_ty_{binder}"] = type_b
+                    else:
+                        return None
+                branch_lines = compile_arm_body(arm["body"], arm_env)
+                out_ab.append(f"| {pat} =>")
+                out_ab.extend("  " + lean_line for lean_line in branch_lines)
+            if flat_do:
+                out_ab.extend(self._compile_seq(rest, self._invalidate_mutated_env(env, arm_muts), do_ctx=do_ctx))
+            return out_ab
+
+        # Case B: Linked enum switch (`<a for="tag mode"><code>alpha</code></a>`)
+        target_sym = self.registry.find_by_type_name(target_type)
+        if target_sym is not None and target_sym.kind == "enum":
+            enum_pats: list[tuple[list[str], list[Stmt]]] = []
+            for arm in arms:
+                pats: list[str] = []
+                for disc in arm["dts"]:
+                    if disc["kind"] == "otherwise":
+                        pats.append("_")
+                    elif disc["kind"] == "val":
+                        dt_toks = disc.get("toks", [])
+                        dt_ref = next((t for t in dt_toks if t.kind == "ref"), None)
+                        if dt_ref is None:
+                            return None
+                        rs = self.registry.resolve_token(dt_ref, arm["line"], required=False)
+                        if rs is None or not rs.ctor or rs.member_of != target_sym.local_name:
+                            return None
+                        pats.append(f".{rs.ctor}")
+                    else:
+                        return None
+                enum_pats.append((pats, arm["body"]))
+            out_enum = [f"match {target_expr} with"]
+            for pats, arm_body in enum_pats:
+                branch_lines = compile_arm_body(arm_body, env)
+                out_enum.append(f"| {' | '.join(pats)} =>")
+                out_enum.extend("  " + lean_line for lean_line in branch_lines)
+            if flat_do:
+                out_enum.extend(self._compile_seq(rest, self._invalidate_mutated_env(env, arm_muts), do_ctx=do_ctx))
+            return out_enum
+
+        # Case C: Sum-type `<dl class=switch>` (including parameterized manual inductives & compiled `<ul>` sum types)
+        sum_sym = self.registry.find_sum_type(target_type)
+        target_head = target_type.split()[0].split(".")[-1]
+        if sum_sym is None:
+            cand_head = self.registry.find_by_type_name(target_head)
+            if cand_head is not None and cand_head.kind in ("sum", "type"):
+                sum_sym = cand_head
+
+        parsed_arms: list[tuple[list[tuple[str, str | None, str]], list[Stmt], bool]] = []
+        covered_ctors: set[str] = set()
+        has_otherwise = False
+        for arm in arms:
+            arm_specs: list[tuple[str, str | None, str]] = []  # (ctor_name, payload_ty_or_none, mode)
+            arm_is_otherwise = False
+            for disc in arm["dts"]:
+                if disc["kind"] == "otherwise":
+                    arm_is_otherwise = True
+                    has_otherwise = True
+                    arm_specs.append(("_", None, "none"))
+                    continue
+                if disc["kind"] != "val":
+                    return None
+                dt_toks = disc.get("toks", [])
+                dt_full = " ".join(t.val.lower() for t in dt_toks if t.kind in ("text", "ref")).strip(" .")
+                dt_refs = [t for t in dt_toks if t.kind == "ref"]
+                if re.match(r"^one\s+or\s+more\b", dt_full):
+                    list_ctor = next((c for c in (sum_sym.ctors or []) if c.is_list), None) if sum_sym is not None else None
+                    if list_ctor is not None:
+                        ctor_name = list_ctor.ctor
+                        payload_ty = list_ctor.payload_type or ""
+                    else:
+                        noun = re.sub(r"^one\s+or\s+more\s+", "", dt_full).strip()
+                        ctor_name = sanitize_ident(noun.split()[0]) if noun else "items"
+                        ty_parts = target_type.split()
+                        payload_ty = f"List {ty_parts[1]}" if len(ty_parts) >= 2 else ""
+                    covered_ctors.add(ctor_name)
+                    arm_specs.append((ctor_name, payload_ty or None, "rebind"))
+                    continue
+                if sum_sym is not None and sum_sym.ctors and not dt_refs and dt_full in ("a list", "list"):
+                    list_ctor = next((c for c in sum_sym.ctors if c.is_list), None)
+                    if list_ctor is not None:
+                        covered_ctors.add(list_ctor.ctor)
+                        arm_specs.append((list_ctor.ctor, list_ctor.payload_type, "rebind"))
+                        continue
+                if len(dt_refs) == 1 and not any(t.kind in ("var", "code", "cp", "byte") for t in dt_toks):
+                    rs = self.registry.resolve_token(dt_refs[0], arm["line"], required=False)
+                    if rs is None:
+                        return None
+                    sv = self.registry.sum_variant_by_ref_id.get(rs.id)
+                    if sv is not None and sv[0].local_name.split(".")[-1] == target_head:
+                        cspec = sv[1]
+                        covered_ctors.add(cspec.ctor)
+                        arm_specs.append((cspec.ctor, cspec.payload_type, "rebind" if cspec.payload_type else "none"))
+                        continue
+                    if rs.ctor is not None and (not rs.member_of or rs.member_of.split(".")[-1] == target_head):
+                        covered_ctors.add(rs.ctor)
+                        p_ty = rs.value_type or (rs.unit_meta.get("payload_type") if rs.unit_meta else None)
+                        mode = "payload" if rs.value_type else ("rebind" if p_ty else "none")
+                        arm_specs.append((rs.ctor, p_ty, mode))
+                        continue
+                    if sum_sym is not None and sum_sym.ctors and ((dt_refs[0].lt or dt_refs[0].val).lower().strip() == "list" or rs.lean_name == "List"):
+                        list_ctor = next((c for c in sum_sym.ctors if c.is_list), None)
+                        if list_ctor is not None:
+                            covered_ctors.add(list_ctor.ctor)
+                            arm_specs.append((list_ctor.ctor, list_ctor.payload_type, "rebind"))
+                            continue
+                return None
+            parsed_arms.append((arm_specs, arm["body"], arm_is_otherwise))
+
+        if not parsed_arms or not covered_ctors:
+            return None
+
+        out_sum = [f"match {target_expr} with"]
+        for arm_specs, arm_body, arm_is_otherwise in parsed_arms:
+            arm_env = dict(env)
+            if arm_is_otherwise:
+                # If this is a 2-ctor sum type and the other arm was a single ctor, narrow `otherwise` to the remaining ctor!
+                if sum_sym is not None and sum_sym.ctors and len(sum_sym.ctors) == 2 and len(covered_ctors) == 1:
+                    rem_ctor = next((c for c in sum_sym.ctors if c.ctor not in covered_ctors), None)
+                    if rem_ctor is not None and rem_ctor.payload_type and target_var and _stmts_mention_var(arm_body, target_var):
+                        binder = sanitize_ident(rem_ctor.ctor)
+                        if binder == target_expr or binder in do_ctx.active_muts:
+                            binder = f"matched{binder[0].upper()}{binder[1:]}"
+                        arm_env[target_var] = binder
+                        arm_env[f"_ty_{target_var}"] = rem_ctor.payload_type
+                        arm_env[f"_ty_{binder}"] = rem_ctor.payload_type
+                        branch_lines = compile_arm_body(arm_body, arm_env)
+                        out_sum.append(f"| .{rem_ctor.ctor} {binder} =>")
+                        out_sum.extend("  " + lean_line for lean_line in branch_lines)
+                        continue
+                branch_lines = compile_arm_body(arm_body, arm_env)
+                out_sum.append("| _ =>")
+                out_sum.extend("  " + lean_line for lean_line in branch_lines)
+                continue
+
+            pats = []
+            for ctor_name, payload_ty, mode in arm_specs:
+                if payload_ty is None or mode == "none":
+                    pats.append(f".{ctor_name}")
+                elif mode == "payload":
+                    if len(arm_specs) == 1 and self._stmts_use_payload(arm_body):
+                        binder = "payload"
+                        arm_env[f"_payload_{target_expr}"] = binder
+                        arm_env[f"_payload_ty_{target_expr}"] = payload_ty
+                        arm_env["_last_matched_payload"] = binder
+                        arm_env["_last_matched_payload_ty"] = payload_ty
+                        pats.append(f".{ctor_name} {binder}")
+                    else:
+                        pats.append(f".{ctor_name} _")
+                else:
+                    if len(arm_specs) == 1 and target_var and _stmts_mention_var(arm_body, target_var):
+                        binder = sanitize_ident(ctor_name)
+                        if binder == target_expr or binder in do_ctx.active_muts:
+                            binder = f"matched{binder[0].upper()}{binder[1:]}"
+                        arm_env[target_var] = binder
+                        arm_env[f"_ty_{target_var}"] = payload_ty
+                        arm_env[f"_ty_{binder}"] = payload_ty
+                        pats.append(f".{ctor_name} {binder}")
+                    else:
+                        pats.append(f".{ctor_name} _")
+            branch_lines = compile_arm_body(arm_body, arm_env)
+            out_sum.append(f"| {' | '.join(pats)} =>")
+            out_sum.extend("  " + lean_line for lean_line in branch_lines)
+
+        # P05 Option 1b: Auto-emit `| _ => pure ()` when a sum/enum switch omits non-handled ctors!
+        all_ctor_names: set[str] = set()
+        if sum_sym is not None and sum_sym.ctors:
+            all_ctor_names = {c.ctor for c in sum_sym.ctors}
+        elif sum_sym is not None:
+            sum_lts = {lt.lower() for lt in sum_sym.link_texts}
+            all_ctor_names = {
+                s.ctor
+                for s in self.registry.local_symbols.values()
+                if s.ctor and (
+                    s.member_of in (sum_sym.local_name, sum_sym.lean_name)
+                    or any(df.lower() in sum_lts for df in s.dfn_for)
+                )
+            }
+        if not has_otherwise and (not all_ctor_names or covered_ctors < all_ctor_names):
+            if flat_do or do_ctx.is_subblock or do_ctx.in_for_loop:
+                out_sum.append("| _ => pure ()")
+            elif rest:
+                fallthrough = self._compile_seq(rest, dict(env), do_ctx=do_ctx)
+                out_sum.append("| _ =>")
+                out_sum.extend("  " + lean_line for lean_line in (fallthrough or ["pure ()"]))
+            else:
+                out_sum.append("| _ => pure ()")
+
+        if flat_do:
+            out_sum.extend(self._compile_seq(rest, self._invalidate_mutated_env(env, arm_muts), do_ctx=do_ctx))
+        return out_sum
+
     def _compile_switch(
         self,
         stmt: Stmt,
@@ -4713,54 +4754,30 @@ class ImperativeCompiler:
             and not (self.effect == "parse" and self._while_rec is not None and self._stmts_have_direct_continue(all_arm_stmts))
         )
 
-        def compile_arm_body(arm_body: list[Stmt]) -> list[str]:
+        def compile_arm_body(arm_body: list[Stmt], arm_env: dict[str, str] | None = None) -> list[str]:
+            cur_env = dict(arm_env) if arm_env is not None else dict(env)
             if flat_do:
                 loc = self._find_do_mut_vars(
                     arm_body,
-                    env,
+                    cur_env,
                     exclude_vars=do_ctx.term_vars,
                     falls_through_end=True,
                 )
                 body_lines = self._compile_seq(
                     arm_body,
-                    dict(env),
+                    cur_env,
                     do_ctx=replace(do_ctx, is_subblock=True, end_return_vars=None, end_subtype_proof=False, scope_muts=do_ctx.scope_muts | frozenset(loc)),
                 )
                 return body_lines or ["pure ()"]
             if self._always_exits(arm_body):
-                return self._compile_seq(arm_body, dict(env), do_ctx=do_ctx)
-            return self._compile_seq(arm_body + rest, dict(env), do_ctx=do_ctx)
+                return self._compile_seq(arm_body, cur_env, do_ctx=do_ctx)
+            return self._compile_seq(arm_body + rest, cur_env, do_ctx=do_ctx)
 
-        # Clean Lean `match` when switching on a non-String enum by constructor literal names (`"replacement"`, `"html"`, `"fatal"`)
-        is_enum_match = (
-            bool(target_type)
-            and target_type not in ("String", "Char", "Nat", "Int")
-            and uint_bound(target_type) is None
-            and self.registry.find_refined_type(target_type) is None
-            and all(
-                all(
-                    discriminant["kind"] == "otherwise"
-                    or (discriminant["kind"] == "val" and len(discriminant["toks"]) == 1 and discriminant["toks"][0].kind == "code")
-                    for discriminant in arm["dts"]
-                )
-                for arm in arms
-            )
+        sum_match = self._try_compile_sum_or_enum_switch(
+            target_tokens, target_expr, target_type, arms, rest, env, arm_muts, flat_do, compile_arm_body, do_ctx, line
         )
-        if is_enum_match:
-            out = [f"match {target_expr} with"]
-            for arm in arms:
-                patterns: list[str] = []
-                for discriminant in arm["dts"]:
-                    if discriminant["kind"] == "otherwise":
-                        patterns.append("_")
-                    else:
-                        patterns.append(f".{sanitize_ident(discriminant['toks'][0].val.lower())}")
-                branch_lines = compile_arm_body(arm["body"])
-                out.append(f"| {' | '.join(patterns)} =>")
-                out.extend("  " + lean_line for lean_line in branch_lines)
-            if flat_do:
-                out.extend(self._compile_seq(rest, self._invalidate_mutated_env(env, arm_muts), do_ctx=do_ctx))
-            return out
+        if sum_match is not None:
+            return sum_match
 
         # General `if ... then ... else if ... else ...` chain
         otherwise_arm = next((arm for arm in arms if any(discriminant["kind"] == "otherwise" for discriminant in arm["dts"])), None)
@@ -4961,64 +4978,31 @@ class ImperativeCompiler:
 
         seq_iter_expr, elem_type = self._compile_seq_iter_info(seq_tokens, env, line)
         lean_var = sanitize_ident(loop_var)
-        use_skip = _has_skip_or_lookahead(body)
-
-        if not use_skip:
-            body_muts_san = {
-                sanitize_ident(v)
-                for v in _split_top_vars(
-                    body,
-                    self.registry,
-                    state_struct_var=self.state_struct_var,
-                    state_struct_type=self.state_struct_type,
-                )
-            }
-            if (
-                not (self._while_rec is not None and bool(body_muts_san & do_ctx.term_vars))
-                and not self._has_non_mut_outer_mutation(body, env, do_ctx, exclude_locals={loop_var})
-            ):
-                if lean_var in do_ctx.active_muts:
-                    lean_var = f"iter{lean_var[0].upper()}{lean_var[1:]}"
-                body_env = dict(env)
-                body_env[loop_var] = lean_var
-                if elem_type:
-                    body_env[f"_ty_{loop_var}"] = elem_type
-                    body_env[f"_ty_{lean_var}"] = elem_type
-                return self._compile_for_do_loop(lean_var, seq_iter_expr, body, body_env, rest, env, do_ctx=do_ctx)
-            iter_tys = {f"_ty_{loop_var}": elem_type, f"_ty_{lean_var}": elem_type} if elem_type else {}
-            return self._compile_foreach_callback(
-                lean_var, seq_iter_expr, body, {loop_var: lean_var}, iter_tys, {loop_var}, rest, env, do_ctx=do_ctx
-            )
-
-        # Skip-count / lookahead loops use `Bikeshed2Lean.forEachSkipLoop` with a `LoopStep` `Id.run do` callback.
-        mut_vars, state_binder, body_env = self._prep_foreach_state(body, env, {loop_var})
-        body_env[loop_var] = lean_var
-        if elem_type:
-            body_env[f"_ty_{loop_var}"] = elem_type
-            body_env[f"_ty_{lean_var}"] = elem_type
-        body_env["_idx"] = "idx"
-        body_env["_skip_loop"] = "1"
-        body_env["_skip_n"] = "0"
-        return_type = do_ctx.in_loop_ret or self._full_return_type()
-        prev_while = self._while_rec
-        self._while_rec = None
-        try:
-            init_mut_lines, callback_do_ctx = self._init_do_scope(
+        body_muts_san = {
+            sanitize_ident(v)
+            for v in _split_top_vars(
                 body,
-                body_env,
-                ordered_vars=[sanitize_ident(v) for v in mut_vars],
-                falls_through_end=True,
-                in_loop_ret=return_type,
-                loop_state_vars=mut_vars,
+                self.registry,
+                state_struct_var=self.state_struct_var,
+                state_struct_type=self.state_struct_type,
             )
-            body_lines = init_mut_lines + self._compile_seq(body, body_env, do_ctx=callback_do_ctx)
-        finally:
-            self._while_rec = prev_while
-        index_binder = "idx" if any(re.search(r"\bidx\b", lean_line) for lean_line in body_lines) else "_idx"
-        out = [f"let loopResult := Bikeshed2Lean.forEachSkipLoop ({seq_iter_expr}) (fun {index_binder} {lean_var} {state_binder} => Id.run do"]
-        out.extend("  " + lean_line for lean_line in body_lines)
-        out.append(f") {self._state_tuple(mut_vars, env)}")
-        return self._emit_loop_outcome_match(out, "loopResult", mut_vars, rest, env, do_ctx=do_ctx)
+        }
+        if (
+            not (self._while_rec is not None and bool(body_muts_san & do_ctx.term_vars))
+            and not self._has_non_mut_outer_mutation(body, env, do_ctx, exclude_locals={loop_var})
+        ):
+            if lean_var in do_ctx.active_muts:
+                lean_var = f"iter{lean_var[0].upper()}{lean_var[1:]}"
+            body_env = dict(env)
+            body_env[loop_var] = lean_var
+            if elem_type:
+                body_env[f"_ty_{loop_var}"] = elem_type
+                body_env[f"_ty_{lean_var}"] = elem_type
+            return self._compile_for_do_loop(lean_var, seq_iter_expr, body, body_env, rest, env, do_ctx=do_ctx)
+        iter_tys = {f"_ty_{loop_var}": elem_type, f"_ty_{lean_var}": elem_type} if elem_type else {}
+        return self._compile_foreach_callback(
+            lean_var, seq_iter_expr, body, {loop_var: lean_var}, iter_tys, {loop_var}, rest, env, do_ctx=do_ctx
+        )
 
     def _compile_foreach_map(
         self,
@@ -5031,8 +5015,10 @@ class ImperativeCompiler:
         key_raw: str = stmt.data["key_var"]
         val_raw: str = stmt.data["val_var"]
         body: list[Stmt] = stmt.data["body"]
-        key_var = sanitize_ident(key_raw)
-        val_var = sanitize_ident(val_raw)
+        key_used = _stmts_mention_var(body, key_raw)
+        val_used = _stmts_mention_var(body, val_raw)
+        key_var = sanitize_ident(key_raw) if key_used else "_"
+        val_var = sanitize_ident(val_raw) if val_used else "_"
         seq_expr = self.expr.compile_expr(stmt.data["seq"], env, stmt.line)
         body_muts_san = {
             sanitize_ident(v)
@@ -5047,16 +5033,23 @@ class ImperativeCompiler:
             not (self._while_rec is not None and bool(body_muts_san & do_ctx.term_vars))
             and not self._has_non_mut_outer_mutation(body, env, do_ctx, exclude_locals={key_raw, val_raw})
         ):
-            if key_var in do_ctx.active_muts:
+            if key_var != "_" and key_var in do_ctx.active_muts:
                 key_var = f"iter{key_var[0].upper()}{key_var[1:]}"
-            if val_var in do_ctx.active_muts:
+            if val_var != "_" and val_var in do_ctx.active_muts:
                 val_var = f"iter{val_var[0].upper()}{val_var[1:]}"
             body_env = dict(env)
-            body_env[key_raw] = key_var
-            body_env[val_raw] = val_var
+            if key_used:
+                body_env[key_raw] = key_var
+            if val_used:
+                body_env[val_raw] = val_var
             return self._compile_for_do_loop(f"({key_var}, {val_var})", seq_expr, body, body_env, rest, env, do_ctx=do_ctx)
+        iter_map: dict[str, str] = {}
+        if key_used:
+            iter_map[key_raw] = key_var
+        if val_used:
+            iter_map[val_raw] = val_var
         return self._compile_foreach_callback(
-            f"({key_var}, {val_var})", seq_expr, body, {key_raw: key_var, val_raw: val_var}, {}, {key_raw, val_raw}, rest, env, do_ctx=do_ctx
+            f"({key_var}, {val_var})", seq_expr, body, iter_map, {}, {key_raw, val_raw}, rest, env, do_ctx=do_ctx
         )
 
     def _build_loop_ok_pat(
@@ -5387,6 +5380,16 @@ class ImperativeCompiler:
                 measure,
                 "all_goals (try simp_all +zetaDelta [Option.isSome_iff_ne_none]; try (split <;> simp_all); try omega)",
             )
+        if term_kind == "linked_measure":
+            ref_tok: Tok = term["ref"]
+            ref_sym = self.registry.resolve_token(ref_tok, line, required=True)
+            assert ref_sym is not None
+            fn_name = self.expr._function_name_for(ref_sym)
+            arg_exprs = [env.get(arg_v, sanitize_ident(arg_v)) for arg_v in term.get("args", [])]
+            return (
+                f"{fn_name} {' '.join(arg_exprs)}".strip(),
+                "all_goals (try simp_all +zetaDelta; try omega)",
+            )
         if term_kind == "var":
             v = env.get(term["var"], sanitize_ident(term["var"]))
             if env.get(f"_ty_{term['var']}") == "Int" or env.get(f"_ty_{v}") == "Int":
@@ -5405,9 +5408,7 @@ class ImperativeCompiler:
         exclude_locals: set[str] | None = None,
         live_rest: list[Stmt] | None = None,
     ) -> bool:
-        """Return True if `stmts` mutates any in-scope outer var in `env` that is not an active `let mut` (or adjusts `_skip_n`)."""
-        if env.get("_skip_loop") == "1" and _has_skip_or_lookahead(stmts):
-            return True
+        """Return True if `stmts` mutates any in-scope outer var in `env` that is not an active `let mut`."""
         excluded_san = {sanitize_ident(v) for v in (exclude_locals or ())}
         mutated = _split_top_vars(
             stmts,
@@ -6678,7 +6679,6 @@ def compile_state_machine_algorithm(
     source: str,
     *,
     error_type: str,
-    inject_spec: str | None = None,
 ) -> list[str]:
     """Compile a `lean-kind=state-machine` algorithm into state enum, rank fn, Env struct, per-state `StepM` handlers, `StateStepProgress` via `spec_advances`, and `runStateMachine` driver."""
     line = el_line(algo_el)
@@ -6874,29 +6874,6 @@ def compile_state_machine_algorithm(
         symbol.unit_meta = dict(symbol.unit_meta or {})
         symbol.unit_meta["primary_env_field"] = primary_env_field
 
-    # Parse optional `lean-injectable` and compute `driver_base` up front so enum/env docstrings cite the emitted driver name.
-    inject_overrides: dict[str, str] = {}
-    inj_pname: str | None = None
-    injected_param_type: str | None = None
-    inj_wrapper: str | None = None
-    inj_target_symbol: Symbol | None = None
-    if inject_spec:
-        parts = inject_spec.split(":", 3)
-        if len(parts) < 3:
-            raise CompileError(
-                f"Invalid lean-injectable {inject_spec!r}; expected '#id:param:Type[:wrapper]'.",
-                source=source,
-                line=line,
-            )
-        target_id = parts[0].lstrip("#").strip()
-        inj_pname = sanitize_ident(parts[1].strip())
-        injected_param_type = parts[2].strip()
-        inj_wrapper = parts[3].strip() if len(parts) == 4 and parts[3].strip() else f"{symbol.local_name}With"
-        inj_target_symbol = registry.resolve_href("#" + target_id) or registry.local_symbols.get(target_id)
-        if inj_target_symbol is None:
-            raise CompileError(f"lean-injectable target '#{target_id}' not found.", source=source, line=line)
-        inject_overrides[inj_target_symbol.id] = inj_pname
-
     # Check whether this state machine has invariants (struct `.Invariant`, leading `<ol>` `Assert:`, or per-state `<dd>` `Assert:`)
     primary_struct_type = env_field_types.get(primary_env_field or "", "")
     primary_struct_symbol = registry.find_by_type_name(primary_struct_type) if primary_struct_type else None
@@ -6906,7 +6883,7 @@ def compile_state_machine_algorithm(
         else None
     )
     has_invariant = bool(primary_invariant_fn or top_assert_stmts or any(case_assert_stmts.values()))
-    driver_base = inj_wrapper or (f"{symbol.local_name}With" if has_invariant else symbol.local_name)
+    driver_base = f"{symbol.local_name}With" if has_invariant else symbol.local_name
 
     lines: list[str] = []
     # Emit state enum unless defined externally (Pass 1 auto-registered `sm-enum-<lower>` still needs emission!)
@@ -6961,10 +6938,8 @@ def compile_state_machine_algorithm(
     step_types["pointer"] = "Int"
     step_types[input_param_name] = "String"
 
-    # Candidate read-only parameters that step functions may reference (context params, injectable, read-only algo params)
+    # Candidate read-only parameters that step functions may reference (context params, read-only algo params)
     ro_candidates: list[ParamSpec] = []
-    if inj_pname and injected_param_type:
-        ro_candidates.append(ParamSpec(name=inj_pname, type=injected_param_type))
     for param in params:
         if param.implicit or param.instance:
             continue
@@ -6973,7 +6948,7 @@ def compile_state_machine_algorithm(
         ro_candidates.append(ParamSpec(name=param.name, type=param.type))
 
     step_monad = f"Bikeshed2Lean.StepM {state_type} {error_type} {env_type} Unit"
-    step_expr_compiler = ExprCompiler(registry, source, active_state_type=state_type, inject_overrides=inject_overrides)
+    step_expr_compiler = ExprCompiler(registry, source, active_state_type=state_type)
 
     if has_invariant:
         # Compile leading `<ol>` `Assert:` props
@@ -7338,7 +7313,7 @@ def compile_state_machine_algorithm(
         # 6. `Invariants` abbrev (outer: injectable + context params; inner `∀`: per-call params in `disp_ro ∪ init_ro`)
         #    `PostInv` is `fun _ => True` so post-parse `<Struct>.Invariant` proofs remain cleanly decoupled from mid-parse step invariants.
         post_invariant_expr = "(fun _ => True)"
-        bundle_outer_ro = [param for param in disp_ro if param.name == inj_pname or param.name in context_names]
+        bundle_outer_ro = [param for param in disp_ro if param.name in context_names]
         bundle_outer_names = {param.name for param in bundle_outer_ro}
         bundle_inner_ro: list[ParamSpec] = []
         seen_bi: set[str] = set()
@@ -7446,11 +7421,8 @@ def compile_state_machine_algorithm(
                 )
             )
 
-        # Assemble `<driver>With` binders: [inj] [ctx] (invariants : Bundle) [non-ctx params] [inv_pre_params]
-        any_uses_inj = bool(inj_pname and inj_pname in all_used_names)
+        # Assemble `<driver>With` binders: [ctx] (invariants : Bundle) [non-ctx params] [inv_pre_params]
         driver_binders_list: list[str] = []
-        if inj_pname and injected_param_type:
-            driver_binders_list.append(f"({inj_pname} : {injected_param_type})" if any_uses_inj else f"(_ : {injected_param_type})")
         context_params = [param for param in params if param.name in context_names]
         non_ctx_params = [param for param in params if param.name not in context_names]
         for context_param in context_params:
@@ -7518,15 +7490,9 @@ def compile_state_machine_algorithm(
             h_init_proof = f"by {init_close}"
 
         witness_app = f"(invariants{bundle_inner_args})" if bundle_inner_ro else "invariants"
-        if inj_pname and inj_target_symbol is not None:
-            lines.append(
-                f"/-- State-indexed invariant-carrying driver compiled from `{source}`:L{line} (`#{symbol.id}`).\n"
-                f"Parameterizes `{registry.ref_for_lean(inj_target_symbol)}` via `{inj_pname}` and takes `{bundle_name}` in `invariants`. -/"
-            )
-        else:
-            lines.append(
-                f"/-- State-indexed invariant-carrying driver compiled from `{source}`:L{line} (`#{symbol.id}`), taking `{bundle_name}` in `invariants`. -/"
-            )
+        lines.append(
+            f"/-- State-indexed invariant-carrying driver compiled from `{source}`:L{line} (`#{symbol.id}`), taking `{bundle_name}` in `invariants`. -/"
+        )
         lines.append(f"def {driver_base} {driver_binders_str} : Bikeshed2Lean.StateMachineResult {error_type} {env_type} :=")
         for pre_line in pre_lines:
             lines.append("  " + pre_line)
@@ -7538,34 +7504,6 @@ def compile_state_machine_algorithm(
         )
         lines.append(f"    ({h_init_proof})")
         lines.append("")
-
-        # Compute default injectable target expression (prefer `@fn` when no implicits/instances/context) for in-spec callers!
-        default_inj_expr: str | None = None
-        if inj_target_symbol is not None:
-            default_target = registry.ref_for_lean(inj_target_symbol)
-            t_context = [context_param.name for context_param in inj_target_symbol.context_params]
-            t_ctx_set = set(t_context)
-            t_non_context = [param.name for param in inj_target_symbol.params if not param.implicit and not param.instance and not is_proof_param(param) and param.name not in t_ctx_set]
-            has_def_p = any(param.default is not None for param in inj_target_symbol.params)
-            has_impl_or_inst = any(param.implicit or param.instance for param in inj_target_symbol.params)
-            has_proof_p = any(is_proof_param(param) for param in inj_target_symbol.params)
-            inj_arity = (injected_param_type or "").count("→")
-            if t_context and inj_arity >= len(t_context) + len(t_non_context):
-                all_params = t_context + t_non_context
-                if has_def_p and not has_impl_or_inst and not has_proof_p and inj_arity == len(all_params):
-                    default_inj_expr = f"@{default_target}"
-                else:
-                    default_inj_expr = f"(fun {' '.join(all_params)} => {default_target} {' '.join(all_params)})" if has_def_p else default_target
-            elif has_def_p:
-                if not t_context and not has_impl_or_inst and not has_proof_p and inj_arity == len(t_non_context):
-                    default_inj_expr = f"@{default_target}"
-                else:
-                    context_s = (" " + " ".join(t_context)) if t_context else ""
-                    default_inj_expr = f"(fun {' '.join(t_non_context)} => {default_target}{context_s} {' '.join(t_non_context)})"
-            elif t_context:
-                default_inj_expr = f"({default_target} {' '.join(t_context)})"
-            else:
-                default_inj_expr = default_target
 
         # Collect local predicates on `primary_struct_sym` referenced in `stateAssert` (for zero-warning `h_entry` proofs)
         invariant_struct_preds: list[str] = []
@@ -7580,8 +7518,6 @@ def compile_state_machine_algorithm(
         symbol.unit_meta["inv_driver_name"] = driver_base
         symbol.unit_meta["inv_bundle_name"] = bundle_name
         symbol.unit_meta["inv_bundle_outer_ro"] = bundle_outer_ro
-        symbol.unit_meta["inv_default_inj_expr"] = default_inj_expr
-        symbol.unit_meta["inv_inj_pname"] = inj_pname
         symbol.unit_meta["inv_struct_name"] = primary_struct_symbol.local_name if primary_struct_symbol is not None else None
         symbol.unit_meta["inv_struct_fn"] = primary_invariant_fn
         symbol.unit_meta["inv_direct_preds"] = invariant_direct_preds
@@ -7731,55 +7667,15 @@ def compile_state_machine_algorithm(
         init_env_expr = "{ " + ", ".join(field_inits) + " }"
 
     prog_expr = f"({driver_base}_progress{disp_ro_args})" if disp_ro else f"{driver_base}_progress"
-    any_uses_inj = bool(inj_pname and inj_pname in all_used_names)
 
-    def emit_driver_body() -> list[str]:
-        driver_lines: list[str] = []
-        for pre_line in pre_lines:
-            driver_lines.append("  " + pre_line)
-        driver_lines.append(f"  Bikeshed2Lean.runStateMachine {state_type}.rank (Bikeshed2Lean.getState >>= {disp_expr}) {prog_expr}")
-        driver_lines.append(f"    {{ state := {final_state_expr}, env := {init_env_expr}, input := {input_expr}, pointer := 0, errors := {err_init_expr} }}")
-        return driver_lines
-
-    if inj_wrapper and inj_pname and injected_param_type and inj_target_symbol is not None:
-        wrap_inj_b = f"({inj_pname} : {injected_param_type})" if any_uses_inj else f"(_ : {injected_param_type})"
-        wrap_binders = f"{wrap_inj_b} {binders}".strip()
-        lines.append(
-            f"/-- Parameterized wrapper compiled from `{source}`:L{line} (`#{symbol.id}`).\n"
-            f"Parameterizes `{registry.ref_for_lean(inj_target_symbol)}` via `{inj_pname}` so callers and proofs can substitute an alternative implementation. -/"
-        )
-        lines.append(f"def {inj_wrapper} {wrap_binders} : Bikeshed2Lean.StateMachineResult {error_type} {env_type} :=")
-        lines.extend(emit_driver_body())
-        lines.append("")
-        default_target = registry.ref_for_lean(inj_target_symbol)
-        if any(param.default is not None for param in inj_target_symbol.params):
-            target_explicit_params = [param.name for param in inj_target_symbol.params if not param.implicit and not param.instance]
-            default_target_arg = f"(fun {' '.join(target_explicit_params)} => {default_target} {' '.join(target_explicit_params)})"
-        else:
-            default_target_arg = default_target
-        fwd_args = " ".join(param.name for param in params if not param.implicit and not param.instance)
-        lines.append(f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`), using the default `{default_target}` implementation. -/")
-        lines.append(f"def {symbol.local_name} {binders} : Bikeshed2Lean.StateMachineResult {error_type} {env_type} :=")
-        lines.append(f"  {inj_wrapper} {default_target_arg}" + (f" {fwd_args}" if fwd_args else ""))
-        lines.append("")
-    else:
-        lines.append(f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/")
-        lines.append(f"def {symbol.local_name} {binders} : Bikeshed2Lean.StateMachineResult {error_type} {env_type} :=")
-        lines.extend(emit_driver_body())
-        lines.append("")
+    lines.append(f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/")
+    lines.append(f"def {symbol.local_name} {binders} : Bikeshed2Lean.StateMachineResult {error_type} {env_type} :=")
+    for pre_line in pre_lines:
+        lines.append("  " + pre_line)
+    lines.append(f"  Bikeshed2Lean.runStateMachine {state_type}.rank (Bikeshed2Lean.getState >>= {disp_expr}) {prog_expr}")
+    lines.append(f"    {{ state := {final_state_expr}, env := {init_env_expr}, input := {input_expr}, pointer := 0, errors := {err_init_expr} }}")
+    lines.append("")
     return lines
-
-
-_WORD_TO_INT: dict[str, int] = {
-    "one": 1,
-    "two": 2,
-    "three": 3,
-    "four": 4,
-    "five": 5,
-    "six": 6,
-    "seven": 7,
-    "eight": 8,
-}
 
 
 def _scope_tokens_to_dfn(tokens: list[Tok], dfn_id: str) -> list[Tok]:
@@ -7817,7 +7713,7 @@ def compile_declarative_definition(
     ignored_classes: frozenset[str],
     source: str,
 ) -> list[str]:
-    """Compile a declarative `<p>` (or `<p>+<ul>`) predicate or single-sentence algorithm into Lean 4."""
+    """Compile a declarative `<p>` predicate or single-sentence algorithm into Lean 4."""
     line = el_line(dfn_el) or el_line(p_el)
     tokens = _scope_tokens_to_dfn(tokenize_inline(p_el, ignored_classes), symbol.id)
     full_text = " ".join(token.val.lower() for token in tokens if token.kind in ("text", "ref"))
@@ -7825,92 +7721,36 @@ def compile_declarative_definition(
 
     explicit_params_str = el_attr(dfn_el, "data-lean-params") or el_attr(p_el, "data-lean-params")
     explicit_ret = el_attr(dfn_el, "data-lean-ret") or el_attr(p_el, "data-lean-ret")
-    elem_fn = el_attr(dfn_el, "data-lean-elem-fn") or el_attr(p_el, "data-lean-elem-fn")
-    list_helper = el_attr(dfn_el, "data-lean-list-helper") or el_attr(p_el, "data-lean-list-helper")
 
-    # 1. `<p>... if all/any of the following are true:</p> <ul>...</ul>`
-    ul_els = [el for el in tail if el.tag == "ul"]
-    if ul_els and ("all of the following" in text_only or "any of the following" in text_only):
-        is_all = "all of the following" in text_only
-        params = parse_lean_params(explicit_params_str) if explicit_params_str else [ParamSpec(name="input", type="String")]
-        p_var = next((param.name for param in params if not param.implicit and not param.instance), "input")
-        env = {param.name: param.name for param in params if not param.implicit and not param.instance}
-        for param in params:
-            if not param.implicit and not param.instance:
-                env[f"_ty_{param.name}"] = param.type
-        env["its"] = p_var
-        env["_default_seq"] = p_var
-        env["_ord_seq"] = p_var
-        expr_compiler = ExprCompiler(registry, source)
-        clauses: list[str] = []
-        for li in direct_children(ul_els[0], "li", ignored_classes):
-            li_p = direct_children(li, "p", ignored_classes)
-            li_tokens = tokenize_inline(li_p[0] if li_p else li, ignored_classes)
-            # Replace leading `its` with `<var>p_var</var>'s`
-            li_tokens = _substitute_its(li_tokens, p_var)
-            clauses.append(expr_compiler.compile_condition_tokens(li_tokens, env, el_line(li) or line))
-        op = " && " if is_all else " || "
-        symbol.params = params
-        symbol.return_type = "Bool"
-        symbol.type = " → ".join(param.type for param in params if param.type) + " → Bool"
-        binders = " ".join(param.to_lean_binder() for param in params)
-        out = [
-            f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-            f"def {symbol.local_name} {binders} : Bool :=",
-            f"  {op.join(f'({text_tc_map})' for text_tc_map in clauses)}",
-        ]
-        if list_helper and len(params) == 1 and params[0].type == "String":
-            symbol.list_helper = bs_lean.qualifyLeanName(list_helper, registry.namespace)
-            out.append("")
-            out.append(f"def {list_helper} (chars : List Char) : Bool :=")
-            out.append(f"  {symbol.local_name} (String.ofList chars)")
-        return out
-
-    # 1b. Fixed-length code-point predicate: `A <dfn> is <N> code points, of which <cond>`
-    fixed_code_point_match = re.search(r"\bis\s+(one|two|three|four|five|six|seven|eight|\d+)\s+code\s+points,?\s+of\s+which\b", text_only)
-    if fixed_code_point_match:
-        raw_n = fixed_code_point_match.group(1)
-        n_val = _WORD_TO_INT.get(raw_n, int(raw_n) if raw_n.isdigit() else 0)
-        after_ow = ExprCompiler._tokens_after_regex(tokens, r"\bof\s+which\b")
-        params = parse_lean_params(explicit_params_str) if explicit_params_str else [ParamSpec(name="input", type="String")]
-        param_var = params[-1].name
-        env = {param_var: param_var, f"_ty_{param_var}": params[-1].type, "_default_seq": param_var, "_ord_seq": param_var}
-        expr_compiler = ExprCompiler(registry, source)
-        cond_expr = expr_compiler.compile_condition_tokens(after_ow, env, line)
-        symbol.params = params
-        symbol.return_type = "Bool"
-        symbol.type = f"{params[-1].type} → Bool"
-        return [
-            f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-            f"def {symbol.local_name} ({param_var} : {params[-1].type}) : Bool :=",
-            f"  ({param_var}.toList.length == {n_val}) && ({cond_expr})",
-        ]
-
-    # 1c. Subtype predicate: `A <dfn> is a[n] <pred-ref>[,] of which <cond>`
-    if re.search(r"\bof\s+which\b", text_only):
-        before_ow = ExprCompiler._tokens_before_regex(tokens, r"\bof\s+which\b")
-        after_ow = ExprCompiler._tokens_after_regex(tokens, r"\bof\s+which\b")
-        dfn_i = next((i for i, token in enumerate(before_ow) if token.kind == "dfn"), -1)
-        base_symbol: Symbol | None = None
-        for token in before_ow[dfn_i + 1 :]:
-            if token.kind == "ref":
-                candidate = registry.resolve_token(token, line, required=False)
-                if candidate is not None and candidate.kind in ("predicate", "set", "alias"):
-                    base_symbol = candidate
-                    break
-        if base_symbol is not None and after_ow:
-            params = parse_lean_params(explicit_params_str) if explicit_params_str else [ParamSpec(name="input", type="String")]
-            param_var = params[-1].name
-            env = {param_var: param_var, f"_ty_{param_var}": params[-1].type, "_default_seq": param_var, "_ord_seq": param_var}
-            expr_compiler = ExprCompiler(registry, source)
-            cond_expr = expr_compiler.compile_condition_tokens(after_ow, env, line)
+    # 2a. Non-empty refined subtype predicate (`A <dfn>X</dfn> is a non-empty <BaseType>.`, P24)
+    if re.search(r"\bis\s+a\s+non-?empty\b", text_only):
+        after_ne = ExprCompiler._tokens_after_regex(tokens, r"\bnon-?empty\b")
+        base_type = ""
+        for tok in after_ne:
+            if tok.kind == "ref":
+                rs = registry.resolve_token(tok, line, required=False)
+                if rs is not None:
+                    base_type = _resolve_symbol_as_lean_type(rs, registry)
+                    if base_type:
+                        break
+        if not base_type:
+            plain_ne = " ".join(t.val for t in after_ne if t.kind == "text").strip(" .")
+            base_type, _ = _resolve_plain_type_phrase(plain_ne, registry, allow_parameterized=False)
+        if base_type:
+            params = parse_lean_params(explicit_params_str) if explicit_params_str else [ParamSpec(name="input", type=base_type)]
+            param_var = explicit_params(params)[-1].name
+            base_ref = registry.find_refined_type(base_type)
+            val_expr = f"{param_var}.val" if base_ref is not None else param_var
             symbol.params = params
             symbol.return_type = "Bool"
-            symbol.type = f"{params[-1].type} → Bool"
+            symbol.type = format_function_type(params, "Bool")
+            if symbol.refined_type:
+                symbol.refined_base = base_type
+            binders = format_params_signature(params)
             return [
                 f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                f"def {symbol.local_name} ({param_var} : {params[-1].type}) : Bool :=",
-                f"  ({registry.ref_for_lean(base_symbol)} {param_var}) && ({cond_expr})",
+                f"def {symbol.local_name} {binders} : Bool :=",
+                f'  {val_expr} != ""',
             ]
 
     # 2. Universal string predicate: `whose code points are all <set-expr>`
@@ -7937,368 +7777,9 @@ def compile_declarative_definition(
             f"  {seq_expr}.all (fun char => {pred_body})",
         ]
 
-    # 3. Elementwise byte range shift: `increase/subtract each byte it contains, in the range 0xLO to 0xHI, inclusive, by 0xDELTA`
-    if ("increase each" in text_only or "subtract each" in text_only) and "in the range" in text_only and "by" in text_only:
-        byte_vals = [int(token.meta["int"]) for token in tokens if token.kind == "byte"]
-        if len(byte_vals) == 3:
-            low, high, delta = byte_vals
-            op = "+" if "increase" in text_only else "-"
-            if explicit_params_str:
-                params = parse_lean_params(explicit_params_str)
-            else:
-                subj_type = _infer_declarative_subject_type(tokens, symbol.id, registry, line) or "List UInt8"
-                params = [ParamSpec(name="input", type=subj_type)]
-            param_var = params[-1].name
-            return_type = explicit_ret or symbol.return_type or params[-1].type
-            symbol.params = params
-            symbol.return_type = return_type
-            symbol.type = f"{params[-1].type} → {return_type}"
-            shift_out: list[str] = []
-            pv_is_sl_seq = seq_like_elem_type(params[-1].type, registry) is not None
-            if elem_fn:
-                symbol.elem_fn = bs_lean.qualifyLeanName(elem_fn, registry.namespace)
-                shift_out.append(f"/-- Element-level helper for `{symbol.local_name}`, compiled from `{source}`:L{line} (`#{symbol.id}`). -/")
-                shift_out.append(f"def {elem_fn} (byte : UInt8) : UInt8 :=")
-                shift_out.append(f"  if 0x{low:02X} ≤ byte && byte ≤ 0x{high:02X} then byte {op} 0x{delta:02X} else byte")
-                shift_out.append("")
-                body_expr = f"Bikeshed2Lean.SeqLike.map {elem_fn} {param_var}" if pv_is_sl_seq else f"{param_var}.map {elem_fn}"
-            else:
-                fn_lam = f"(fun byte => if 0x{low:02X} ≤ byte && byte ≤ 0x{high:02X} then byte {op} 0x{delta:02X} else byte)"
-                body_expr = f"Bikeshed2Lean.SeqLike.map {fn_lam} {param_var}" if pv_is_sl_seq else f"{param_var}.map {fn_lam}"
-            shift_out.append(f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/")
-            shift_out.append(f"def {symbol.local_name} ({param_var} : {params[-1].type}) : {return_type} :=")
-            shift_out.append(f"  {body_expr}")
-            return shift_out
-
-    # 4. Range-to-range char map: `replace all <pred1> in the string with their corresponding code point in <pred2>`
-    if "replace all" in text_only and "with their corresponding" in text_only:
-        after_rep = ExprCompiler._tokens_after_regex(tokens, r"\breplace\s+all\b")
-        pred_symbols: list[Symbol] = []
-        for token in after_rep:
-            if token.kind == "ref":
-                resolved_symbol = registry.resolve_token(token, line, required=False)
-                if resolved_symbol is not None and resolved_symbol.kind == "set":
-                    pred_symbols.append(resolved_symbol)
-        if len(pred_symbols) == 2 and pred_symbols[0].unit_meta and pred_symbols[1].unit_meta:
-            range1 = pred_symbols[0].unit_meta.get("range")
-            range2 = pred_symbols[1].unit_meta.get("range")
-            if range1 and range2 and (range1[1] - range1[0]) == (range2[1] - range2[0]):
-                diff = range2[0] - range1[0]
-                pred1_fn = registry.ref_for_lean(pred_symbols[0])
-                params = parse_lean_params(explicit_params_str) if explicit_params_str else [ParamSpec(name="input", type="String")]
-                explicit_param_list = explicit_params(params)
-                param_var = explicit_param_list[-1].name
-                param_var_type = explicit_param_list[-1].type
-                return_type = explicit_ret or param_var_type
-                use_sl = param_var_type != "String"
-                if use_sl:
-                    shift_expr = f"CharLike.ofNat (CharLike.toNat char + {diff})" if diff >= 0 else f"CharLike.ofNat (CharLike.toNat char - {-diff})"
-                else:
-                    shift_expr = f"Char.ofNat (char.toNat + {diff})" if diff >= 0 else f"Char.ofNat (char.toNat - {-diff})"
-                symbol.params = params
-                symbol.return_type = return_type
-                symbol.type = format_function_type(params, return_type)
-                binders = format_params_signature(params)
-                out = []
-                if elem_fn:
-                    symbol.elem_fn = bs_lean.qualifyLeanName(elem_fn, registry.namespace)
-                    out.append(f"/-- Element-level helper for `{symbol.local_name}`, compiled from `{source}`:L{line} (`#{symbol.id}`). -/")
-                    if use_sl:
-                        out.append(f"def {elem_fn} {{CharType : Type}} [CharLike CharType] (char : CharType) : CharType :=")
-                    else:
-                        out.append(f"def {elem_fn} (char : Char) : Char :=")
-                    out.append(f"  if {pred1_fn} char then {shift_expr} else char")
-                    out.append("")
-                    map_fn = elem_fn
-                else:
-                    map_fn = f"(fun char => if {pred1_fn} char then {shift_expr} else char)"
-                out.append(f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/")
-                out.append(f"def {symbol.local_name} {binders} : {return_type} :=")
-                if use_sl:
-                    out.append(f"  StringLike.ofChars ((StringLike.toChars {param_var}).map {map_fn})")
-                else:
-                    out.append(f"  String.ofList ({param_var}.toList.map {map_fn})")
-                return out
-
-    # 5. Pair + single char replacement (`replace every U+A U+B ... with a single U+C, and then replace every remaining U+D with a U+C`)
-    if "replace every" in text_only and "and then replace every remaining" in text_only:
-        code_points = [int(token.meta["int"]) for token in tokens if token.kind == "cp"]
-        if len(code_points) == 5:
-            c1, c2, rep1, rem_c, rep2 = code_points
-            params = parse_lean_params(explicit_params_str) if explicit_params_str else [ParamSpec(name="input", type="String")]
-            explicit_param_list = explicit_params(params)
-            param_var = explicit_param_list[-1].name
-            param_var_type = explicit_param_list[-1].type
-            return_type = explicit_ret or param_var_type
-            use_sl = param_var_type != "String"
-            symbol.params = params
-            symbol.return_type = return_type
-            symbol.type = format_function_type(params, return_type)
-            binders = format_params_signature(params)
-            if use_sl:
-                lc1 = code_point_literal_expr(c1, "", {}, force_char_like=True)
-                lc2 = code_point_literal_expr(c2, "", {}, force_char_like=True)
-                lrep1 = code_point_literal_expr(rep1, "", {}, force_char_like=True)
-                lrep2 = code_point_literal_expr(rep2, "", {}, force_char_like=True)
-                body = f"StringLike.ofChars ((Bikeshed2Lean.replacePair {lc1} {lc2} {lrep1} (StringLike.toChars {param_var})).map (fun char => if CharLike.toNat char == 0x{rem_c:04X} then {lrep2} else char))"
-            else:
-                body = f"String.ofList ((Bikeshed2Lean.replacePair {lean_char(c1)} {lean_char(c2)} {lean_char(rep1)} {param_var}.toList).map (fun char => if char == {lean_char(rem_c)} then {lean_char(rep2)} else char))"
-            return [
-                f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                f"def {symbol.local_name} {binders} : {return_type} :=",
-                f"  {body}",
-            ]
-
-    # 6. Collapse consecutive runs + trim (`replace any sequence of one or more consecutive ... that are <pred> with a single U+XXXX, and then remove any leading and trailing <pred>`)
-    if "one or more consecutive" in text_only and "leading and trailing" in text_only:
-        code_points = [int(token.meta["int"]) for token in tokens if token.kind == "cp"]
-        pred_symbol = next(
-            (s for token in tokens if token.kind == "ref" and (s := registry.resolve_token(token, line, required=False)) is not None and s.kind == "set"),
-            None,
-        )
-        if code_points and pred_symbol is not None:
-            pred_fn = registry.ref_for_lean(pred_symbol)
-            if explicit_params_str:
-                params = parse_lean_params(explicit_params_str)
-            else:
-                subj_type = _infer_declarative_subject_type(tokens, symbol.id, registry, line) or "String"
-                params = [ParamSpec(name="input", type=subj_type)]
-            explicit_param_list = explicit_params(params)
-            param_var = explicit_param_list[-1].name
-            param_var_type = explicit_param_list[-1].type
-            return_type = explicit_ret or symbol.return_type or param_var_type
-            use_sl = param_var_type != "String"
-            symbol.params = params
-            symbol.return_type = return_type
-            symbol.type = format_function_type(params, return_type)
-            binders = format_params_signature(params)
-            if use_sl:
-                loop_replacement = code_point_literal_expr(code_points[0], "", {}, force_char_like=True)
-                body = f"StringLike.ofChars (Bikeshed2Lean.trimList {pred_fn} (Bikeshed2Lean.collapseRuns {pred_fn} {loop_replacement} (StringLike.toChars {param_var})))"
-            else:
-                body = f"String.ofList (Bikeshed2Lean.trimList {pred_fn} (Bikeshed2Lean.collapseRuns {pred_fn} {lean_char(code_points[0])} {param_var}.toList))"
-            return [
-                f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                f"def {symbol.local_name} {binders} : {return_type} :=",
-                f"  {body}",
-            ]
-
-    # 7. Strip leading and trailing `<pred>` (`remove all <pred> that are at the start or the end`)
-    if "remove all" in text_only and "at the start or the end" in text_only:
-        pred_symbol = next(
-            (s for token in tokens if token.kind == "ref" and (s := registry.resolve_token(token, line, required=False)) is not None and s.kind == "set"),
-            None,
-        )
-        if pred_symbol is not None:
-            pred_fn = registry.ref_for_lean(pred_symbol)
-            params = parse_lean_params(explicit_params_str) if explicit_params_str else [ParamSpec(name="input", type="String")]
-            explicit_param_list = explicit_params(params)
-            param_var = explicit_param_list[-1].name
-            param_var_type = explicit_param_list[-1].type
-            return_type = explicit_ret or param_var_type
-            use_sl = param_var_type != "String"
-            symbol.params = params
-            symbol.return_type = return_type
-            symbol.type = format_function_type(params, return_type)
-            binders = format_params_signature(params)
-            if use_sl:
-                body = f"StringLike.ofChars (Bikeshed2Lean.trimList {pred_fn} (StringLike.toChars {param_var}))"
-            else:
-                body = f"String.ofList (Bikeshed2Lean.trimList {pred_fn} {param_var}.toList)"
-            return [
-                f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                f"def {symbol.local_name} {binders} : {return_type} :=",
-                f"  {body}",
-            ]
-
-    # 8. Replace any `<pred>` with `U+XXXX`
-    if "replace any" in text_only and "with" in text_only:
-        code_points = [int(token.meta["int"]) for token in tokens if token.kind == "cp"]
-        pred_symbol = next(
-            (s for token in tokens if token.kind == "ref" and (s := registry.resolve_token(token, line, required=False)) is not None and s.kind == "set"),
-            None,
-        )
-        if code_points and pred_symbol is not None:
-            pred_fn = registry.ref_for_lean(pred_symbol)
-            if explicit_params_str:
-                params = parse_lean_params(explicit_params_str)
-            else:
-                subj_type = _infer_declarative_subject_type(tokens, symbol.id, registry, line) or "String"
-                params = [ParamSpec(name="input", type=subj_type)]
-            explicit_param_list = explicit_params(params)
-            param_var = explicit_param_list[-1].name
-            param_var_type = explicit_param_list[-1].type
-            return_type = explicit_ret or symbol.return_type or param_var_type
-            symbol.params = params
-            symbol.return_type = return_type
-            symbol.type = format_function_type(params, return_type)
-            binders = format_params_signature(params)
-            if param_var_type == "String" and return_type == "String":
-                body = f"String.ofList ({param_var}.toList.map (fun char => if {pred_fn} char then {lean_char(code_points[0])} else char))"
-            elif param_var_type != "String" and return_type == "String":
-                # Cross-representation conversion from a `StringLike` source into Lean `String`.
-                body = f"String.ofList ((StringLike.toChars {param_var}).map (fun char => if {pred_fn} char then {lean_char(code_points[0])} else Char.ofNat (CharLike.toNat char)))"
-            else:
-                loop_replacement = code_point_literal_expr(code_points[0], "", {}, force_char_like=True)
-                body = f"StringLike.ofChars ((StringLike.toChars {param_var}).map (fun char => if {pred_fn} char then {loop_replacement} else char))"
-            return [
-                f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                f"def {symbol.local_name} {binders} : {return_type} :=",
-                f"  {body}",
-            ]
-
-    # 9. Remove any `U+XXXX` [and `U+YYYY`]
-    if "remove any" in text_only:
-        code_points = [int(token.meta["int"]) for token in tokens if token.kind == "cp"]
-        if code_points:
-            params = parse_lean_params(explicit_params_str) if explicit_params_str else [ParamSpec(name="input", type="String")]
-            explicit_param_list = explicit_params(params)
-            param_var = explicit_param_list[-1].name
-            param_var_type = explicit_param_list[-1].type
-            return_type = explicit_ret or param_var_type
-            use_sl = param_var_type != "String"
-            symbol.params = params
-            symbol.return_type = return_type
-            symbol.type = format_function_type(params, return_type)
-            binders = format_params_signature(params)
-            if use_sl:
-                cond = " || ".join(f"CharLike.toNat char == 0x{code_point:04X}" for code_point in code_points)
-                body = f"StringLike.ofChars ((StringLike.toChars {param_var}).filter (fun char => !({cond})))"
-            else:
-                cond = " || ".join(f"char == {lean_char(code_point)}" for code_point in code_points)
-                body = f"String.ofList ({param_var}.toList.filter (fun char => !({cond})))"
-            return [
-                f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                f"def {symbol.local_name} {binders} : {return_type} :=",
-                f"  {body}",
-            ]
-
-    # 10. Value-preserving sequence conversion (`whose code points have the same values as the values of <v>'s bytes` or inverse)
-    if "have the same" in text_only and "in the same order" in text_only:
-        params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_tokens(tokens, registry, line)
-        input_var = next((token.val for token in tokens if token.kind == "var"), "input")
-        cand_ret_10 = explicit_ret or symbol.return_type or ""
-        is_encode_to_u8 = "return a" in text_only and (
-            "byte sequence" in full_text.split("return a", 1)[1]
-            or seq_like_elem_type(cand_ret_10, registry) == "UInt8"
-            or list_elem_type(cand_ret_10, registry) == "UInt8"
-        )
-        if is_encode_to_u8:
-            if not params:
-                params = [ParamSpec(name=sanitize_ident(input_var), type="String")]
-            explicit_param_list = explicit_params(params)
-            param_var = explicit_param_list[-1].name
-            param_var_type = explicit_param_list[-1].type
-            return_type = explicit_ret or symbol.return_type or "List UInt8"
-            in_ref = registry.find_refined_type(param_var_type)
-            symbol.params = params
-            symbol.return_type = return_type
-            symbol.type = format_function_type(params, return_type)
-            binders = format_params_signature(params)
-            if in_ref is not None and (in_ref.refined_base or "String") == "String":
-                body = f"{param_var}.val.toList.map (fun char => UInt8.ofNat char.toNat)"
-            elif param_var_type != "String":
-                body = f"(StringLike.toChars {param_var}).map (fun char => UInt8.ofNat (CharLike.toNat char))"
-            else:
-                body = f"{param_var}.toList.map (fun char => UInt8.ofNat char.toNat)"
-            if seq_like_elem_type(return_type, registry) is not None:
-                body = f"Bikeshed2Lean.SeqLike.ofList ({body})"
-            return [
-                f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                f"def {symbol.local_name} {binders} : {return_type} :=",
-                f"  {body}",
-            ]
-        if not params:
-            params = [ParamSpec(name=sanitize_ident(input_var), type="List UInt8")]
-        param_var = params[-1].name
-        param_list_expr = f"(Bikeshed2Lean.SeqLike.toList {param_var})" if seq_like_elem_type(params[-1].type, registry) is not None else param_var
-        return_type = explicit_ret or symbol.return_type or "String"
-        symbol.params = params
-        symbol.return_type = return_type
-        symbol.type = format_function_type(params, return_type)
-        out_ref = registry.find_refined_type(return_type)
-        if out_ref is not None and (out_ref.refined_base or "String") == "String":
-            preds = registry.collect_transitive_pred_deps([out_ref.local_name])
-            uses_sl = False
-            uses_char_like = False
-            for pred_name in preds:
-                ref_pred_symbol = registry.by_local_name.get(pred_name)
-                if ref_pred_symbol is not None:
-                    string_like_type, text_tc_map = extract_text_typeclasses(ref_pred_symbol.params)
-                    if string_like_type:
-                        uses_sl = True
-                    if text_tc_map:
-                        uses_char_like = True
-            simp_items: list[str] = list(preds)
-            if uses_sl:
-                simp_items.append("Bikeshed2Lean.StringLike.toChars_string")
-            simp_items.extend(["String.toList_ofList", "List.all_eq_true", "List.mem_map"])
-            if uses_char_like:
-                simp_items.append("Bikeshed2Lean.CharLike.toNat_char")
-            simp_items.extend(["Bool.and_eq_true", "decide_eq_true_eq"])
-            return [
-                f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                f"def {symbol.local_name} ({param_var} : {params[-1].type}) : {return_type} :=",
-                f"  ⟨String.ofList ({param_list_expr}.map (fun byte => Char.ofNat byte.toNat)), by",
-                f"    simp only [{', '.join(simp_items)}]",
-                "    rintro _ ⟨byte, _, rfl⟩",
-                "    rw [Bikeshed2Lean.char_ofNat_uint8_toNat]",
-                "    have := byte.toNat_lt",
-                "    omega⟩",
-            ]
-        return [
-            f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-            f"def {symbol.local_name} ({param_var} : {params[-1].type}) : {return_type} :=",
-            f"  String.ofList ({param_list_expr}.map (fun byte => Char.ofNat byte.toNat))",
-        ]
-
-    # 11. Single-sentence `return <expr>` (including byte hex formatting `<cp> followed by two <upper-hex-ref>`)
+    # 11b. Single-sentence `return <expr>`
     if re.search(r"\breturn\b", text_only):
         after_ret = ExprCompiler._tokens_after_regex(tokens, r"\breturn\b")
-        after_text = " ".join(token.val.lower() for token in after_ret if token.kind in ("text", "ref"))
-        code_points = [int(token.meta["int"]) for token in after_ret if token.kind == "cp"]
-        if len(code_points) == 1 and "followed by two" in after_text and "hex" in after_text:
-            params = parse_lean_params(explicit_params_str) if explicit_params_str else [ParamSpec(name="byte", type="UInt8")]
-            param_var = params[-1].name
-            is_upper = "upper" in after_text
-            hex_fn = "Bikeshed2Lean.upperHexDigitChar" if is_upper else "Bikeshed2Lean.lowerHexDigitChar"
-            hex_lem = "Bikeshed2Lean.upperHexDigitChar_toNat_le" if is_upper else "Bikeshed2Lean.lowerHexDigitChar_toNat_le"
-            return_type = explicit_ret or symbol.return_type or "String"
-            ret_ref = registry.find_refined_type(return_type)
-            symbol.params = params
-            symbol.return_type = return_type
-            symbol.type = f"{params[-1].type} → {return_type}"
-            out = []
-            if list_helper:
-                symbol.list_helper = bs_lean.qualifyLeanName(list_helper, registry.namespace)
-                out.append(f"def {list_helper} ({param_var} : {params[-1].type}) : List Char :=")
-                out.append(f"  [{lean_char(code_points[0])}, {hex_fn} ({param_var}.toNat / 16), {hex_fn} ({param_var}.toNat % 16)]")
-                out.append("")
-                raw_str = f"String.ofList ({list_helper} {param_var})"
-            else:
-                raw_str = f"String.ofList [{lean_char(code_points[0])}, {hex_fn} ({param_var}.toNat / 16), {hex_fn} ({param_var}.toNat % 16)]"
-            out.append(f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/")
-            out.append(f"def {symbol.local_name} ({param_var} : {params[-1].type}) : {return_type} :=")
-            if ret_ref is not None and (ret_ref.refined_base or "String") == "String":
-                _, full_simps = _refinement_simp_items(registry, [registry.ref_for_lean(ret_ref)])
-                simp_list = ([list_helper] if list_helper else []) + full_simps + [
-                    "String.toList_ofList",
-                    "List.all_cons",
-                    "List.all_nil",
-                    "Bool.and_true",
-                    "Bool.and_eq_true",
-                    "decide_eq_true_eq",
-                ]
-                out.append(f"  ⟨{raw_str}, by")
-                out.append(f"    have byteBound := {param_var}.toNat_lt")
-                out.append(f"    have highHexBound := {hex_lem} ({param_var}.toNat / 16) (by omega)")
-                out.append(f"    have lowHexBound := {hex_lem} ({param_var}.toNat % 16) (by omega)")
-                out.append(f"    simp only [{', '.join(simp_list)}]")
-                out.append("    refine ⟨by decide, ?_, ?_⟩ <;> omega⟩")
-            else:
-                out.append(f"  {raw_str}")
-            return out
-
         params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_tokens(tokens, registry, line)
         return_type = explicit_ret or symbol.return_type or ""
         env = {param.name: param.name for param in params if not param.implicit and not param.instance}
@@ -8320,7 +7801,7 @@ def compile_declarative_definition(
             f"  {expr_expr}",
         ]
 
-    # 12. One-sentence `for each` universal predicate (`if, for each <item> of <seq>, <cond>`) OR creation/mutation
+    # 12b. One-sentence standalone `<p>` `for each` creation/mutation (P02 keeps 7 standalone `<p>` `for each` defs)
     if re.search(r"\bfor\s+each\b", full_text):
         params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_tokens(tokens, registry, line)
         exp_params = [param for param in params if not param.implicit and not param.instance]
@@ -8339,7 +7820,6 @@ def compile_declarative_definition(
                     if pre_tail:
                         pre_tokens.append(Tok("text", pre_tail))
                     fe_tokens[0] = Tok("text", fe_tokens[0].val[fe_match.start() :].strip())
-                # Keep only the first sentence in `fe_toks`
                 fe_sent: list[Tok] = []
                 for token in fe_tokens:
                     if token.kind == "text" and "." in token.val:
@@ -8348,38 +7828,6 @@ def compile_declarative_definition(
                             fe_sent.append(Tok("text", before_dot))
                         break
                     fe_sent.append(token)
-
-                pre_text = " ".join(token.val.lower() for token in pre_tokens if token.kind in ("text", "ref"))
-                is_univ_pred = (
-                    (explicit_ret == "Bool" or symbol.return_type == "Bool" or symbol.kind == "predicate")
-                    and bool(re.search(r"\bif,?\s*$", pre_text))
-                )
-                if is_univ_pred:
-                    # `if, for each <item> of <seq>, <cond>` -> `seq.all (fun item => cond)`
-                    imp_parser = ImperativeParser(registry, ignored_classes, source)
-                    split_idx = next((i for i, token in enumerate(fe_sent) if token.kind == "text" and "," in token.val and i >= 1), -1)
-                    if split_idx >= 0:
-                        t_sp = fe_sent[split_idx]
-                        prefix_clause, post_c = t_sp.val.split(",", 1)
-                        header = fe_sent[:split_idx] + ([Tok("text", prefix_clause.strip())] if prefix_clause.strip() else [])
-                        cond_tokens = ([Tok("text", post_c.strip())] if post_c.strip() else []) + fe_sent[split_idx + 1 :]
-                        vars_, seq_tokens = imp_parser._parse_foreach_header(header, line)
-                        env = {param.name: param.name for param in exp_params}
-                        for param in exp_params:
-                            env[f"_ty_{param.name}"] = param.type
-                        expr_compiler = ExprCompiler(registry, source)
-                        seq_expr = expr_compiler.compile_expr(seq_tokens, env, line)
-                        lean_var = sanitize_ident(vars_[0])
-                        env[vars_[0]] = lean_var
-                        cond_expr = expr_compiler.compile_condition_tokens(cond_tokens, env, line)
-                        symbol.params = params
-                        symbol.return_type = "Bool"
-                        binders = " ".join(param.to_lean_binder() for param in params)
-                        return [
-                            f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                            f"def {symbol.local_name} {binders} : Bool :=",
-                            f"  ({seq_expr}).all (fun {lean_var} => {cond_expr})",
-                        ]
 
                 pre_stmts: list[Stmt] = []
                 ret_var = exp_params[0].name
@@ -8404,23 +7852,39 @@ def compile_declarative_definition(
                         pre_stmts.append(Stmt("let", {"vars": [char_var], "expr": clone_tokens, "var_types": {}}, line))
 
                 imp_parser = ImperativeParser(registry, ignored_classes, source)
-                fe_stmts = imp_parser._parse_flat_tokens(fe_sent, line)
-                all_stmts = pre_stmts + fe_stmts + [Stmt("return", {"expr": [Tok("var", ret_var)]}, line)]
-                return_type = explicit_ret or symbol.return_type or exp_params[0].type
-                symbol.params = params
-                symbol.return_type = return_type
-                init_env = {param.name: param.name for param in exp_params}
-                init_types = {param.name: param.type for param in exp_params}
-                imp_compiler = ImperativeCompiler(registry, ExprCompiler(registry, source), source, effect="pure", ret_type=return_type)
-                body_lines = imp_compiler.compile_body(all_stmts, init_env, init_types)
-                binders = " ".join(param.to_lean_binder() for param in params)
-                out = [
-                    f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                    *format_def_body(f"def {symbol.local_name} {binders} : {return_type} :=", body_lines),
-                ]
-                return out
+                fe_stmts: list[Stmt] = []
+                split_idx = next((i for i, token in enumerate(fe_sent) if token.kind == "text" and (":" in token.val or "," in token.val) and i >= 1), -1)
+                if split_idx >= 0:
+                    sp_tok = fe_sent[split_idx]
+                    sep_m = re.search(r"[:,]\s*", sp_tok.val)
+                    assert sep_m is not None
+                    pre_sp = sp_tok.val[: sep_m.start()].strip()
+                    post_sp = sp_tok.val[sep_m.end() :].strip()
+                    header = fe_sent[:split_idx] + ([Tok("text", pre_sp)] if pre_sp else [])
+                    action = ([Tok("text", post_sp)] if post_sp else []) + fe_sent[split_idx + 1 :]
+                    vars_, seq_tokens = imp_parser._parse_foreach_header(header, line)
+                    body = imp_parser._parse_flat_tokens(action, line)
+                    if len(vars_) == 2:
+                        fe_stmts = [Stmt("foreach_map", {"key_var": vars_[0], "val_var": vars_[1], "seq": seq_tokens, "body": body, "termination": None}, line)]
+                    else:
+                        fe_stmts = [Stmt("foreach", {"var": vars_[0], "seq": seq_tokens, "body": body, "termination": None}, line)]
+                if fe_stmts:
+                    all_stmts = pre_stmts + fe_stmts + [Stmt("return", {"expr": [Tok("var", ret_var)]}, line)]
+                    return_type = explicit_ret or symbol.return_type or exp_params[0].type
+                    symbol.params = params
+                    symbol.return_type = return_type
+                    init_env = {param.name: param.name for param in exp_params}
+                    init_types = {param.name: param.type for param in exp_params}
+                    imp_compiler = ImperativeCompiler(registry, ExprCompiler(registry, source), source, effect="pure", ret_type=return_type)
+                    body_lines = imp_compiler.compile_body(all_stmts, init_env, init_types)
+                    binders = " ".join(param.to_lean_binder() for param in params)
+                    out = [
+                        f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
+                        *format_def_body(f"def {symbol.local_name} {binders} : {return_type} :=", body_lines),
+                    ]
+                    return out
 
-    # 13. One-sentence `mut-pos` / `mut-self` wrapper (`To <dfn> ... given <args>, <stmt>.`)
+    # 13a/13b. One-sentence `mut-pos` / `mut-self` wrapper (`To <dfn> ... given <args>, <stmt>.`)
     effective_decl = el_attr(dfn_el, "data-lean-effect") or el_attr(p_el, "data-lean-effect") or symbol.effect
     if effective_decl in ("mut-pos", "mut-self"):
         params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_tokens(tokens, registry, line)
@@ -8479,7 +7943,7 @@ def compile_declarative_definition(
                     f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
                     *format_def_body(f"def {symbol.local_name} {binders} : {full_ret} :=", body_lines),
                 ]
-                # If this delegates to a `collect_while` symbol with a fixed predicate, emit `@[simp]` `_eq` lemma!
+                # Branch #13b (KEPT per P06): If this delegates to a `collect_while` symbol with a fixed predicate, emit `@[simp]` `_eq` lemma!
                 if len(call_stmts) == 1 and call_stmts[0].kind == "call_stmt":
                     called_symbol: Symbol = call_stmts[0].data["sym"]
                     if called_symbol.unit_meta and called_symbol.unit_meta.get("collect_while"):
@@ -8542,35 +8006,12 @@ def compile_declarative_definition(
             f"  {cond_expr}",
         ]
 
-    # 15. Single-sentence `A <T> is a <dfn> that is <cond>` or `A <dfn> is a <T> that is <cond>`
-    if re.search(r"\bthat\s+is\b", text_only):
-        after_that = ExprCompiler._tokens_after_regex(tokens, r"\bthat\s+is\b")
-        if explicit_params_str:
-            params = parse_lean_params(explicit_params_str)
-        else:
-            subj_type = _infer_declarative_subject_type(tokens, symbol.id, registry, line) or "String"
-            params = [ParamSpec(name="input", type=subj_type)]
-        param_var = params[-1].name
-        env = {param_var: param_var, f"_ty_{param_var}": params[-1].type}
-        expr_compiler = ExprCompiler(registry, source)
-        cond_expr = expr_compiler.compile_condition_tokens([Tok("var", param_var), Tok("text", "is")] + after_that, env, line)
-        symbol.params = params
-        symbol.return_type = "Bool"
-        symbol.type = f"{params[-1].type} → Bool"
-        return [
-            f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-            f"def {symbol.local_name} ({param_var} : {params[-1].type}) : Bool :=",
-            f"  {cond_expr}",
-        ]
-
-    # 16. General single-sentence definition: `The <dfn> ... is <expr>.`
-    #     (or disjunctive predicate `<dfn> is A or B [or ...].` for arbitrary types)
+    # 16b. General single-sentence non-predicate definition: `The <dfn> ... is <expr>.`
     dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn"), None)
-    if dfn_idx is not None:
+    if dfn_idx is not None and symbol.kind != "predicate" and explicit_ret != "Bool" and symbol.return_type != "Bool":
         after_dfn = tokens[dfn_idx + 1 :]
         after_is = ExprCompiler._tokens_after_regex(after_dfn, r"\bis\b")
         if after_is:
-            # Strip trailing second sentence if any
             is_sent: list[Tok] = []
             for token in after_is:
                 if token.kind == "text" and "." in token.val:
@@ -8580,35 +8021,6 @@ def compile_declarative_definition(
                     break
                 is_sent.append(token)
             if is_sent:
-                if symbol.kind == "predicate" or explicit_ret == "Bool" or symbol.return_type == "Bool":
-                    params = parse_lean_params(explicit_params_str) if explicit_params_str else []
-                    if not params:
-                        inferred_type = ""
-                        for token in is_sent:
-                            if token.kind == "ref":
-                                resolved_symbol = registry.resolve_token(token, line, required=False)
-                                if resolved_symbol is not None:
-                                    inferred_type = resolved_symbol.type or resolved_symbol.return_type or resolved_symbol.member_of or ""
-                                    if inferred_type:
-                                        break
-                        params = [ParamSpec(name="value", type=inferred_type or "String")]
-                    exp_params = [param for param in params if not param.implicit and not param.instance]
-                    param_var = exp_params[-1].name
-                    env = {param.name: param.name for param in exp_params}
-                    for param in exp_params:
-                        env[f"_ty_{param.name}"] = param.type
-                    init_text_typeclass_env(env, params, "Bool")
-                    expr_compiler = ExprCompiler(registry, source)
-                    cond_expr = expr_compiler.compile_condition_tokens([Tok("var", param_var), Tok("text", "is")] + is_sent, env, line)
-                    symbol.params = params
-                    symbol.return_type = "Bool"
-                    symbol.type = format_function_type(params, "Bool")
-                    binders = " ".join(param.to_lean_binder() for param in params)
-                    return [
-                        f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                        f"def {symbol.local_name} {binders} : Bool :=",
-                        f"  {cond_expr}",
-                    ]
                 params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_tokens(tokens[: dfn_idx + len(after_dfn) - len(after_is) + 1], registry, line)
                 exp_params = [param for param in params if not param.implicit and not param.instance]
                 env = {param.name: param.name for param in exp_params}
@@ -8957,6 +8369,21 @@ def _resolve_clause_type(
             val_type = _resolve_arg_tokens(val_tokens)
             if map_type and key_type and val_type:
                 return f"{map_type} {key_type} {val_type}", is_opt
+
+    # 0c. Disjoint `Sum A B` parameter type (`a <a>A</a> or a <a>B</a>`, P23)
+    or_idx = next((i for i, token in enumerate(clause) if token.kind == "text" and re.search(r"\bor\b", token.val, flags=re.I)), -1)
+    if or_idx >= 0 and not re.search(r"\b(?:null|nothing)\b", " ".join(t.val.lower() for t in clause if t.kind == "text")):
+        or_tok = clause[or_idx]
+        or_m = re.search(r"\bor\b", or_tok.val, flags=re.I)
+        assert or_m is not None
+        lhs_toks = clause[:or_idx] + ([Tok("text", or_tok.val[: or_m.start()].strip())] if or_tok.val[: or_m.start()].strip() else [])
+        rhs_toks = ([Tok("text", or_tok.val[or_m.end() :].strip())] if or_tok.val[or_m.end() :].strip() else []) + clause[or_idx + 1 :]
+        lhs_ty, _ = _resolve_clause_type(lhs_toks, registry, line, type_vars=type_vars, allowed_type_vars=allowed_type_vars)
+        rhs_ty, _ = _resolve_clause_type(rhs_toks, registry, line, type_vars=type_vars, allowed_type_vars=allowed_type_vars)
+        if lhs_ty and rhs_ty and lhs_ty != rhs_ty:
+            lhs_arg = f"({lhs_ty})" if " " in lhs_ty else lhs_ty
+            rhs_arg = f"({rhs_ty})" if " " in rhs_ty else rhs_ty
+            return f"Sum {lhs_arg} {rhs_arg}", is_opt
 
     # 1. Check `<Container> of <Elem>` across refs, type vars (`of <var>Elem</var>[ items]`), or plain text
     of_idx = next((i for i, token in enumerate(clause) if token.kind == "text" and re.search(r"\bof\b", token.val, flags=re.I)), -1)

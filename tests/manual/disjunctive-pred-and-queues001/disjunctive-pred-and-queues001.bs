@@ -18,6 +18,10 @@ Lean-Aliasing: no-aliasing
 <p>A <dfn export id="byte-seq-type" lean-kind="type" lean-manual="SynthQueue.OctetSeq">byte sequence</dfn> is a sequence of [=bytes=].</p>
 <p>A <dfn export id="code-point-type" lean-kind="type" lean-manual="Char">code point</dfn> is a character.</p>
 <p>A <dfn export id="mode-tag" lean-kind="type" lean-manual="SynthQueue.ModeTag">mode tag</dfn> identifies a codec.</p>
+<p>A <dfn export id="fault-policy" lean-kind="type" lean-manual="SynthQueue.FaultPolicy">fault policy</dfn> is
+"<dfn export for="fault policy" id="fp-substitute" lean-kind="const" lean-ctor="substitute" lean-manual="SynthQueue.FaultPolicy.substitute">substitute</dfn>",
+"<dfn export for="fault policy" id="fp-numeric" lean-kind="const" lean-ctor="numeric" lean-manual="SynthQueue.FaultPolicy.numeric">numeric</dfn>", or
+"<dfn export for="fault policy" id="fp-abort" lean-kind="const" lean-ctor="abort" lean-manual="SynthQueue.FaultPolicy.abort">abort</dfn>".</p>
 <p>The <dfn export id="end-marker" lean-kind="const" lean-manual="none">end-marker</dfn> ends a stream.</p>
 <p>A driver reports <dfn export id="status-fault" lean-kind="const" lean-ctor="fault" lean-value-type="Option Char" lean-manual="SynthQueue.Status.fault">status-fault</dfn>.</p>
 <p>To <dfn export id="peek-buf" lean-kind="algorithm" lean-manual="SynthQueue.StreamBuf.peekN" lean-params="{α : Type} (n : Nat) (q : StreamBuf α)" lean-ret="List α">peeking</dfn> items from a stream.</p>
@@ -32,7 +36,7 @@ Lean-Aliasing: no-aliasing
 <h3 id="mode-c" dfn export lean-kind="const" lean-manual="SynthQueue.ModeTag.modeC" lean-type="ModeTag">Mode-C</h3>
 <h3 id="mode-fallback" dfn export lean-kind="const" lean-manual="SynthQueue.ModeTag.fallback" lean-type="ModeTag">Fallback</h3>
 
-<p><dfn export id="wide-mode" lean-kind="predicate" lean-name="isWideMode" lean-params="(m : ModeTag)">wide mode</dfn> is [=Mode-B=] or [=Mode-C=].</p>
+<p>A [=mode tag=] <var>m</var> is a <dfn export id="wide-mode" lean-kind="predicate" lean-name="isWideMode" lean-params="(m : ModeTag)">wide mode</dfn> if <var>m</var> is [=Mode-B=] or [=Mode-C=].</p>
 
 <div algorithm lean-name="normalizeMode" lean-params="(m : ModeTag)" lean-ret="ModeTag">
 <p>To <dfn export id="normalize-mode">normalize mode</dfn> given a [=mode tag=] <var>m</var>:</p>
@@ -51,43 +55,49 @@ Lean-Aliasing: no-aliasing
 </div>
 
 <div algorithm lean-name="decodeWithHeader" lean-params="(buf : StreamBuf UInt8) (output : StreamBuf Char := [])" lean-ret="StreamBuf Char">
-<p>To <dfn export id="decode-with-header">decode with header</dfn> a [=stream buf=] of bytes <var>buf</var> given an optional [=stream buf=] of code points <var>output</var> (default « »):</p>
+<p>To <dfn export id="decode-with-header">decode with header</dfn> a [=stream buf=] of bytes <var>buf</var> given an optional [=stream buf=] of code points <var>output</var> with default « »:</p>
 <ol>
   <li><p>Let <var>hdr</var> be the result of [=peeking=] three bytes from <var>buf</var>, converted to a byte sequence.</p></li>
   <li><p>If <var>hdr</var> is 0xEF 0xBB 0xBF, then [=consume=] three bytes from <var>buf</var>. (Do nothing with those bytes.)</p></li>
-  <li><p>[=Pump=] with an instance of [=Mode-A=]'s [=reader=], <var>buf</var>, <var>output</var>, and "<code>substitute</code>".</p></li>
+  <li><p>[=Pump=] with an instance of [=Mode-A=]'s [=reader=], <var>buf</var>, <var>output</var>, and "<code>[=fault policy/substitute=]</code>".</p></li>
   <li><p>Return <var>output</var>.</p></li>
 </ol>
 </div>
 
 <div algorithm lean-name="decodeOrFail" lean-effect="option" lean-params="(buf : StreamBuf UInt8) (output : StreamBuf Char := [])" lean-ret="StreamBuf Char">
-<p>To <dfn export id="decode-or-fail">decode or fail</dfn> a [=stream buf=] of bytes <var>buf</var> given an optional [=stream buf=] of code points <var>output</var> (default « »):</p>
+<p>To <dfn export id="decode-or-fail">decode or fail</dfn> a [=stream buf=] of bytes <var>buf</var> given an optional [=stream buf=] of code points <var>output</var> with default « »:</p>
 <ol>
-  <li><p>Let <var>status</var> be the result of [=pumping=] with an instance of [=Mode-A=]'s [=reader=], <var>buf</var>, <var>output</var>, and "<code>abort</code>".</p></li>
+  <li><p>Let <var>status</var> be the result of [=pumping=] with an instance of [=Mode-A=]'s [=reader=], <var>buf</var>, <var>output</var>, and "<code>[=fault policy/abort=]</code>".</p></li>
   <li><p>If <var>status</var> is a [=status-fault=], then return failure.</p></li>
   <li><p>Return <var>output</var>.</p></li>
 </ol>
 </div>
 
 <div algorithm lean-name="encodeStream" lean-params="(buf : StreamBuf Char) (m : ModeTag) (output : StreamBuf UInt8 := [])" lean-ret="StreamBuf UInt8">
-<p>To <dfn export id="encode-stream" lt="encode stream|encoding stream">encode stream</dfn> a [=stream buf=] <var>buf</var> given a [=mode tag=] <var>m</var> and an optional [=stream buf=] <var>output</var> (default « »):</p>
+<p>To <dfn export id="encode-stream" lt="encode stream|encoding stream">encode stream</dfn> a [=stream buf=] <var>buf</var> given a [=mode tag=] <var>m</var> and an optional [=stream buf=] <var>output</var> with default « »:</p>
 <ol>
   <li><p>Let <var>w</var> be an instance of <var>m</var>'s [=writer=].</p></li>
-  <li><p>[=Pump=] with <var>w</var>, <var>buf</var>, <var>output</var>, and "<code>numeric</code>".</p></li>
+  <li><p>[=Pump=] with <var>w</var>, <var>buf</var>, <var>output</var>, and "<code>[=fault policy/numeric=]</code>".</p></li>
   <li><p>Return <var>output</var>.</p></li>
 </ol>
 </div>
 
 <div algorithm lean-name="fastEncode" lean-params="(buf : StreamBuf Char) (output : StreamBuf UInt8 := [])" lean-ret="StreamBuf UInt8">
-<p>To <dfn export id="fast-encode">fast encode</dfn> a [=stream buf=] <var>buf</var> given an optional [=stream buf=] <var>output</var> (default « »), return the result of [=encoding stream=] <var>buf</var> with mode [=Mode-A=] and <var>output</var>.</p>
+<p>To <dfn export id="fast-encode">fast encode</dfn> a [=stream buf=] <var>buf</var> given an optional [=stream buf=] <var>output</var> with default « », return the result of [=encoding stream=] <var>buf</var> with mode [=Mode-A=] and <var>output</var>.</p>
 </div>
 
 <div algorithm lean-name="encodeChunkOrFail" lean-effect="mut-queue" lean-params="(buf : StreamBuf Char) (w : Driver Char UInt8) (output : StreamBuf UInt8)" lean-ret="Option Nat × StreamBuf UInt8 × StreamBuf Char">
 <p>To <dfn export id="encode-chunk-or-fail">encode chunk or fail</dfn> a [=stream buf=] <var>buf</var> given a [=writer=] <var>w</var> and a [=stream buf=] <var>output</var>:</p>
 <ol>
-  <li><p>Let <var>status</var> be the result of [=pumping=] with <var>w</var>, <var>buf</var>, <var>output</var>, and "<code>abort</code>".</p></li>
+  <li><p>Let <var>status</var> be the result of [=pumping=] with <var>w</var>, <var>buf</var>, <var>output</var>, and "<code>[=fault policy/abort=]</code>".</p></li>
   <li><p>[=Send=] [=end-marker=] to <var>output</var>.</p></li>
-  <li><p>If <var>status</var> is a [=status-fault=], then return [=status-fault=]'s [=code point=]'s value.</p></li>
+  <li>
+    <p>Switch on <var>status</var>:</p>
+    <dl class="switch">
+      <dt>A [=status-fault=]</dt>
+      <dd>Return <var>status</var>'s [=code point=]'s value.</dd>
+    </dl>
+  </li>
   <li><p>Return null.</p></li>
 </ol>
 </div>

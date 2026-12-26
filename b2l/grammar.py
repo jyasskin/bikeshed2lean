@@ -10,6 +10,7 @@ from bikeshed import lean as bs_lean
 from bikeshed.h.tree import Element
 
 from .dom import (
+    WORD_NUMS,
     CompileError,
     Tok,
     clean_whitespace,
@@ -27,11 +28,6 @@ from .dom import (
 from .codegen import _resolve_symbol_as_lean_type
 from .expr import ExprCompiler
 from .symbols import ParamSpec, Symbol, SymbolRegistry, explicit_params, extract_text_typeclasses, is_proof_param, parse_lean_params, uint_bound
-
-_WORD_COUNTS: dict[str, int] = {
-    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
-    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-}
 
 
 @dataclass
@@ -913,7 +909,7 @@ class GrammarCompiler:
         # 3. `<base> that does not start with <word-count> U+XXXX`
         two_part_match = re.search(r"\bthat\s+does\s+not\s+start\s+with\s+(one|two|three|four|\d+)\b", full_plain)
         if two_part_match:
-            repeat_count = _WORD_COUNTS.get(two_part_match.group(1), int(two_part_match.group(1)) if two_part_match.group(1).isdigit() else 1)
+            repeat_count = WORD_NUMS.get(two_part_match.group(1), int(two_part_match.group(1)) if two_part_match.group(1).isdigit() else 1)
             code_point = int([token.meta["int"] for token in tokens if token.kind == "cp"][-1])
             base_tokens = self._tokens_before_phrase(tokens, r"\bthat\s+does\s+not\s+start\s+with\b")
             return GExpr("filter_not_prefix", {"base": self._parse_inline(entry, base_tokens, line), "prefix_lit": chr(code_point) * repeat_count})
@@ -973,7 +969,9 @@ class GrammarCompiler:
             if "separated from each other by" in all_text:
                 separator = int([token.meta["int"] for token in tokens if token.kind == "cp"][-1])
                 count: int | None = None
-                for word, n in _WORD_COUNTS.items():
+                for word, n in WORD_NUMS.items():
+                    if word == "zero":
+                        continue
                     if re.search(rf"\b{word}\b", all_text):
                         count = n
                         break

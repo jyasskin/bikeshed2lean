@@ -21,7 +21,7 @@ structure Gadget where
   items : List Char := []
   deriving Repr, Inhabited
 
-/-- Compiled from `structs-and-fields001.bs`:L26 (`#make-gadget`). -/
+/-- Compiled from `structs-and-fields001.bs`:L33 (`#make-gadget`). -/
 def makeGadget (lbl : String) : Gadget := Id.run do
   let g := ({} : Gadget)
   let g := { g with label := lbl }

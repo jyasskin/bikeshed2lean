@@ -26,11 +26,11 @@ structure ScanOut where
   count : Nat := 0
   deriving Repr, Inhabited
 
-/-- Compiled from `state-machine001.bs`:L26 (`#alpha-cp`). -/
+/-- Compiled from `state-machine001.bs`:L30 (`#alpha-cp`). -/
 def isAlphaCp (char : Char) : Bool :=
   (0x0061 ≤ char.toNat && char.toNat ≤ 0x007A)
 
-/-- State enum for `runScanner` (`state-machine001.bs`:L29). -/
+/-- State enum for `runScanner` (`state-machine001.bs`:L33). -/
 inductive ScanState where
   | head
   | headAlt
@@ -95,7 +95,7 @@ theorem runScanner_progress : Bikeshed2Lean.StepProgress ScanState.rank (Bikeshe
   · exact runScanner_step_headAlt_progress
   · exact runScanner_step_tail_progress
 
-/-- Compiled from `state-machine001.bs`:L29 (`#scanner-sm`). -/
+/-- Compiled from `state-machine001.bs`:L33 (`#scanner-sm`). -/
 def runScanner (input : String) (out : Option ScanOut := none) (stateOverride : Option ScanState := none) : Bikeshed2Lean.StateMachineResult ScanErr ScanEnv :=
   let resolvedOut :=
     if out.isNone then

@@ -28,7 +28,7 @@ Lean-Aliasing: no-aliasing
   <dt><dfn id="packet-accum">packet accum</dfn></dt>
   <dt><dfn id="packet-bytes-seen">packet bytes seen</dfn></dt>
   <dt><dfn id="packet-bytes-needed">packet bytes needed</dfn></dt>
-  <dd>Each a number, initially 0.</dd>
+  <dd>Each a nonnegative integer, initially 0.</dd>
 
   <dt><dfn id="packet-lower">packet lower</dfn></dt>
   <dd>A byte, initially 0x80.</dd>
@@ -87,13 +87,15 @@ Lean-Aliasing: no-aliasing
   <li>
     <p>If <var>byte</var> is not in the range [=packet lower=] to [=packet upper=], inclusive:</p>
     <ol>
-      <li><p>Set [=packet accum=], [=packet bytes needed=], and [=packet bytes seen=] to 0, set [=packet lower=] to 0x80, and set [=packet upper=] to 0xBF.</p></li>
+      <li><p>Set [=packet accum=] to 0 and set [=packet bytes needed=] to 0.</p></li>
+      <li><p>Set [=packet bytes seen=] to 0.</p></li>
+      <li><p>Set [=packet lower=] to 0x80 and set [=packet upper=] to 0xBF.</p></li>
       <li><p>[=Rewind=] <var>byte</var> to <var>pipe</var>.</p></li>
       <li><p>Return [=step-err=].</p></li>
     </ol>
   </li>
 
-  <li><p>Set [=packet lower=] to 0x80 and [=packet upper=] to 0xBF.</p></li>
+  <li><p>Set [=packet lower=] to 0x80 and set [=packet upper=] to 0xBF.</p></li>
 
   <li><p>Set [=packet accum=] to ([=packet accum=] &lt;&lt; 6) | (<var>byte</var> &amp; 0x3F)</p></li>
 
@@ -103,7 +105,8 @@ Lean-Aliasing: no-aliasing
 
   <li><p>Let <var>val</var> be [=packet accum=].</p></li>
 
-  <li><p>Set [=packet accum=], [=packet bytes needed=], and [=packet bytes seen=] to 0.</p></li>
+  <li><p>Set [=packet accum=] to 0 and set [=packet bytes needed=] to 0.</p></li>
+  <li><p>Set [=packet bytes seen=] to 0.</p></li>
 
   <li><p>Return a code point whose value is <var>val</var>.</p></li>
 </ol>

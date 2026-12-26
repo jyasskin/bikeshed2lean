@@ -19,8 +19,17 @@ Lean-Aliasing: no-aliasing
 <p>A <dfn export id="r-point" lean-kind="type" lean-manual="Char">code point</dfn> is a char.</p>
 <p>A <dfn export id="r-str" lean-kind="type" lean-manual="String">string</dfn> is a string.</p>
 
-<div algorithm>
-<p>To <dfn export id="r-decode-wide" lt="decode wide|wide decoding" lean-kind="algorithm" lean-name="decodeWide" lean-params="(input : List UInt8)" lean-ret="WideSeq">decode wide</dfn> a <a>byte sequence</a> <var>input</var>, return a <a>string</a> whose code point length is equal to <var>input</var>'s length and whose <a>code points</a> have the same values as the values of <var>input</var>'s <a>bytes</a>, in the same order.</p>
+<div algorithm lean-name="decodeWide" lean-params="(input : List UInt8)" lean-ret="String">
+<p>To <dfn export id="r-decode-wide" lt="decode wide|wide decoding">decode wide</dfn> a <a>byte sequence</a> <var>input</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty string.</li>
+  <li>For each <var>b</var> of <var>input</var>:
+    <ol>
+      <li>Append a <a>code point</a> whose value is <var>b</var> to <var>output</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
 </div>
 
 <h2 id="atoms" lean-kind="set" lean-params="{C : Type} [CharLike C] (c : C)">Atoms</h2>
@@ -30,8 +39,17 @@ Lean-Aliasing: no-aliasing
 <p>A <dfn export id="r-narrow-seq" lean-kind="predicate" lean-name="isNarrowSeq" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-ret="Bool" lean-value-type="NarrowSeq" lean-refined-type="NarrowSeq">narrow seq</dfn> is a <a>string</a> whose <a>code points</a> are all <a>narrow atoms</a>.</p>
 <p>A <dfn export id="r-wide-seq" lean-kind="predicate" lean-name="isWideSeq" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-ret="Bool" lean-value-type="WideSeq" lean-refined-type="WideSeq">wide seq</dfn> is a <a>string</a> whose <a>code points</a> are all in the range U+0000 to U+00FF, inclusive.</p>
 
-<div algorithm>
-<p>To <dfn export id="r-encode-wide" lt="encode wide|wide encoding" lean-kind="algorithm" lean-name="encodeWide" lean-params="(input : WideSeq)" lean-ret="List UInt8">encode wide</dfn> a <a>wide seq</a> <var>input</var>: return a <a>byte sequence</a> whose length is equal to <var>input</var>'s code point length and whose <a>bytes</a> have the same values as the values of <var>input</var>'s <a>code points</a>, in the same order.</p>
+<div algorithm lean-name="encodeWide" lean-params="(input : WideSeq)" lean-ret="List UInt8">
+<p>To <dfn export id="r-encode-wide" lt="encode wide|wide encoding">encode wide</dfn> a <a>wide seq</a> <var>input</var>:</p>
+<ol>
+  <li>Let <var>output</var> be the empty list.</li>
+  <li>For each <var>c</var> of <var>input</var>:
+    <ol>
+      <li>Append a <a>byte</a> whose value is <var>c</var> to <var>output</var>.</li>
+    </ol>
+  </li>
+  <li>Return <var>output</var>.</li>
+</ol>
 </div>
 
 <div algorithm>

@@ -308,6 +308,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "one",
         "data-lean-kind": "enum",
         "data-lean-member-of": "TblKind",
         "data-lean-module": "SynthHtml.Generated",
@@ -377,6 +378,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "two",
         "data-lean-kind": "enum",
         "data-lean-member-of": "DlKind",
         "data-lean-module": "SynthHtml.Generated",
@@ -446,6 +448,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "three",
         "data-lean-kind": "enum",
         "data-lean-member-of": "UlKind",
         "data-lean-module": "SynthHtml.Generated",

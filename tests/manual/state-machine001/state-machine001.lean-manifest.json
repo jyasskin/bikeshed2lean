@@ -39,6 +39,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "badChar",
         "data-lean-kind": "enum",
         "data-lean-member-of": "ScanErr",
         "data-lean-module": "SynthSM.Generated",
@@ -79,6 +80,78 @@
       ],
       "context_params": [],
       "data_lean_attrs": {}
+    },
+    "scan-word": {
+      "spec": "state-machine001",
+      "id": "scan-word",
+      "old_ids": [],
+      "link_texts": [
+        "word"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "scan out"
+      ],
+      "lean_name": "SynthSM.ScanOut.word",
+      "local_name": "ScanOut.word",
+      "module": "SynthSM.Generated",
+      "kind": "field",
+      "type": "String",
+      "params": [],
+      "return_type": "String",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "ScanOut",
+      "ctor": null,
+      "field_name": "word",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "word",
+        "data-lean-member-of": "ScanOut",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.ScanOut.word"
+      }
+    },
+    "scan-count": {
+      "spec": "state-machine001",
+      "id": "scan-count",
+      "old_ids": [],
+      "link_texts": [
+        "count"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "scan out"
+      ],
+      "lean_name": "SynthSM.ScanOut.count",
+      "local_name": "ScanOut.count",
+      "module": "SynthSM.Generated",
+      "kind": "field",
+      "type": "Nat",
+      "params": [],
+      "return_type": "Nat",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "ScanOut",
+      "ctor": null,
+      "field_name": "count",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "count",
+        "data-lean-member-of": "ScanOut",
+        "data-lean-module": "SynthSM.Generated",
+        "data-lean-name": "SynthSM.ScanOut.count"
+      }
     },
     "scan-out": {
       "spec": "state-machine001",
@@ -126,78 +199,6 @@
         "data-lean-kind": "struct",
         "data-lean-module": "SynthSM.Generated",
         "data-lean-name": "SynthSM.ScanOut"
-      }
-    },
-    "scan-word": {
-      "spec": "state-machine001",
-      "id": "scan-word",
-      "old_ids": [],
-      "link_texts": [
-        "word"
-      ],
-      "dfn_type": "dfn",
-      "dfn_for": [
-        "scan out"
-      ],
-      "lean_name": "SynthSM.ScanOut.word",
-      "local_name": "ScanOut.word",
-      "module": "SynthSM.Generated",
-      "kind": "struct",
-      "type": "String",
-      "params": [],
-      "return_type": "String",
-      "effect": "pure",
-      "error_type": null,
-      "manual": null,
-      "member_of": "ScanOut",
-      "ctor": null,
-      "field_name": "word",
-      "elem_fn": null,
-      "list_helper": null,
-      "fields": null,
-      "ctors": null,
-      "context_params": [],
-      "data_lean_attrs": {
-        "data-lean-field": "word",
-        "data-lean-member-of": "ScanOut",
-        "data-lean-module": "SynthSM.Generated",
-        "data-lean-name": "SynthSM.ScanOut.word"
-      }
-    },
-    "scan-count": {
-      "spec": "state-machine001",
-      "id": "scan-count",
-      "old_ids": [],
-      "link_texts": [
-        "count"
-      ],
-      "dfn_type": "dfn",
-      "dfn_for": [
-        "scan out"
-      ],
-      "lean_name": "SynthSM.ScanOut.count",
-      "local_name": "ScanOut.count",
-      "module": "SynthSM.Generated",
-      "kind": "struct",
-      "type": "Nat",
-      "params": [],
-      "return_type": "Nat",
-      "effect": "pure",
-      "error_type": null,
-      "manual": null,
-      "member_of": "ScanOut",
-      "ctor": null,
-      "field_name": "count",
-      "elem_fn": null,
-      "list_helper": null,
-      "fields": null,
-      "ctors": null,
-      "context_params": [],
-      "data_lean_attrs": {
-        "data-lean-field": "count",
-        "data-lean-member-of": "ScanOut",
-        "data-lean-module": "SynthSM.Generated",
-        "data-lean-name": "SynthSM.ScanOut.count"
       }
     },
     "alpha-cp": {

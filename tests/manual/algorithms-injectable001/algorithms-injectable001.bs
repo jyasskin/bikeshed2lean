@@ -17,7 +17,7 @@ Lean-Aliasing: no-aliasing
 
 <p>An <dfn export id="alpha-cp" lean-kind="set" lean-type="Char">alpha cp</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
 
-<div algorithm lean-name="filterValid" lean-injectable="#alpha-cp:isAllowed:Char → Bool:filterValidWith" lean-params="(input : String)" lean-ret="String">
+<div algorithm lean-name="filterValid" lean-params="(input : String)" lean-ret="String">
 <p>To <dfn export id="filter-valid">filter valid</dfn> given <var>input</var>:</p>
 <ol>
   <li>Let <var>out</var> be the empty string.</li>

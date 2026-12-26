@@ -489,7 +489,8 @@ def emit_refinement_struct(
             f"  if valid : {pred} value = true then some ⟨value, valid⟩ else none",
         ]
     )
-    if base_type == "String":
+    base_ref_sym = registry.find_refined_type(base_type) if registry is not None else None
+    if base_type == "String" or (base_ref_sym is not None and base_ref_sym.refined_base == "String"):
         out.extend(
             [
                 "",
@@ -946,7 +947,14 @@ def infer_field_spec(
     else:
         raw_field = sanitize_ident(raw_field)
 
-    tokens = tokenize_inline(p_el, ignored_classes)
+    # P14 Part 1a: When `p_el` is a `<dd>`, inspect only its first `<p>` child so inline
+    # `.invariant` blocks or note tables inside `<dd>` never hijack field types or defaults.
+    tok_el = p_el
+    if p_el.tag == "dd":
+        dd_ps = direct_children(p_el, "p", ignored_classes)
+        if dd_ps:
+            tok_el = dd_ps[0]
+    tokens = tokenize_inline(tok_el, ignored_classes)
     explicit_type = el_attr(dfn_el, "data-lean-type") or el_attr(p_el, "data-lean-type")
 
     # Split into defining sentence and optional `It is initially ...` sentence
@@ -1088,108 +1096,12 @@ def compile_struct(
     return lines
 
 
-def _split_sum_alternatives(tokens: list[Tok]) -> list[list[Tok]]:
-    """Split prose sum-type alternatives (`either <V1> or <V2>`, `<V1>, <V2>, or <V3>`) outside parentheses."""
-    # Stop at the first sentence-ending period outside parentheses.
-    sentence: list[Tok] = []
-    paren_depth = 0
-    for token in tokens:
-        if token.kind == "text":
-            cut_idx = -1
-            for i, ch in enumerate(token.val):
-                if ch == "(":
-                    paren_depth += 1
-                elif ch == ")":
-                    paren_depth = max(0, paren_depth - 1)
-                elif ch == "." and paren_depth == 0:
-                    cut_idx = i
-                    break
-            if cut_idx >= 0:
-                head = token.val[:cut_idx].strip()
-                if head:
-                    sentence.append(Tok("text", head))
-                break
-        sentence.append(token)
-
-    # Strip leading `is [either]`.
-    started: list[Tok] = []
-    seen_copula = False
-    for token in sentence:
-        if not seen_copula and token.kind == "text":
-            match = re.search(r"\bis(?:\s+either)?\b", token.val, flags=re.I)
-            if match:
-                seen_copula = True
-                after = token.val[match.end() :].strip()
-                if after:
-                    started.append(Tok("text", after))
-                continue
-        if seen_copula:
-            started.append(token)
-    if not started:
-        started = sentence
-
-    alternatives: list[list[Tok]] = []
-    cur: list[Tok] = []
-    depth = 0
-    for token in started:
-        if token.kind != "text":
-            cur.append(token)
-            continue
-        # Scan text token tracking parentheses and splitting on top-level `, or `, ` or ` (excluding `zero/one or more`), or `, `.
-        s = token.val
-        buffer: list[str] = []
-        i = 0
-        n = len(s)
-        while i < n:
-            ch = s[i]
-            if ch == "(":
-                depth += 1
-                buffer.append(ch)
-                i += 1
-                continue
-            if ch == ")":
-                depth = max(0, depth - 1)
-                buffer.append(ch)
-                i += 1
-                continue
-            if depth == 0:
-                separator_match = re.match(r"^(?:,\s+or\b|\s+or\b|,\s+)", s[i:], flags=re.I)
-                if separator_match:
-                    sep_text = separator_match.group(0)
-                    # Do NOT split inside `zero or more` / `one or more`
-                    prev_chunk = "".join(buffer).rstrip().lower()
-                    after_sep = s[i + len(sep_text) :].lstrip().lower()
-                    if re.search(r"\bor\b", sep_text, flags=re.I) and (
-                        prev_chunk.endswith("zero") or prev_chunk.endswith("one") or after_sep.startswith("more")
-                    ):
-                        buffer.append(sep_text)
-                        i += len(sep_text)
-                        continue
-                    left = "".join(buffer).strip()
-                    if left:
-                        cur.append(Tok("text", left))
-                    if cur:
-                        alternatives.append(cur)
-                        cur = []
-                    buffer = []
-                    i += len(sep_text)
-                    continue
-            buffer.append(ch)
-            i += 1
-        remaining = "".join(buffer).strip()
-        if remaining:
-            cur.append(Tok("text", remaining))
-    if cur:
-        alternatives.append(cur)
-    return alternatives
-
-
 def _resolve_sum_payload_type(
     tokens: list[Tok],
     registry: SymbolRegistry,
     line: int,
 ) -> tuple[str | None, bool]:
-    """Resolve payload type `(type_str_or_None, is_list)` from a sum-type alternative token slice."""
+    """Resolve payload type `(type_str_or_None, is_list)` from a sum-type `<li>` bullet token slice."""
     text_lower = " ".join(token.val.lower() for token in tokens if token.kind in ("text", "ref"))
     is_list = False
     base_type: str | None = None
@@ -1230,27 +1142,34 @@ def _resolve_sum_payload_type(
 def parse_sum_ctors(
     p_el: Element,
     dfn_el: Element,
+    ul_el: Element | None,
     symbol: Symbol,
     registry: SymbolRegistry,
     ignored_classes: frozenset[str],
     source: str,
 ) -> list[CtorSpec]:
-    """Parse prose sum-type alternatives (`A <dfn lean-kind=sum>S</dfn> is either ...`) into `CtorSpec`s."""
+    """Parse `<ul>` sum-type bullets (`A <dfn lean-kind=sum>S</dfn> is one of the following: <ul>...</ul>`) into `CtorSpec`s."""
     line = el_line(dfn_el) or el_line(p_el)
-    tokens = tokenize_inline(p_el, ignored_classes)
-    dfn_id = (dfn_el.get("id") or "").strip()
-    dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id", "") == dfn_id), 0)
-    sum_primary = symbol.link_texts[0] if symbol.link_texts else symbol.local_name
-    alternatives = _split_sum_alternatives(tokens[dfn_idx + 1 :])
-    if len(alternatives) < 2:
+    if ul_el is None:
         raise CompileError(
-            f"Sum type '{symbol.local_name}' must define at least two alternatives: {tokens_to_str(tokens)}",
+            f"Sum type '{symbol.local_name}' must be followed by a `<ul>` listing its variants (P14 Part 1c).",
             source=source,
             line=line,
         )
+    li_els = direct_children(ul_el, "li", ignored_classes)
+    if len(li_els) < 2:
+        raise CompileError(
+            f"Sum type '{symbol.local_name}' `<ul>` must define at least two variants.",
+            source=source,
+            line=line,
+        )
+    sum_primary = symbol.link_texts[0] if symbol.link_texts else symbol.local_name
     ctors: list[CtorSpec] = []
     seen_ctors: set[str] = set()
-    for alt in alternatives:
+    for li_el in li_els:
+        li_line = el_line(li_el) or line
+        li_ps = direct_children(li_el, "p", ignored_classes)
+        alt = tokenize_inline(li_ps[0] if li_ps else li_el, ignored_classes)
         alt_dfn = next((token for token in alt if token.kind == "dfn"), None)
         if alt_dfn is not None:
             variant_id = alt_dfn.meta.get("id", "").strip()
@@ -1261,17 +1180,34 @@ def parse_sum_ctors(
                 or bs_lean.deriveSumCtorName(alt_dfn.val, sum_primary)
             )
             after_dfn_idx = alt.index(alt_dfn) + 1
-            payload_type, is_list = _resolve_sum_payload_type(alt[after_dfn_idx:], registry, line)
-            ctors.append(
-                CtorSpec(
-                    spec_id=variant_id,
-                    text=alt_dfn.val,
-                    ctor=ctor_name,
-                    payload_type=payload_type,
-                    is_list=is_list,
-                )
+            payload_type, is_list = _resolve_sum_payload_type(alt[after_dfn_idx:], registry, li_line)
+            cspec = CtorSpec(
+                spec_id=variant_id,
+                text=alt_dfn.val,
+                ctor=ctor_name,
+                payload_type=payload_type,
+                is_list=is_list,
             )
+            ctors.append(cspec)
             seen_ctors.add(ctor_name)
+            if v_symbol is None and variant_id:
+                v_symbol = Symbol(
+                    spec=symbol.spec,
+                    id=variant_id,
+                    link_texts=[alt_dfn.val],
+                    dfn_for=list(symbol.link_texts),
+                    kind="sum",
+                    lean_name=f"{symbol.lean_name}.{ctor_name}",
+                    local_name=ctor_name,
+                    module=symbol.module,
+                    member_of=symbol.local_name,
+                    ctor=ctor_name,
+                    type=symbol.local_name,
+                    return_type=symbol.local_name,
+                    unit_meta={"payload_type": payload_type, "is_list": is_list},
+                    data_lean_attrs={k: v for k, v in alt_dfn.meta.items() if k.startswith("data-lean-")},
+                )
+                registry.register(v_symbol, is_local=True)
             if v_symbol is not None:
                 v_symbol.kind = "sum"
                 v_symbol.member_of = symbol.local_name
@@ -1279,32 +1215,71 @@ def parse_sum_ctors(
                 v_symbol.type = symbol.local_name
                 v_symbol.return_type = symbol.local_name
                 v_symbol.unit_meta = {"payload_type": payload_type, "is_list": is_list}
+                if v_symbol.id:
+                    registry.sum_variant_by_ref_id[v_symbol.id] = (symbol, cspec)
         else:
-            payload_type, is_list = _resolve_sum_payload_type(alt, registry, line)
+            head_ref = next((token for token in alt if token.kind == "ref"), None)
+            head_sym = registry.resolve_token(head_ref, li_line, required=False) if head_ref is not None else None
+            if head_sym is not None and head_sym.kind == "const":
+                # Nullary `lean-kind="const"` variant bullet (e.g. `empty widget`): rebind to sum member.
+                ctor_name = (
+                    head_sym.ctor
+                    or (head_sym.manual.split(".")[-1] if head_sym.manual else None)
+                    or bs_lean.deriveSumCtorName(head_sym.link_texts[0] if head_sym.link_texts else (head_ref.val if head_ref else "empty"), sum_primary)
+                )
+                if ctor_name in seen_ctors:
+                    ctor_name = f"{ctor_name}{len(ctors) + 1}"
+                cspec = CtorSpec(
+                    spec_id=head_sym.id,
+                    text=head_sym.link_texts[0] if head_sym.link_texts else ctor_name,
+                    ctor=ctor_name,
+                    payload_type=None,
+                    is_list=False,
+                )
+                ctors.append(cspec)
+                seen_ctors.add(ctor_name)
+                head_sym.kind = "sum"
+                head_sym.member_of = symbol.local_name
+                head_sym.ctor = ctor_name
+                head_sym.type = symbol.local_name
+                head_sym.return_type = symbol.local_name
+                head_sym.unit_meta = {"payload_type": None, "is_list": False}
+                if head_sym.id:
+                    registry.sum_variant_by_ref_id[head_sym.id] = (symbol, cspec)
+                continue
+
+            payload_type, is_list = _resolve_sum_payload_type(alt, registry, li_line)
             if payload_type is None:
                 raise CompileError(
-                    f"Cannot resolve payload type for sum-type alternative in '{symbol.local_name}': {tokens_to_str(alt)}",
+                    f"Cannot resolve payload type for sum-type variant in '{symbol.local_name}': {tokens_to_str(alt)}",
                     source=source,
-                    line=line,
+                    line=li_line,
                 )
             if is_list:
                 ctor_name = "list"
                 alt_text = "list"
+            elif head_ref is not None:
+                ctor_name = (
+                    (head_sym.ctor if head_sym is not None and head_sym.ctor else None)
+                    or bs_lean.deriveSumCtorName(head_ref.val, sum_primary)
+                )
+                alt_text = head_ref.val
             else:
                 ctor_name = bs_lean.deriveLeanName(payload_type.split(".")[-1], "const")
                 alt_text = payload_type
             if ctor_name in seen_ctors:
                 ctor_name = f"{ctor_name}{len(ctors) + 1}"
             seen_ctors.add(ctor_name)
-            ctors.append(
-                CtorSpec(
-                    spec_id="",
-                    text=alt_text,
-                    ctor=ctor_name,
-                    payload_type=payload_type,
-                    is_list=is_list,
-                )
+            cspec = CtorSpec(
+                spec_id=head_sym.id if head_sym is not None else "",
+                text=alt_text,
+                ctor=ctor_name,
+                payload_type=payload_type,
+                is_list=is_list,
             )
+            ctors.append(cspec)
+            if head_sym is not None and head_sym.id and not is_list:
+                registry.sum_variant_by_ref_id[head_sym.id] = (symbol, cspec)
     symbol.ctors = ctors
     symbol.type = "Type"
     return ctors
@@ -1313,14 +1288,15 @@ def parse_sum_ctors(
 def compile_sum(
     p_el: Element,
     dfn_el: Element,
+    ul_el: Element | None,
     symbol: Symbol,
     registry: SymbolRegistry,
     ignored_classes: frozenset[str],
     source: str,
 ) -> list[str]:
-    """Emit `inductive <SumName>`, `Inhabited`, per-variant `is<Ctor>` discriminators, and 2-variant complement simp lemma."""
+    """Emit `inductive <SumName>`, `ValueIdentity`, `Inhabited`, unique-payload `Coe`, and `is<Ctor>` discriminators."""
     line = el_line(dfn_el) or el_line(p_el)
-    ctors = symbol.ctors or parse_sum_ctors(p_el, dfn_el, symbol, registry, ignored_classes, source)
+    ctors = symbol.ctors or parse_sum_ctors(p_el, dfn_el, ul_el, symbol, registry, ignored_classes, source)
     explicit_deriving = el_attr(dfn_el, "data-lean-deriving") or el_attr(p_el, "data-lean-deriving")
     deriving_list = explicit_deriving or "DecidableEq, Repr"
     has_deriving_inhabited = "Inhabited" in deriving_list
@@ -1336,6 +1312,10 @@ def compile_sum(
             lines.append(f"  | {ctor.ctor}")
     lines.append(f"  deriving {deriving_list}")
 
+    if "DecidableEq" in deriving_list or "BEq" in deriving_list:
+        lines.append("")
+        lines.append(f"instance : Bikeshed2Lean.ValueIdentity {symbol.local_name} where")
+
     if not has_deriving_inhabited:
         list_ctor = next((ctor for ctor in ctors if ctor.is_list), None)
         unit_ctor = next((ctor for ctor in ctors if ctor.payload_type is None), None)
@@ -1347,6 +1327,16 @@ def compile_sum(
             def_val = f".{ctors[0].ctor} default"
         lines.append("")
         lines.append(f"instance : Inhabited {symbol.local_name} := ⟨{def_val}⟩")
+
+    # Unique-payload `Coe` instances (P24)
+    payload_counts: dict[str, int] = {}
+    for ctor in ctors:
+        if ctor.payload_type:
+            payload_counts[ctor.payload_type] = payload_counts.get(ctor.payload_type, 0) + 1
+    for ctor in ctors:
+        if ctor.payload_type and not ctor.payload_type.startswith("List ") and payload_counts.get(ctor.payload_type) == 1:
+            lines.append("")
+            lines.append(f"instance : Coe {ctor.payload_type} {symbol.local_name} := ⟨{symbol.local_name}.{ctor.ctor}⟩")
 
     for ctor in ctors:
         capture_expr = ctor.ctor[0].upper() + ctor.ctor[1:]
@@ -2840,8 +2830,6 @@ def compile_unit(
     refs = [token for token in rhs if token.kind == "ref"]
     text = " ".join(token.val.lower() for token in rhs if token.kind == "text")
 
-    list_helper = el_attr(dfn_el, "data-lean-list-helper") or el_attr(p_el, "data-lean-list-helper")
-
     # Form 1: Escaped atom (`consisting of U+XXXX followed by two <pred>`)
     if len(code_points) == 1 and refs and "followed by" in text:
         pred_symbols = [registry.resolve_token(ref_token, line, required=True) for ref_token in refs]
@@ -2860,7 +2848,7 @@ def compile_unit(
             "esc_pred": pred_symbol.lean_name,
             "esc_pred_local": pred_ref,
         }
-        helper_name = list_helper or f"{symbol.local_name}List"
+        helper_name = f"{symbol.local_name}List"
         symbol.list_helper = bs_lean.qualifyLeanName(helper_name, registry.namespace)
         symbol.params = [ParamSpec(name="str", type="String")]
         symbol.return_type = "Bool"

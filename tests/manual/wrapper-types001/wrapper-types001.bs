@@ -49,7 +49,7 @@ Lean-Aliasing: no-aliasing
 <p>To <dfn export id="strict-norm">strict norm</dfn> given a string <var>s</var>:</p>
 <ol>
   <li>Let <var>res</var> be the result of running [=normalize tag=] with <var>s</var> and true.</li>
-  <li>If <var>res</var> is failure, then [=empty-tag=] error, return failure.</li>
+  <li>If <var>res</var> is failure, then [=empty-tag=] error and return failure.</li>
   <li>Return <var>res</var>.</li>
 </ol>
 </div>

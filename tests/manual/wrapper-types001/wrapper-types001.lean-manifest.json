@@ -40,6 +40,7 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "emptyTag",
         "data-lean-kind": "enum",
         "data-lean-member-of": "WrapErr",
         "data-lean-module": "SynthWrap.Generated",

@@ -235,7 +235,7 @@
       "local_name": "decodeSmall",
       "module": "SynthInv.Generated",
       "kind": "algorithm",
-      "type": "(input : List UInt8) \u2192 (input.all isSmallByte = true) \u2192 SmallStr",
+      "type": "(input : List UInt8) \u2192 (input.all isSmallByte = true) \u2192 String",
       "params": [
         {
           "name": "input",
@@ -247,7 +247,7 @@
           "type": "input.all isSmallByte = true"
         }
       ],
-      "return_type": "SmallStr",
+      "return_type": "String",
       "effect": "pure",
       "error_type": null,
       "manual": null,
@@ -264,7 +264,7 @@
         "data-lean-module": "SynthInv.Generated",
         "data-lean-name": "SynthInv.decodeSmall",
         "data-lean-params": "(input : List UInt8)",
-        "data-lean-ret": "SmallStr"
+        "data-lean-ret": "String"
       }
     },
     "item-payload": {
@@ -314,45 +314,76 @@
         "data-lean-name": "SynthInv.ItemPayload"
       }
     },
-    "raw-payload": {
+    "item-tag": {
       "spec": "assert-and-invariants001",
-      "id": "raw-payload",
+      "id": "item-tag",
       "old_ids": [],
       "link_texts": [
-        "raw payload"
+        "tag"
       ],
       "dfn_type": "dfn",
       "dfn_for": [
-        "item payload"
+        "item rec"
       ],
-      "lean_name": "SynthInv.ItemPayload.raw",
-      "local_name": "ItemPayload.raw",
+      "lean_name": "SynthInv.ItemRec.tag",
+      "local_name": "ItemRec.tag",
       "module": "SynthInv.Generated",
-      "kind": "sum",
-      "type": "ItemPayload",
+      "kind": "field",
+      "type": "String",
       "params": [],
-      "return_type": "ItemPayload",
+      "return_type": "String",
       "effect": "pure",
       "error_type": null,
       "manual": null,
-      "member_of": "ItemPayload",
-      "ctor": "raw",
-      "field_name": null,
+      "member_of": "ItemRec",
+      "ctor": null,
+      "field_name": "tag",
       "elem_fn": null,
       "list_helper": null,
       "fields": null,
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
-        "data-lean-ctor": "raw",
-        "data-lean-kind": "sum",
-        "data-lean-member-of": "ItemPayload",
+        "data-lean-field": "tag",
+        "data-lean-member-of": "ItemRec",
         "data-lean-module": "SynthInv.Generated",
-        "data-lean-name": "SynthInv.ItemPayload.raw"
-      },
-      "unit_meta": {
-        "payload_type": "String",
-        "is_list": false
+        "data-lean-name": "SynthInv.ItemRec.tag"
+      }
+    },
+    "item-rec-payload": {
+      "spec": "assert-and-invariants001",
+      "id": "item-rec-payload",
+      "old_ids": [],
+      "link_texts": [
+        "payload"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "item rec"
+      ],
+      "lean_name": "SynthInv.ItemRec.payload",
+      "local_name": "ItemRec.payload",
+      "module": "SynthInv.Generated",
+      "kind": "field",
+      "type": "ItemPayload",
+      "params": [],
+      "return_type": "ItemPayload",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "ItemRec",
+      "ctor": null,
+      "field_name": "payload",
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-field": "payload",
+        "data-lean-member-of": "ItemRec",
+        "data-lean-module": "SynthInv.Generated",
+        "data-lean-name": "SynthInv.ItemRec.payload"
       }
     },
     "item-rec": {
@@ -403,78 +434,6 @@
         "data-lean-name": "SynthInv.ItemRec"
       },
       "invariant_fn": "ItemRec.Invariant"
-    },
-    "item-tag": {
-      "spec": "assert-and-invariants001",
-      "id": "item-tag",
-      "old_ids": [],
-      "link_texts": [
-        "tag"
-      ],
-      "dfn_type": "dfn",
-      "dfn_for": [
-        "item rec"
-      ],
-      "lean_name": "SynthInv.ItemRec.tag",
-      "local_name": "ItemRec.tag",
-      "module": "SynthInv.Generated",
-      "kind": "struct",
-      "type": "String",
-      "params": [],
-      "return_type": "String",
-      "effect": "pure",
-      "error_type": null,
-      "manual": null,
-      "member_of": "ItemRec",
-      "ctor": null,
-      "field_name": "tag",
-      "elem_fn": null,
-      "list_helper": null,
-      "fields": null,
-      "ctors": null,
-      "context_params": [],
-      "data_lean_attrs": {
-        "data-lean-field": "tag",
-        "data-lean-member-of": "ItemRec",
-        "data-lean-module": "SynthInv.Generated",
-        "data-lean-name": "SynthInv.ItemRec.tag"
-      }
-    },
-    "item-rec-payload": {
-      "spec": "assert-and-invariants001",
-      "id": "item-rec-payload",
-      "old_ids": [],
-      "link_texts": [
-        "payload"
-      ],
-      "dfn_type": "dfn",
-      "dfn_for": [
-        "item rec"
-      ],
-      "lean_name": "SynthInv.ItemRec.payload",
-      "local_name": "ItemRec.payload",
-      "module": "SynthInv.Generated",
-      "kind": "struct",
-      "type": "ItemPayload",
-      "params": [],
-      "return_type": "ItemPayload",
-      "effect": "pure",
-      "error_type": null,
-      "manual": null,
-      "member_of": "ItemRec",
-      "ctor": null,
-      "field_name": "payload",
-      "elem_fn": null,
-      "list_helper": null,
-      "fields": null,
-      "ctors": null,
-      "context_params": [],
-      "data_lean_attrs": {
-        "data-lean-field": "payload",
-        "data-lean-member-of": "ItemRec",
-        "data-lean-module": "SynthInv.Generated",
-        "data-lean-name": "SynthInv.ItemRec.payload"
-      }
     },
     "item-is-tagged": {
       "spec": "assert-and-invariants001",
@@ -633,7 +592,7 @@
         }
       ],
       "return_type": "ItemRec",
-      "effect": "pure",
+      "effect": "mut-self",
       "error_type": null,
       "manual": null,
       "member_of": null,
@@ -650,6 +609,47 @@
         "data-lean-name": "SynthInv.trimIfTagged",
         "data-lean-params": "(rec : ItemRec) (hinv : ItemRec.Invariant rec)",
         "data-lean-ret": "ItemRec"
+      }
+    },
+    "raw-payload": {
+      "spec": "assert-and-invariants001",
+      "id": "raw-payload",
+      "old_ids": [],
+      "link_texts": [
+        "raw payload"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "item payload"
+      ],
+      "lean_name": "SynthInv.ItemPayload.raw",
+      "local_name": "raw",
+      "module": "SynthInv.Generated",
+      "kind": "sum",
+      "type": "ItemPayload",
+      "params": [],
+      "return_type": "ItemPayload",
+      "effect": "pure",
+      "error_type": null,
+      "manual": null,
+      "member_of": "ItemPayload",
+      "ctor": "raw",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "sum",
+        "data-lean-member-of": "ItemPayload",
+        "data-lean-ctor": "raw",
+        "data-lean-name": "SynthInv.ItemPayload.raw",
+        "data-lean-module": "SynthInv.Generated"
+      },
+      "unit_meta": {
+        "payload_type": "String",
+        "is_list": false
       }
     }
   },

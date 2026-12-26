@@ -253,8 +253,8 @@
       "effect": "pure",
       "error_type": null,
       "manual": "SynthState.CodecTag.alpha",
-      "member_of": null,
-      "ctor": null,
+      "member_of": "CodecTag",
+      "ctor": "alpha",
       "field_name": null,
       "elem_fn": null,
       "list_helper": null,
@@ -262,7 +262,9 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "alpha",
         "data-lean-kind": "const",
+        "data-lean-member-of": "CodecTag",
         "data-lean-name": "SynthState.CodecTag.alpha",
         "data-lean-type": "CodecTag"
       }

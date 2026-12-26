@@ -21,8 +21,11 @@ Lean-Aliasing: no-aliasing
 
 <p>A <dfn export id="err-type" lean-kind="type" lean-manual="String">error msg</dfn> is a string.</p>
 <p>A <dfn export id="alpha-cp" lean-kind="set" lean-type="Char">alpha cp</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
-<p>A <dfn export id="counter-box" lean-kind="struct" lean-name="CounterBox">counter box</dfn> is a struct.</p>
-<p>A [=counter box=]'s <dfn export id="counter-val" for="counter box">count</dfn> is a number, initially 0.</p>
+<p>A <dfn export id="counter-box" lean-kind="struct" lean-name="CounterBox">counter box</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export id="counter-val" for="counter box">count</dfn></dt>
+  <dd>A nonnegative integer, initially 0.</dd>
+</dl>
 <p>To <dfn export id="drive-consumer" lean-kind="algorithm" lean-effect="mut-queue" lean-manual="Bikeshed2Lean.QueueConsumer.run" lean-params="{α β E : Type} (c : Bikeshed2Lean.QueueConsumer α β E) (q : List α)" lean-ret="List β × Option E × List α">drive consumer</dfn> on a queue, run the consumer.</p>
 
 <div algorithm lean-name="findFirst" lean-effect="option" lean-params="(xs : List Nat)" lean-ret="Nat">
@@ -34,7 +37,7 @@ Lean-Aliasing: no-aliasing
 </div>
 
 <div algorithm lean-name="checkNonZero" lean-effect="except" lean-params="(n : Nat)" lean-ret="Nat">
-<p>To <dfn export id="check-nonzero">check nonzero</dfn> given a number <var>n</var>:</p>
+<p>To <dfn export id="check-nonzero">check nonzero</dfn> given a nonnegative integer <var>n</var>:</p>
 <ol>
   <li>If <var>n</var> is 0, then throw an [=error msg=].</li>
   <li>Return <var>n</var>.</li>
@@ -44,7 +47,7 @@ Lean-Aliasing: no-aliasing
 <div algorithm lean-name="parseNonEmpty" lean-effect="parse" lean-params="(input : String)" lean-ret="String">
 <p>To <dfn export id="parse-nonempty">parse non-empty</dfn> given a string <var>input</var>:</p>
 <ol>
-  <li>If <var>input</var> is the empty string, then [=bad-input=] error, return failure.</li>
+  <li>If <var>input</var> is the empty string, then [=bad-input=] error and return failure.</li>
   <li>Return <var>input</var>.</li>
 </ol>
 </div>
@@ -65,7 +68,7 @@ Lean-Aliasing: no-aliasing
 </div>
 
 <div algorithm lean-name="bumpBox" lean-effect="mut-self" lean-params="(box : CounterBox) (val : Nat)" lean-ret="CounterBox">
-<p>To <dfn export id="bump-box">bump box</dfn> given a [=counter box=] <var>box</var> and a number <var>val</var>:</p>
+<p>To <dfn export id="bump-box">bump box</dfn> given a [=counter box=] <var>box</var> and a nonnegative integer <var>val</var>:</p>
 <ol>
   <li>Set <var>box</var>'s [=counter box/count=] to <var>val</var>.</li>
 </ol>

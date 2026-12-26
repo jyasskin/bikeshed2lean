@@ -41,6 +41,19 @@ IGNORED_CLASSES: frozenset[str] = frozenset(
 NON_INLINE_CONTAINER_TAGS: frozenset[str] = frozenset({"ol", "ul", "dl", "table", "hr", "div", "pre", "section"})
 HEX_CHARS: frozenset[str] = frozenset("0123456789abcdefABCDEF")
 HEADING_LEVELS: dict[str, int] = {"h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
+WORD_NUMS: dict[str, int] = {
+    "zero": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
 
 # Lean 4.36 reserved keywords (including `let rec` and notation keywords) that cannot be used as bare binder names.
 LEAN_KEYWORDS: frozenset[str] = frozenset(
@@ -592,7 +605,7 @@ def tokenize_inline(
                 out.append(Tok("byte", f"0x{byte_val:02X}", {"int": str(byte_val)}))
                 pos = match.end()
 
-    # Unwrap literal quotes (`"<code>...</code>"`) and backtick byte strings (`` `<code>...</code>` ``)
+    # Unwrap literal quotes (`"<code>...</code>"`, `"<a>...</a>"`) and backtick byte strings (`` `<code>...</code>` ``)
     final: list[Tok] = []
     i = 0
     while i < len(out):
@@ -600,16 +613,20 @@ def tokenize_inline(
         if (
             token.kind == "text"
             and i + 1 < len(out)
-            and out[i + 1].kind == "code"
-            and (token.val.rstrip().endswith('"') or token.val.rstrip().endswith("`"))
+            and out[i + 1].kind in ("code", "ref")
+            and (token.val.rstrip().endswith('"') or (out[i + 1].kind == "code" and token.val.rstrip().endswith("`")))
         ):
             quote_char = token.val.rstrip()[-1]
             pre = token.val.rstrip()[:-1].strip()
             if pre:
                 final.append(Tok("text", pre))
-            code_meta = dict(out[i + 1].meta)
-            code_meta["quoted"] = "backtick" if quote_char == "`" else "1"
-            final.append(Tok("code", out[i + 1].val, code_meta))
+            next_tok = out[i + 1]
+            if next_tok.kind == "code":
+                code_meta = dict(next_tok.meta)
+                code_meta["quoted"] = "backtick" if quote_char == "`" else "1"
+                final.append(Tok("code", next_tok.val, code_meta))
+            else:
+                final.append(next_tok)
             if i + 2 < len(out) and out[i + 2].kind == "text" and out[i + 2].val.lstrip().startswith(quote_char):
                 post = out[i + 2].val.lstrip()[1:]
                 out[i + 2] = Tok("text", post)
@@ -623,7 +640,7 @@ def tokenize_inline(
         if token.kind == "text":
             s = token.val.strip()
             if s:
-                if (s.startswith('"') or s.startswith("`")) and final and final[-1].kind == "code":
+                if (s.startswith('"') or s.startswith("`")) and final and final[-1].kind in ("code", "ref"):
                     s = s[1:].strip()
                 if s:
                     final.append(Tok("text", s))

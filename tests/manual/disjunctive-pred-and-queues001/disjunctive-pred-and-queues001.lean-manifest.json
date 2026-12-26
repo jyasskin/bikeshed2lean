@@ -176,6 +176,146 @@
         "data-lean-name": "SynthQueue.ModeTag"
       }
     },
+    "fault-policy": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "fault-policy",
+      "old_ids": [],
+      "link_texts": [
+        "fault policy"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [],
+      "lean_name": "SynthQueue.FaultPolicy",
+      "local_name": "FaultPolicy",
+      "module": null,
+      "kind": "type",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.FaultPolicy",
+      "member_of": null,
+      "ctor": null,
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-kind": "type",
+        "data-lean-name": "SynthQueue.FaultPolicy"
+      }
+    },
+    "fp-substitute": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "fp-substitute",
+      "old_ids": [],
+      "link_texts": [
+        "substitute"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "fault policy"
+      ],
+      "lean_name": "SynthQueue.FaultPolicy.substitute",
+      "local_name": "substitute",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.FaultPolicy.substitute",
+      "member_of": "FaultPolicy",
+      "ctor": "substitute",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "substitute",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "FaultPolicy",
+        "data-lean-name": "SynthQueue.FaultPolicy.substitute"
+      }
+    },
+    "fp-numeric": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "fp-numeric",
+      "old_ids": [],
+      "link_texts": [
+        "numeric"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "fault policy"
+      ],
+      "lean_name": "SynthQueue.FaultPolicy.numeric",
+      "local_name": "numeric",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.FaultPolicy.numeric",
+      "member_of": "FaultPolicy",
+      "ctor": "numeric",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "numeric",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "FaultPolicy",
+        "data-lean-name": "SynthQueue.FaultPolicy.numeric"
+      }
+    },
+    "fp-abort": {
+      "spec": "disjunctive-pred-and-queues001",
+      "id": "fp-abort",
+      "old_ids": [],
+      "link_texts": [
+        "abort"
+      ],
+      "dfn_type": "dfn",
+      "dfn_for": [
+        "fault policy"
+      ],
+      "lean_name": "SynthQueue.FaultPolicy.abort",
+      "local_name": "abort",
+      "module": null,
+      "kind": "const",
+      "type": "",
+      "params": [],
+      "return_type": "",
+      "effect": "pure",
+      "error_type": null,
+      "manual": "SynthQueue.FaultPolicy.abort",
+      "member_of": "FaultPolicy",
+      "ctor": "abort",
+      "field_name": null,
+      "elem_fn": null,
+      "list_helper": null,
+      "fields": null,
+      "ctors": null,
+      "context_params": [],
+      "data_lean_attrs": {
+        "data-lean-ctor": "abort",
+        "data-lean-kind": "const",
+        "data-lean-member-of": "FaultPolicy",
+        "data-lean-name": "SynthQueue.FaultPolicy.abort"
+      }
+    },
     "end-marker": {
       "spec": "disjunctive-pred-and-queues001",
       "id": "end-marker",
@@ -651,8 +791,8 @@
       "effect": "pure",
       "error_type": null,
       "manual": "SynthQueue.ModeTag.modeA",
-      "member_of": null,
-      "ctor": null,
+      "member_of": "ModeTag",
+      "ctor": "modeA",
       "field_name": null,
       "elem_fn": null,
       "list_helper": null,
@@ -660,7 +800,9 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "modeA",
         "data-lean-kind": "const",
+        "data-lean-member-of": "ModeTag",
         "data-lean-name": "SynthQueue.ModeTag.modeA",
         "data-lean-type": "ModeTag"
       }
@@ -685,8 +827,8 @@
       "effect": "pure",
       "error_type": null,
       "manual": "SynthQueue.ModeTag.modeB",
-      "member_of": null,
-      "ctor": null,
+      "member_of": "ModeTag",
+      "ctor": "modeB",
       "field_name": null,
       "elem_fn": null,
       "list_helper": null,
@@ -694,7 +836,9 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "modeB",
         "data-lean-kind": "const",
+        "data-lean-member-of": "ModeTag",
         "data-lean-name": "SynthQueue.ModeTag.modeB",
         "data-lean-type": "ModeTag"
       }
@@ -719,8 +863,8 @@
       "effect": "pure",
       "error_type": null,
       "manual": "SynthQueue.ModeTag.modeC",
-      "member_of": null,
-      "ctor": null,
+      "member_of": "ModeTag",
+      "ctor": "modeC",
       "field_name": null,
       "elem_fn": null,
       "list_helper": null,
@@ -728,7 +872,9 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "modeC",
         "data-lean-kind": "const",
+        "data-lean-member-of": "ModeTag",
         "data-lean-name": "SynthQueue.ModeTag.modeC",
         "data-lean-type": "ModeTag"
       }
@@ -753,8 +899,8 @@
       "effect": "pure",
       "error_type": null,
       "manual": "SynthQueue.ModeTag.fallback",
-      "member_of": null,
-      "ctor": null,
+      "member_of": "ModeTag",
+      "ctor": "fallback",
       "field_name": null,
       "elem_fn": null,
       "list_helper": null,
@@ -762,7 +908,9 @@
       "ctors": null,
       "context_params": [],
       "data_lean_attrs": {
+        "data-lean-ctor": "fallback",
         "data-lean-kind": "const",
+        "data-lean-member-of": "ModeTag",
         "data-lean-name": "SynthQueue.ModeTag.fallback",
         "data-lean-type": "ModeTag"
       }
@@ -862,7 +1010,7 @@
       "local_name": "requireWriter",
       "module": "SynthQueue.Generated",
       "kind": "algorithm",
-      "type": "(m : ModeTag) \u2192 (Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.fallback) = false \u2227 isWideMode m = false) \u2192 Driver Char UInt8",
+      "type": "(m : ModeTag) \u2192 (Bikeshed2Lean.isIdentical (m) (ModeTag.fallback) = false \u2227 isWideMode m = false) \u2192 Driver Char UInt8",
       "params": [
         {
           "name": "m",
@@ -871,7 +1019,7 @@
         },
         {
           "name": "precondition",
-          "type": "Bikeshed2Lean.isIdentical (m) (SynthQueue.ModeTag.fallback) = false \u2227 isWideMode m = false"
+          "type": "Bikeshed2Lean.isIdentical (m) (ModeTag.fallback) = false \u2227 isWideMode m = false"
         }
       ],
       "return_type": "Driver Char UInt8",

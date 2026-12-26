@@ -20,7 +20,11 @@ Lean-Aliasing: no-aliasing
 <p>A runner returns <dfn export id="frame-done" lean-kind="const" lean-ctor="done" lean-manual="SynthBits.FrameOut.done">frame-done</dfn>, <dfn export id="frame-fault" lean-kind="const" lean-ctor="fault" lean-value-type="Option Char" lean-manual="SynthBits.FrameOut.fault">frame-fault</dfn>, or <dfn export id="frame-cont" lean-kind="const" lean-ctor="cont" lean-manual="SynthBits.FrameOut.cont">frame-cont</dfn>.</p>
 <p>To <dfn export id="send" lean-kind="algorithm" lean-effect="mut-self" lean-manual="SynthBits.PipePush.pushVal" lean-params="{β γ : Type} [PipePush β γ] (q : Pipe β) (x : γ)" lean-ret="Pipe β">send</dfn> a value to a pipe.</p>
 <p>A runner has a <dfn export id="step-fn" lean-kind="algorithm" lean-manual="SynthBits.FrameRunner.run" lean-params="{α β σ : Type} (r : FrameRunner α β σ) (input : Pipe α) (item : Option α)" lean-ret="FrameOut β × Pipe α × FrameRunner α β σ">step fn</dfn>.</p>
-<p>An <dfn export id="chunk-item" lean-kind="type" lean-manual="List">chunk item</dfn> is an item.</p>
+<p>An <dfn export id="chunk-item" lean-kind="const" lean-ctor="items" lean-value-type="List β" lean-manual="SynthBits.FrameOut.items">chunk item</dfn> is an item.</p>
+<p>A <dfn export id="fault-mode" lean-kind="type" lean-manual="SynthBits.FaultMode">fault mode</dfn> is
+"<dfn export for="fault mode" id="fm-substitute" lean-kind="const" lean-ctor="substitute" lean-manual="SynthBits.FaultMode.substitute">substitute</dfn>",
+"<dfn export for="fault mode" id="fm-numeric" lean-kind="const" lean-ctor="numeric" lean-manual="SynthBits.FaultMode.numeric">numeric</dfn>", or
+"<dfn export for="fault mode" id="fm-abort" lean-kind="const" lean-ctor="abort" lean-manual="SynthBits.FaultMode.abort">abort</dfn>".</p>
 
 <h4 id="packet-encoder" dfn algorithm export lean-name="packetEncoder" lean-params="(unused : Pipe Char) (cp : Option Char)" lean-ret="FrameOut UInt8">Packet encoder</h4>
 
@@ -50,7 +54,7 @@ Lean-Aliasing: no-aliasing
     <p class="note">Termination: each iteration strictly decreases <var>count</var>.</p>
     <ol>
       <li><p>Set <var>temp</var> to <var>cp</var> &gt;&gt; (6 × (<var>count</var> &minus; 1)).</p></li>
-      <li><p>Append to <var>bytes</var> 0x80 | (<var>temp</var> &amp; 0x3F).</p></li>
+      <li><p>Append 0x80 | (<var>temp</var> &amp; 0x3F) to <var>bytes</var>.</p></li>
       <li><p>Decrease <var>count</var> by one.</p></li>
     </ol>
   </li>
@@ -59,36 +63,42 @@ Lean-Aliasing: no-aliasing
 </ol>
 
 <div algorithm lean-name="stepOne" lean-params="{α β σ : Type} [PipePush β Char] [PipePush β (List UInt8)] (item : Option α) (runner : FrameRunner α β σ) (input : Pipe α) (output : Pipe β) (mode : FaultMode)" lean-ret="FrameOut β × Pipe α × Pipe β × FrameRunner α β σ">
-<p>To <dfn export id="step-one">step one</dfn> given <var>item</var>, <var>runner</var>, <var>input</var>, <var>output</var>, and <var>mode</var>:</p>
+<p>To <dfn export id="step-one">step one</dfn> given <var>item</var>, <var>runner</var>, <var>input</var>, <var>output</var>, and <var>mode</var>, updating <var>input</var>, <var>output</var>, and <var>runner</var>:</p>
 <ol>
   <li><p>Let <var>res</var> be the result of running <var>runner</var>'s [=step fn=] on <var>input</var> and <var>item</var>.</p></li>
 
   <li>
-    <p>If <var>res</var> is [=frame-done=]:</p>
-    <ol>
-      <li><p>[=Send=] [=end-marker=] to <var>output</var>.</p></li>
-      <li><p>Return <var>res</var>.</p></li>
-    </ol>
-  </li>
-
-  <li>
-    <p>Otherwise, if <var>res</var> is one or more [=chunk item|items=]:</p>
-    <ol>
-      <li><p>[=Send=] <var>res</var> to <var>output</var>.</p></li>
-    </ol>
-  </li>
-
-  <li>
-    <p>Otherwise, if <var>res</var> is a [=frame-fault=], switch on <var>mode</var> and run the associated steps:</p>
+    <p>Switch on <var>res</var>:</p>
     <dl class="switch">
-      <dt>"<code>substitute</code>"</dt>
-      <dd>[=Send=] U+FFFD () to <var>output</var>.</dd>
+      <dt>[=frame-done=]</dt>
+      <dd>
+        <ol>
+          <li><p>[=Send=] [=end-marker=] to <var>output</var>.</p></li>
+          <li><p>Return <var>res</var>.</p></li>
+        </ol>
+      </dd>
 
-      <dt>"<code>numeric</code>"</dt>
-      <dd>[=Send=] 0x26 (&amp;), 0x23 (#), followed by the shortest sequence of 0x30 (0) to 0x39 (9), inclusive, representing <var>res</var>'s [=code point=]'s value in base ten, followed by 0x3B (;) to <var>output</var>.</dd>
+      <dt>One or more [=chunk item|items=]</dt>
+      <dd>[=Send=] <var>res</var> to <var>output</var>.</dd>
 
-      <dt>"<code>abort</code>"</dt>
-      <dd>Return <var>res</var>.</dd>
+      <dt>A [=frame-fault=]</dt>
+      <dd>
+        <ol>
+          <li>
+            <p>Switch on <var>mode</var> and run the associated steps:</p>
+            <dl class="switch">
+              <dt>"<code>[=fault mode/substitute=]</code>"</dt>
+              <dd>[=Send=] U+FFFD () to <var>output</var>.</dd>
+
+              <dt>"<code>[=fault mode/numeric=]</code>"</dt>
+              <dd>[=Send=] 0x26 (&amp;), 0x23 (#) to <var>output</var>.</dd>
+
+              <dt>"<code>[=fault mode/abort=]</code>"</dt>
+              <dd>Return <var>res</var>.</dd>
+            </dl>
+          </li>
+        </ol>
+      </dd>
     </dl>
   </li>
 

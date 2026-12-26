@@ -9,6 +9,7 @@ from typing import Any
 from bikeshed.h.tree import Element
 
 from .dom import (
+    WORD_NUMS,
     CompileError,
     Tok,
     clean_whitespace,
@@ -22,7 +23,6 @@ from .dom import (
 )
 from .symbols import Symbol, SymbolRegistry
 
-_WORD_NUMS: dict[str, int] = {"one": 1, "two": 2, "three": 3, "four": 4}
 _ORDINAL_IDX: dict[str, int] = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4}
 
 
@@ -131,7 +131,27 @@ def parse_termination_note_el(p_el: Element, line: int, source: str) -> dict[str
             res["len_ref"] = len_ref
         return res
 
-    # 6. Direct decreasing variable
+    # 6. Linked termination rank function (`strictly decreases <var>obj</var>'s <a>rank</a> [on <var>arg</var>]`)
+    note_tokens = tokenize_inline(p_el, frozenset())
+    for idx, tok in enumerate(note_tokens):
+        if (
+            tok.kind == "var"
+            and idx + 2 < len(note_tokens)
+            and note_tokens[idx + 1].kind == "text"
+            and note_tokens[idx + 1].val.strip() in ("'s", "\u2019s")
+            and note_tokens[idx + 2].kind == "ref"
+        ):
+            args = [tok.val]
+            if (
+                idx + 4 < len(note_tokens)
+                and note_tokens[idx + 3].kind == "text"
+                and re.fullmatch(r"(?:on|for|of)", note_tokens[idx + 3].val.strip(), flags=re.I)
+                and note_tokens[idx + 4].kind == "var"
+            ):
+                args.append(note_tokens[idx + 4].val)
+            return {"kind": "linked_measure", "ref": note_tokens[idx + 2], "args": args}
+
+    # 7. Direct decreasing variable
     var_match = re.search(r"strictly decreases\s+([A-Za-z0-9_]+)\b", body_text, flags=re.I)
     if var_match and (not vars_in_p or var_match.group(1) in vars_in_p):
         return {"kind": "var", "var": var_match.group(1)}
@@ -622,20 +642,6 @@ class ImperativeParser:
             r"^otherwise,?\s+if(?:\s+|$)" if is_otherwise_if else r"^if(?:\s+|$)",
             r":\s*$",
         )
-        if stripped and stripped[-1].kind == "text" and re.search(r"\band\s+then$", stripped[-1].val, flags=re.I):
-            for idx, token in enumerate(stripped):
-                if token.kind == "text":
-                    match = re.search(r",\s*then\b", token.val, flags=re.I)
-                    if match:
-                        pre = token.val[: match.start()].strip()
-                        after = token.val[match.end() :].strip()
-                        cond = stripped[:idx] + ([Tok("text", pre)] if pre else [])
-                        remaining = ([Tok("text", after)] if after else []) + stripped[idx + 1 :]
-                        if remaining and remaining[-1].kind == "text":
-                            remaining[-1] = Tok("text", re.sub(r"\band\s+then$", "", remaining[-1].val, flags=re.I).strip())
-                            if not remaining[-1].val:
-                                remaining.pop()
-                        return cond, (self.parse_inline_actions(remaining, line) if remaining else [])
         if stripped and stripped[-1].kind == "text" and re.search(r",?\s*\bthen$", stripped[-1].val, flags=re.I):
             pre_text = re.sub(r",?\s*\bthen$", "", stripped[-1].val, flags=re.I).strip()
             cond = stripped[:-1] + ([Tok("text", pre_text)] if pre_text else [])
@@ -696,41 +702,6 @@ class ImperativeParser:
             body = self._strip_prefix_suffix(tokens, r"^assert:\s*", r"\.\s*$")
             return [Stmt("assert", {"toks": body}, line)]
 
-        # Inline `For each <v> of <seq>: <action>` or `For each <v> of <seq>, <action>`
-        flat = " ".join(token.val.lower() for token in tokens[:3] if token.kind in ("text", "ref"))
-        if flat.startswith("for each"):
-            # Split at `:` or `, <action>`
-            for idx, token in enumerate(tokens):
-                if token.kind == "text" and ":" in token.val:
-                    pre, post = token.val.split(":", 1)
-                    header = tokens[:idx] + ([Tok("text", pre.strip())] if pre.strip() else [])
-                    action = ([Tok("text", post.strip())] if post.strip() else []) + tokens[idx + 1 :]
-                    vars_, seq_tokens = self._parse_foreach_header(header, line)
-                    body = self._parse_flat_tokens(action, line)
-                    if len(vars_) == 2:
-                        return [Stmt("foreach_map", {"key_var": vars_[0], "val_var": vars_[1], "seq": seq_tokens, "body": body, "termination": None}, line)]
-                    return [Stmt("foreach", {"var": vars_[0], "seq": seq_tokens, "body": body, "termination": None}, line)]
-            for idx, token in enumerate(tokens):
-                if token.kind == "text" and "," in token.val and idx >= 1:
-                    match = re.search(r",\s*", token.val)
-                    assert match is not None
-                    pre = token.val[: match.start()].strip()
-                    post = token.val[match.end() :].strip()
-                    if post or (idx + 1 < len(tokens) and self._is_action_ref(tokens[idx + 1])):
-                        header = tokens[:idx] + ([Tok("text", pre)] if pre else [])
-                        action = ([Tok("text", post)] if post else []) + tokens[idx + 1 :]
-                        vars_, seq_tokens = self._parse_foreach_header(header, line)
-                        body = self._parse_flat_tokens(action, line)
-                        if len(vars_) == 2:
-                            return [Stmt("foreach_map", {"key_var": vars_[0], "val_var": vars_[1], "seq": seq_tokens, "body": body, "termination": None}, line)]
-                        return [Stmt("foreach", {"var": vars_[0], "seq": seq_tokens, "body": body, "termination": None}, line)]
-
-        # Reversed conditional: `Return <expr> if <cond>[; otherwise <expr2>].`
-        if self._has_keyword_prefix(s, "return"):
-            rev = self._try_parse_return_if(tokens, line)
-            if rev is not None:
-                return rev
-
         if re.match(r"^otherwise,?\s+if(?:\s|$)", s):
             cond_tokens, actions_tokens = self._split_inline_cond(tokens, True, line)
             return [Stmt("elif", {"cond": ("raw", cond_tokens), "then": self.parse_inline_actions(actions_tokens, line), "else": []}, line)]
@@ -741,42 +712,6 @@ class ImperativeParser:
             cond_tokens, actions_tokens = self._split_inline_cond(tokens, False, line)
             return [Stmt("if", {"cond": ("raw", cond_tokens), "then": self.parse_inline_actions(actions_tokens, line), "else": []}, line)]
         return self.parse_inline_actions(tokens, line)
-
-    def _try_parse_return_if(self, tokens: list[Tok], line: int) -> list[Stmt] | None:
-        """Handle `Return <e1> if <cond>[; otherwise <e2>].`"""
-        rest = self._strip_prefix_suffix(tokens, r"^return(?:\s+|$)", r"\.\s*$")
-        # Look for `if` after the return value (not inside `if given`)
-        for idx, token in enumerate(rest):
-            if token.kind != "text":
-                continue
-            match = re.search(r"(?:^|\s+)\bif(?:\s+|$)", token.val, flags=re.I)
-            if not match:
-                continue
-            pre_text = token.val[: match.start()].strip()
-            post_text = token.val[match.end() :].strip()
-            val_tokens = rest[:idx] + ([Tok("text", pre_text)] if pre_text else [])
-            cond_and_else = ([Tok("text", post_text)] if post_text else []) + rest[idx + 1 :]
-            if not val_tokens or not cond_and_else:
-                continue
-            # Check for `; otherwise <e2>`
-            else_stmts: list[Stmt] = []
-            cond_tokens = cond_and_else
-            for j, cond_text in enumerate(cond_and_else):
-                if cond_text.kind == "text":
-                    otherwise_match = re.search(r";\s*otherwise,?(?:\s+|$)", cond_text.val, flags=re.I)
-                    if otherwise_match:
-                        cond_prefix = cond_text.val[: otherwise_match.start()].strip()
-                        epost = cond_text.val[otherwise_match.end() :].strip()
-                        cond_tokens = cond_and_else[:j] + ([Tok("text", cond_prefix)] if cond_prefix else [])
-                        expr_tokens = ([Tok("text", epost)] if epost else []) + cond_and_else[j + 1 :]
-                        if expr_tokens and expr_tokens[0].kind == "text" and re.match(r"^return\b", expr_tokens[0].val, flags=re.I):
-                            else_stmts = self.parse_inline_actions(expr_tokens, line)
-                        else:
-                            else_stmts = [Stmt("return", {"expr": expr_tokens}, line)]
-                        break
-            then_stmt = Stmt("return_failure", {}, line) if (len(val_tokens) == 1 and val_tokens[0].val.lower() == "failure") else Stmt("return", {"expr": val_tokens}, line)
-            return [Stmt("if", {"cond": ("raw", cond_tokens), "then": [then_stmt], "else": else_stmts}, line)]
-        return None
 
     def _split_inline_cond(self, tokens: list[Tok], is_otherwise_if: bool, line: int) -> tuple[list[Tok], list[Tok]]:
         stripped = self._strip_prefix_suffix(
@@ -793,29 +728,18 @@ class ImperativeParser:
                     cond = stripped[:idx] + ([Tok("text", pre)] if pre else [])
                     action = ([Tok("text", post)] if post else []) + stripped[idx + 1 :]
                     return cond, action
-
-        cond_act_re = re.compile(
-            r"^(?:set|let|append|prepend|increase|decrease|increment|advance|remove|empty|clear|return|continue|break|start\s+over|skip|replace|swap|throw|run|do\s+nothing)\b",
-            re.I,
-        )
-        for idx, token in enumerate(stripped):
-            if token.kind == "text" and "," in token.val:
-                for match in re.finditer(r",\s*", token.val):
-                    after = token.val[match.end() :].lstrip()
-                    is_action = bool(cond_act_re.match(after))
-                    if not after and idx + 1 < len(stripped) and self._is_action_ref(stripped[idx + 1]):
-                        is_action = True
-                    if not is_action:
-                        continue
-                    pre = token.val[: match.start()].strip()
-                    cond = stripped[:idx] + ([Tok("text", pre)] if pre else [])
-                    action = ([Tok("text", after)] if after else []) + stripped[idx + 1 :]
-                    return cond, action
-        raise CompileError(f"Could not split condition/action in: {tokens_to_str(tokens)}", source=self.source, line=line)
+        raise CompileError(f"Inline `If` / `Otherwise, if` requires `, then`: {tokens_to_str(tokens)}", source=self.source, line=line)
 
     def parse_inline_actions(self, tokens: list[Tok], line: int) -> list[Stmt]:
+        chunks = self._split_action_chunks(tokens)
+        if len(chunks) > 2:
+            raise CompileError(
+                f"Inline step packs {len(chunks)} actions (maximum 2 `and`-joined actions allowed); unpack into separate `<li>` steps: {tokens_to_str(tokens)}",
+                source=self.source,
+                line=line,
+            )
         stmts: list[Stmt] = []
-        for chunk in self._split_action_chunks(tokens):
+        for chunk in chunks:
             stmts.extend(self._parse_single_action(chunk, line))
         return stmts
 
@@ -841,12 +765,12 @@ class ImperativeParser:
             pos = 0
             chunk_start = 0
             text = token.val
-            sep_pat = r",\s*(?:and\s+then,?(?:\s+|$)|and(?:\s+|$))?|\s+and\s+then,?(?:\s+|$)|\s+and(?:\s+|$)"
+            sep_pat = r",\s*(?:and\s+then,?(?:\s+|$)|and(?:\s+|$))|\s+and\s+then,?(?:\s+|$)|\s+and(?:\s+|$)"
             if idx > 0 and tokens[idx - 1].kind != "text":
                 sep_pat += r"|^and\s+then,?(?:\s+|$)|^and(?:\s+|$)"
             while pos < len(text):
                 match = re.search(
-                    sep_pat if pos == 0 else r",\s*(?:and\s+then,?(?:\s+|$)|and(?:\s+|$))?|\s+and\s+then,?(?:\s+|$)|\s+and(?:\s+|$)",
+                    sep_pat if pos == 0 else r",\s*(?:and\s+then,?(?:\s+|$)|and(?:\s+|$))|\s+and\s+then,?(?:\s+|$)|\s+and(?:\s+|$)",
                     text[pos:],
                     flags=re.I,
                 )
@@ -920,6 +844,14 @@ class ImperativeParser:
         if tokens[0].kind == "ref":
             err_symbol = self._is_error_ref(tokens[0])
             if err_symbol is not None:
+                tail_text = tokens_to_str(tokens[1:]).strip().rstrip(".").strip()
+                if tail_text and not re.fullmatch(r"(?:validation\s+)?error", tail_text, re.I):
+                    raise CompileError(
+                        f"Unexpected trailing clause after error `{tokens[0].val}`: `{tail_text}`. "
+                        f"Join with `and` (e.g., `... error and return failure`) or split into sub-steps.",
+                        source=self.source,
+                        line=line,
+                    )
                 return [Stmt("record_error", {"ctor": err_symbol.ctor, "sym": err_symbol}, line)]
             resolved_label = (tokens[0].lt or tokens[0].val).lower()
             if resolved_label == "continue":
@@ -993,11 +925,6 @@ class ImperativeParser:
             if not var_target:
                 raise CompileError(f"Expected `<var>` in ordinal Replace: {tokens_to_str(rest)}", source=self.source, line=line)
             return [Stmt("replace_at", {"target": var_target[0], "index": idx_val, "val": val_part}, line)]
-        if head.startswith("skip the next"):
-            num_match = re.search(r"skip\s+the\s+next\s+(one|two|three|four|\d+)\s+(?:bytes?|code\s+points?|items?)", head)
-            raw_n = num_match.group(1) if num_match else "1"
-            n = _WORD_NUMS[raw_n] if raw_n in _WORD_NUMS else int(raw_n)
-            return [Stmt("skip_items", {"n": n}, line)]
         if head.startswith("start over"):
             return [Stmt("start_over", {}, line)]
         if head.startswith("return failure"):
@@ -1023,9 +950,17 @@ class ImperativeParser:
                         return [Stmt("call_stmt", {"sym": ref_symbol, "toks": rest}, line)]
 
         # Check for an embedded error constructor ref (e.g. `<a>bad-token</a> <a>error</a>`)
-        for token in tokens:
+        for idx, token in enumerate(tokens):
             err_symbol = self._is_error_ref(token)
             if err_symbol is not None:
+                tail_text = tokens_to_str(tokens[idx + 1 :]).strip().rstrip(".").strip()
+                if tail_text and not re.fullmatch(r"(?:validation\s+)?error", tail_text, re.I):
+                    raise CompileError(
+                        f"Unexpected trailing clause after error `{token.val}`: `{tail_text}`. "
+                        f"Join with `and` or split into sub-steps.",
+                        source=self.source,
+                        line=line,
+                    )
                 return [Stmt("record_error", {"ctor": err_symbol.ctor, "sym": err_symbol}, line)]
 
         raise CompileError(f"Unrecognized imperative statement: {tokens_to_str(tokens)}", source=self.source, line=line)
@@ -1056,56 +991,18 @@ class ImperativeParser:
 
     def _parse_set_stmt(self, tokens: list[Tok], line: int, *, already_stripped: bool = False) -> list[Stmt]:
         rest = tokens if already_stripped else self._strip_prefix_suffix(tokens, r"^set(?:\s+|$)", r"$")
-        parts: list[list[Tok]] = []
-        cur: list[Tok] = []
-        for idx, token in enumerate(rest):
-            if token.kind == "text" and ";" not in token.val:
-                match = re.search(r"(?:,\s*(?:and(?:\s+|$))?|(?:\s+|^)and(?:\s+|$))$", token.val, flags=re.I)
-                cur_has_to = any(x.kind == "text" and re.search(r"\bto\b", x.val, flags=re.I) for x in cur) or bool(
-                    match and re.search(r"\bto\b", token.val[: match.start()], flags=re.I)
-                )
-                if match and cur_has_to and idx + 1 < len(rest) and rest[idx + 1].kind in ("var", "ref"):
-                    has_to = False
-                    for j in range(idx + 2, len(rest)):
-                        if rest[j].kind == "text":
-                            if re.search(r"\bto\b", rest[j].val, flags=re.I) and not re.match(r"^\s*if\b", rest[j].val, flags=re.I):
-                                has_to = True
-                                break
-                            if "," in rest[j].val or ";" in rest[j].val:
-                                break
-                    if has_to:
-                        pre = token.val[: match.start()].strip()
-                        if pre:
-                            cur.append(Tok("text", pre))
-                        if cur:
-                            parts.append(cur)
-                            cur = []
-                        continue
-            cur.append(token)
-        if cur:
-            parts.append(cur)
-
-        stmts: list[Stmt] = []
-        for part in parts:
-            lhs, rhs = self._split_keyword_pair(part, "to", line)
-            lhs_text = " ".join(token.val for token in lhs if token.kind == "text")
-            if "'s" not in lhs_text and "[" not in lhs_text:
-                targets = [token for token in lhs if token.kind in ("var", "ref")]
-                non_sep_tokens = [token for token in lhs if token.kind == "text" and not re.match(r"^(?:[\s,]|and|the)*$", token.val, flags=re.I)]
-                if len(targets) > 1 and not non_sep_tokens:
-                    for target in targets:
-                        stmts.append(Stmt("set", {"target": [target], "expr": rhs}, line))
-                    continue
-            stmts.append(Stmt("set", {"target": lhs, "expr": rhs}, line))
-        return stmts
+        lhs, rhs = self._split_keyword_pair(rest, "to", line)
+        lhs_text = " ".join(token.val for token in lhs if token.kind == "text")
+        if "'s" not in lhs_text and "[" not in lhs_text:
+            targets = [token for token in lhs if token.kind in ("var", "ref")]
+            non_sep_tokens = [token for token in lhs if token.kind == "text" and not re.match(r"^(?:[\s,]|and|the)*$", token.val, flags=re.I)]
+            if len(targets) > 1 and not non_sep_tokens:
+                raise CompileError(f"Multi-target `Set` is disallowed; unpack into separate `<li>` steps: {tokens_to_str(tokens)}", source=self.source, line=line)
+        return [Stmt("set", {"target": lhs, "expr": rhs}, line)]
 
     def _parse_append_stmt(self, rest: list[Tok], line: int, *, symbol: Symbol | None = None) -> Stmt:
-        # Handle `Append to <var> <val_expr>` as well as `Append <val_expr> to <target>`
         if rest and rest[0].kind == "text" and re.match(r"^to(?:\s+the)?(?:\s+|$)", rest[0].val.strip(), flags=re.I):
-            after_to_text = re.sub(r"^to(?:\s+the)?(?:\s+|$)", "", rest[0].val.strip(), flags=re.I).strip()
-            after_to = ([Tok("text", after_to_text)] if after_to_text else []) + rest[1:]
-            if after_to and after_to[0].kind == "var" and len(after_to) >= 2:
-                return Stmt("append", {"expr": after_to[1:], "target": [after_to[0]], "sym": symbol}, line)
+            raise CompileError(f"Reversed `Append to <var> <val>` is disallowed; use `Append <val> to <var>`: {tokens_to_str(rest)}", source=self.source, line=line)
         val_tokens, target_tokens = self._split_keyword_pair(rest, "to", line, reverse=True)
         if val_tokens and val_tokens[-1].kind == "text":
             v = val_tokens[-1].val.rstrip(",").strip()

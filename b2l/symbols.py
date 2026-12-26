@@ -802,8 +802,8 @@ class SymbolRegistry:
         self.refined_types: dict[str, Symbol] = {}
         # Manual wrapper types wrapping a refined type (inferred from prose or imported from manifest)
         self.wrapper_types: dict[str, Symbol] = {}
-        # Manual sum-type variant symbols (`variant_sym.id` -> `(parent_sum_sym, CtorSpec)`)
-        self.manual_sum_variants: dict[str, tuple[Symbol, CtorSpec]] = {}
+        # Sum-type variant symbols referenced inside `<ul>` sum definitions (`variant_sym.id` -> `(parent_sum_sym, CtorSpec)`)
+        self.sum_variant_by_ref_id: dict[str, tuple[Symbol, CtorSpec]] = {}
         # Direct local set/predicate dependencies (`local_name` -> referenced local set/predicate names)
         self.pred_deps: dict[str, list[str]] = {}
         # Per-clause dependencies for compiled `.Invariant` defs (`inv_name` -> `[(clause_lean, [dep_names])]`)
@@ -885,9 +885,9 @@ class SymbolRegistry:
 
     def find_sum_parent_for_variant(self, symbol: Symbol) -> tuple[Symbol, CtorSpec] | None:
         """If `sym` is a variant of a compiled or manual sum type, return `(parent_sum_sym, CtorSpec)`."""
-        manual_hit = self.manual_sum_variants.get(symbol.id)
-        if manual_hit is not None:
-            return manual_hit
+        sum_hit = self.sum_variant_by_ref_id.get(symbol.id)
+        if sum_hit is not None:
+            return sum_hit
         if symbol.kind == "sum" and symbol.member_of and symbol.ctor:
             parent = self.find_sum_type(symbol.member_of)
             if parent is not None and parent.ctors:

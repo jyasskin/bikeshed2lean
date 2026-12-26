@@ -257,16 +257,16 @@ class SpecCompiler:
         self._blocks: list[list[str]] = []
 
         # Discovered structures for Pass 2
-        self._struct_fields: dict[str, list[tuple[Element, Element]]] = {}  # struct_name -> [(p_el, dfn_el)]
+        self._struct_fields: dict[str, list[tuple[Element, Element]]] = {}  # struct_name -> [(dd_el, dfn_el)]
         self._struct_els: dict[str, tuple[Element, Element, Symbol]] = {}
-        self._sum_els: dict[str, tuple[Element, Element, Symbol]] = {}  # sum_name -> (p_el, dfn_el, sym)
+        self._sum_els: dict[str, tuple[Element, Element, Element | None, Symbol]] = {}  # sum_name -> (p_el, dfn_el, ul_el, sym)
+        self._inline_enums: dict[str, tuple[Element, Element, Symbol]] = {}
         self._invariant_units: list[ScopedUnit] = []
         self._invariants_by_id: dict[str, Element] = {}
         self._invariant_groups: list[_InvariantGroupEntry] = []
         self._manual_invariant_groups: list[tuple[Symbol, Element, Element]] = []
         self._type_invariants: dict[str, tuple[Symbol, list[Element]]] = {}  # type_local_name -> (sym, [inv_el])
         self._all_dfn_p_map: dict[str, tuple[Element, Element]] = {}  # dfn_id -> (dfn_el, p_el)
-        self._manual_sum_candidates: list[tuple[Symbol, Element, Element]] = []
         self._set_families: dict[str, list[tuple[Symbol, str, str]]] = {}  # family -> [(sym, ctor, elem_ty)]
         self._set_family_decls: dict[str, Symbol] = {}  # family -> family-declaration <dfn> Symbol
         self._set_family_deriving: dict[str, str] = {}
@@ -855,9 +855,6 @@ class SpecCompiler:
             self._infer_wrapper_refined_base(wrapper_symbol, wp_el, wd_el)
             self._infer_nominal_seq_elem_type(wrapper_symbol, wp_el, wd_el)
 
-        # Pass 1a0a: Infer constructors for manual sum types (`A <T> is a <V1>, ..., or a <Vk>.`)
-        self._infer_manual_sum_ctors()
-
         # Pass 1a0b: Fallback set-family membership resolution (`is a(n) <set-family-ref>`) for forward/cross links
         for member_symbol, member_p_el, md_el, munit in self._deferred_set_family_members:
             if member_symbol.member_of:
@@ -915,9 +912,9 @@ class SpecCompiler:
                 if self._grammar_comp.is_measure_paragraph(member_p_el, md_el):
                     self._grammar_comp.register_measure_paragraph(member_p_el, md_el)
 
-        # Pass 1a: Parse prose sum-type alternatives now that all local & imported types are registered
-        for p_el, dfn_el, struct_symbol in self._sum_els.values():
-            parse_sum_ctors(p_el, dfn_el, struct_symbol, self.registry, self.ignored, self.source_name)
+        # Pass 1a: Parse `<ul>` sum-type variants now that all local & imported types are registered
+        for p_el, dfn_el, ul_el, sum_symbol in self._sum_els.values():
+            parse_sum_ctors(p_el, dfn_el, ul_el, sum_symbol, self.registry, self.ignored, self.source_name)
 
         # Pass 1a2: Resolve `<dfn lean-invariant>` + `<ul>` groups and unclaimed standalone `.invariant` blocks
         self._resolve_invariants()
@@ -1538,26 +1535,8 @@ class SpecCompiler:
             return
         self._register_dfn_symbol(heading_el, heading_el, unit, has_ol=False, container_el=heading_el)
 
-    def _discover_struct_dl(self, unit: ScopedUnit) -> None:
-        dl = unit.el
-        line = el_line(dl)
-        struct_name = el_attr(dl, "data-lean-name")
-        if not struct_name:
-            raise CompileError('`lean-kind=struct` `<dl>` requires `lean-name="..."`.', source=self.source_name, line=line)
-        struct_id = (dl.get("id") or f"lean-struct-{struct_name.lower()}").strip()
-        struct_symbol = Symbol(
-            spec=self.loaded.shortname,
-            id=struct_id,
-            lean_name=bs_lean.qualifyLeanName(struct_name, self.namespace),
-            local_name=struct_name,
-            kind="struct",
-            module=self.module,
-            link_texts=[struct_name],
-            type="Type",
-            data_lean_attrs=extract_data_lean_attrs(dl),
-        )
-        self.registry.register(struct_symbol, is_local=True)
-
+    def _discover_struct_dl_fields(self, dl: Element, struct_name: str) -> None:
+        """Discover `<dt>`/`<dd>` field definitions for `struct_name` from a struct `<dl>` container."""
         pending_dts: list[Element] = []
         for child in dl.children:
             if not isinstance(child, Element):
@@ -1591,6 +1570,27 @@ class SpecCompiler:
                             self.registry.register(field_symbol, is_local=True)
                         self._struct_fields.setdefault(struct_name, []).append((child, dfn))
                 pending_dts = []
+
+    def _discover_struct_dl(self, unit: ScopedUnit) -> None:
+        dl = unit.el
+        line = el_line(dl)
+        struct_name = el_attr(dl, "data-lean-name")
+        if not struct_name:
+            raise CompileError('`lean-kind=struct` `<dl>` requires `lean-name="..."`.', source=self.source_name, line=line)
+        struct_id = (dl.get("id") or f"lean-struct-{struct_name.lower()}").strip()
+        struct_symbol = Symbol(
+            spec=self.loaded.shortname,
+            id=struct_id,
+            lean_name=bs_lean.qualifyLeanName(struct_name, self.namespace),
+            local_name=struct_name,
+            kind="struct",
+            module=self.module,
+            link_texts=[struct_name],
+            type="Type",
+            data_lean_attrs=extract_data_lean_attrs(dl),
+        )
+        self.registry.register(struct_symbol, is_local=True)
+        self._discover_struct_dl_fields(dl, struct_name)
 
     def _discover_enum(self, unit: ScopedUnit) -> None:
         el = unit.el
@@ -1851,7 +1851,6 @@ class SpecCompiler:
         elif not return_type and kind == "invariant":
             return_type = "Prop"
         elem_fn = el_attr(dfn, "data-lean-elem-fn") or el_attr(container_el, "data-lean-elem-fn")
-        list_helper = el_attr(dfn, "data-lean-list-helper") or el_attr(container_el, "data-lean-list-helper")
 
         params = parse_lean_params(params_str) if params_str else []
         context_params = parse_lean_params(context_str) if context_str else []
@@ -1876,7 +1875,6 @@ class SpecCompiler:
             aliasing=aliasing,
             error_type=None,
             elem_fn=bs_lean.qualifyLeanName(elem_fn, self.namespace) if elem_fn else None,
-            list_helper=bs_lean.qualifyLeanName(list_helper, self.namespace) if list_helper else None,
             fixed_len=fixed_len,
         )
         if symbol.id:
@@ -1906,8 +1904,6 @@ class SpecCompiler:
             symbol.member_of = None
         if manual is not None and kind == "type" and not symbol.refined_type:
             self._wrapper_type_els.append((symbol, p_el, dfn))
-        if manual is not None and kind in ("type", "sum") and not symbol.refined_type and p_el.tag == "p":
-            self._manual_sum_candidates.append((symbol, p_el, dfn))
         if manual is None and kind in ("set", "predicate"):
             self._pred_dep_els.append((symbol, p_el))
         state_type = (
@@ -1941,39 +1937,49 @@ class SpecCompiler:
         if manual is None and p_el.tag == "p" and kind in ("predicate", "grammar"):
             self._potential_measure_paragraphs.append((symbol, p_el, dfn))
 
-        # Sum type root registration (`lean-kind="sum"` without derived `member_of`)
-        if kind == "sum" and manual is None and not symbol.member_of:
-            self._sum_els[symbol.local_name] = (p_el, dfn, symbol)
+        # Sum type root registration (`lean-kind="sum"` without derived `member_of`) — requires following `<ul>` (P14 Part 1c)
+        if kind == "sum" and not symbol.member_of and (manual is None or (unit.following and unit.following[0].tag == "ul")):
+            sum_ul = unit.following[0] if (unit.following and unit.following[0].tag == "ul") else None
+            if sum_ul is not None:
+                self._consumed_elements.add(id(sum_ul))
+            self._sum_els[symbol.local_name] = (p_el, dfn, sum_ul, symbol)
 
-        # Struct field registration
-        if el_has_attr(dfn, "data-lean-field") or kind == "field":
-            member_of = symbol.member_of
-            if not member_of:
-                # Try matching `data-dfn-for` against registered local structs
-                for dfn_for_name in symbol.dfn_for:
-                    candidate = next((sname for sname, (_, _, struct_symbol) in self._struct_els.items() if dfn_for_name.lower() in [lt.lower() for lt in struct_symbol.link_texts] or dfn_for_name.lower() == sname.lower()), None)
-                    if candidate:
-                        member_of = candidate
-                        break
-            if not member_of:
-                raise CompileError(
-                    f"Struct field `<dfn id={symbol.id}>` could not resolve its parent struct (use `for=\"<struct>\"`).",
-                    source=self.source_name,
-                    line=el_line(dfn),
-                )
-            symbol.member_of = member_of
-            symbol.field_name = sanitize_ident(
-                el_attr(dfn, "data-lean-field")
-                or bs_lean.deriveLeanName(symbol.link_texts[0] if symbol.link_texts else "field", "const")
-            )
-            symbol.kind = "struct"
-            self._struct_fields.setdefault(member_of, []).append((p_el, dfn))
-            self.registry.register(symbol, is_local=True)
-            return
+        # Inline paragraph `enum` root registration (P25 Part A: `<dfn lean-kind="enum">...</dfn>` + sibling `<dfn for="...">`)
+        if kind == "enum" and manual is None and not symbol.member_of:
+            sibling_dfns = _dfn_list(p_el, self.ignored)
+            ctors: list[CtorSpec] = []
+            seen_ctors: set[str] = set()
+            for sib in sibling_dfns:
+                if sib is dfn or el_has_attr(sib, "data-lean-ignore"):
+                    continue
+                sib_member_of = el_attr(sib, "data-lean-member-of")
+                sib_for = [s.strip().lower() for s in (el_attr(sib, "data-dfn-for") or "").split(",") if s.strip()]
+                root_texts = {lt.lower() for lt in symbol.link_texts} | {symbol.local_name.lower()}
+                if sib_member_of == symbol.local_name or (sib_for and any(f in root_texts for f in sib_for)):
+                    names = dfn_names(sib, self.ignored)
+                    primary = names[0] if names else clean_whitespace(el_text(sib, self.ignored))
+                    ctor = el_attr(sib, "data-lean-ctor") or bs_lean.deriveLeanName(primary, "const")
+                    if ctor not in seen_ctors:
+                        seen_ctors.add(ctor)
+                        ctors.append(CtorSpec(spec_id=(sib.get("id") or "").strip(), text=primary, ctor=ctor, rank=None))
+            if ctors:
+                symbol.ctors = ctors
+                symbol.type = "Type"
+                self._inline_enums[symbol.id] = (p_el, dfn, symbol)
 
+        # Struct root registration (`<p>` lead-in with `<dfn lean-kind="struct">` followed by `<dl>`, P14 Part 1a)
         if kind == "struct" and manual is None:
+            struct_dl = unit.following[0] if (unit.following and unit.following[0].tag == "dl") else None
+            if struct_dl is None:
+                raise CompileError(
+                    f"Struct '{symbol.local_name}' must be followed by a `<dl>` listing its fields (P14 Part 1a).",
+                    source=self.source_name,
+                    line=sym_line,
+                )
+            self._consumed_elements.add(id(struct_dl))
             self._struct_els[symbol.local_name] = (p_el, dfn, symbol)
             self._struct_fields.setdefault(symbol.local_name, [])
+            self._discover_struct_dl_fields(struct_dl, symbol.local_name)
 
         if kind == "set-family" and not symbol.member_of and manual is None:
             symbol.type = "Type"
@@ -2147,110 +2153,6 @@ class SpecCompiler:
                         symbol.unit_meta = dict(symbol.unit_meta or {})
                         symbol.unit_meta["seq_elem_type"] = elem_type
                 break
-
-    def _extract_union_refs(self, p_el: Element, dfn_id: str) -> list[Tok] | None:
-        """Extract variant `<ref>` tokens from first-sentence disjoint-union prose `is [either] a(n) <R1>, ..., or a(n) <Rk>.`."""
-        tokens = tokenize_inline(p_el, self.ignored)
-        dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == dfn_id), -1)
-        if dfn_idx < 0:
-            return None
-        after = tokens[dfn_idx + 1 :]
-        # Slice to first sentence boundary
-        sent1: list[Tok] = []
-        for token in after:
-            if token.kind == "text" and re.search(r"\.(?:\s|$)", token.val):
-                pre = re.split(r"\.(?:\s+|$)", token.val, maxsplit=1)[0].strip()
-                if pre:
-                    sent1.append(Tok("text", pre))
-                break
-            sent1.append(token)
-        if not sent1:
-            return None
-        if not (sent1[0].kind == "text" and re.match(r"^is\b", sent1[0].val.strip(), flags=re.I)):
-            return None
-        if any(token.kind in ("var", "code", "cp", "byte", "dfn") for token in sent1):
-            return None
-        refs: list[Tok] = []
-        for idx, token in enumerate(sent1):
-            if token.kind == "ref":
-                refs.append(token)
-            elif token.kind == "text":
-                # Allow only copula/articles/disjunction punctuation between variant refs
-                pat = r"^(?:is|either|an?|or|,|\s)*$" if idx == 0 else r"^(?:either|an?|or|,|\s)*$"
-                if not re.match(pat, token.val.strip(), flags=re.I):
-                    return None
-        # Must contain `or` and at least 2 variant refs
-        has_or = any(token.kind == "text" and re.search(r"\bor\b", token.val, flags=re.I) for token in sent1)
-        if len(refs) < 2 or not has_or:
-            return None
-        return refs
-
-    def _infer_manual_sum_ctors(self) -> None:
-        """Infer `CtorSpec` list and variant mapping for manual sum types defined by disjoint-union prose."""
-        for member_symbol, member_p_el, _ in self._manual_sum_candidates:
-            if member_symbol.ctors:
-                continue
-            top_refs = self._extract_union_refs(member_p_el, member_symbol.id)
-            if not top_refs:
-                continue
-            parent_primary = member_symbol.link_texts[0] if member_symbol.link_texts else member_symbol.local_name
-            line = el_line(member_p_el)
-
-            leaves: list[tuple[Symbol, str]] = []
-            visited: set[str] = {member_symbol.id}
-            ok = True
-
-            def expand(ref_tokens: list[Tok], cur_parent_primary: str) -> None:
-                nonlocal ok
-                for ref_token in ref_tokens:
-                    if not ok:
-                        return
-                    ref_symbol = self.registry.resolve_token(ref_token, line, required=False)
-                    if ref_symbol is not None and ref_symbol.id != member_symbol.id and ref_symbol.kind in ("type", "const", "struct", "sum", "enum"):
-                        leaves.append((ref_symbol, cur_parent_primary))
-                        continue
-                    href = str(ref_token.meta.get("href") or "").strip()
-                    if href.startswith("#"):
-                        target_id = href[1:]
-                        if target_id in visited:
-                            ok = False
-                            return
-                        hit = self._all_dfn_p_map.get(target_id)
-                        if hit is not None:
-                            sub_dfn, sub_para = hit
-                            sub_refs = self._extract_union_refs(sub_para, target_id)
-                            if sub_refs:
-                                visited.add(target_id)
-                                sub_names = dfn_names(sub_dfn, self.ignored)
-                                sub_primary = sub_names[0] if sub_names else clean_whitespace(el_text(sub_dfn, self.ignored))
-                                expand(sub_refs, sub_primary)
-                                continue
-                    ok = False
-                    return
-
-            expand(top_refs, parent_primary)
-            if not ok or len(leaves) < 2:
-                continue
-
-            ctors: list[CtorSpec] = []
-            for variant_symbol, parent_primary_name in leaves:
-                leaf_primary = variant_symbol.link_texts[0] if variant_symbol.link_texts else variant_symbol.local_name
-                if variant_symbol.ctor:
-                    ctor_name = variant_symbol.ctor
-                elif (
-                    variant_symbol.kind == "const"
-                    and variant_symbol.manual
-                    and "." in variant_symbol.manual
-                    and variant_symbol.manual.rsplit(".", 1)[0].split(".")[-1] == member_symbol.local_name
-                ):
-                    ctor_name = variant_symbol.manual.rsplit(".", 1)[1]
-                else:
-                    ctor_name = bs_lean.deriveSumCtorName(leaf_primary, parent_primary_name)
-                payload_type: str | None = None if variant_symbol.kind == "const" else self.registry.ref_for_lean(variant_symbol)
-                cspec = CtorSpec(spec_id=variant_symbol.id, text=leaf_primary, ctor=ctor_name, payload_type=payload_type)
-                ctors.append(cspec)
-                self.registry.manual_sum_variants[variant_symbol.id] = (member_symbol, cspec)
-            member_symbol.ctors = ctors
 
     def _infer_set_family_member_of(self, p_el: Element, dfn_el: Element) -> str | None:
         """Infer set-family parent local name from `is a(n) <set-family-ref>` prose."""
@@ -2591,7 +2493,8 @@ class SpecCompiler:
             if not entry.explicit_effect and symbol.kind != "state-machine":
                 header_mut = self._detect_header_mutation(tokens, symbol.params)
                 if header_mut is not None:
-                    symbol.effect = header_mut
+                    if not (header_mut == "mut-self" and entry.explicit_return_type and "×" in (symbol.return_type or "")):
+                        symbol.effect = header_mut
                     entry.explicit_effect = True
             if not entry.explicit_params and symbol.effect == "mut-self":
                 self._reorder_mut_self_receiver(symbol)
@@ -2757,6 +2660,7 @@ class SpecCompiler:
                     ).strip()
                     allocates_fresh = bool(
                         re.match(r"^(?:a\s+new|an\s+empty|a\s+clone\s+of|a\s+copy\s+of)\b", leading_expr_text)
+                        or "converted to" in leading_expr_text
                     )
                     if len(lvars) == 1 and not allocates_fresh and tokens_mention_first(stmt_expr_tokens):
                         aliases_of_first.add(sanitize_ident(lvars[0]))
@@ -3174,6 +3078,10 @@ class SpecCompiler:
 
                 tokens = tokenize_inline(entry.header_p, self.ignored)
                 inferred = self._infer_ret_from_header_phrase(tokens, entry)
+                if not inferred:
+                    header_plain = " ".join(t.val.lower() for t in tokens if t.kind == "text").strip()
+                    if re.match(r"^(?:to\s+)?determine\s+whether\b", header_plain):
+                        inferred = "Bool"
 
                 if not inferred and not entry.is_manual and entry.parsed_stmts is not None:
                     # Check if this algorithm calls a `state-machine` (e.g. Web IDL setters returning `Struct × List Err`)
@@ -3415,6 +3323,12 @@ class SpecCompiler:
                     self._emit_block(compile_struct(el, struct_name, field_specs, deriving_list, self.source_name))
                 continue
 
+            # 1c. Manual-only `<ul>` (e.g. object-slot `<li><dfn lean-manual="u0">...</dfn>`)
+            if tag == "ul":
+                ul_dfns = find_all(el, "dfn", self.ignored, stop_tags=frozenset({"ol", "ul", "dl", "table"}))
+                if ul_dfns and all(el_has_attr(d, "data-lean-manual") or el_has_attr(d, "data-lean-ignore") for d in ul_dfns):
+                    continue
+
             # 2. Lookup table (`<table>`)
             if tag == "table" and unit_kind == "lookup-table":
                 meta = self._lookup_table_meta[id(el)]
@@ -3505,11 +3419,21 @@ class SpecCompiler:
                                     )
                                     self.registry.register(fam_symbol, is_local=True)
                                 self._emit_block(compile_set_family(symbol.member_of, [(member_symbol, member_ctor) for member_symbol, member_ctor, _ in members], fam_type, family_deriving, self.source_name))
+                    elif symbol.kind == "enum":
+                        if symbol.member_of:
+                            continue
+                        spec_name_fn = el_attr(dfn, "data-lean-spec-name-fn") or el_attr(el, "data-lean-spec-name-fn")
+                        deriving = el_attr(dfn, "data-lean-deriving") or el_attr(el, "data-lean-deriving") or "DecidableEq, Repr"
+                        self._emit_block(compile_enum(el, symbol.local_name, symbol.ctors or [], spec_name_fn, deriving, self.source_name))
                     elif symbol.kind == "sum":
                         if symbol.member_of:
                             # Variant constructor `<dfn>`; emitted as part of its parent sum root
                             continue
-                        self._emit_block(compile_sum(el, dfn, symbol, self.registry, self.ignored, self.source_name))
+                        sum_entry = self._sum_els.get(symbol.local_name)
+                        sum_ul = sum_entry[2] if sum_entry is not None else None
+                        if sum_ul is not None:
+                            self._consumed_elements.add(id(sum_ul))
+                        self._emit_block(compile_sum(el, dfn, sum_ul, symbol, self.registry, self.ignored, self.source_name))
                     elif symbol.kind == "struct":
                         if symbol.local_name not in emitted_structs:
                             emitted_structs.add(symbol.local_name)
@@ -3925,7 +3849,6 @@ class SpecCompiler:
                     source=self.source_name,
                     line=line,
                 )
-            inject_spec = el_attr(dfn_el, "data-lean-injectable") or el_attr(attr_el, "data-lean-injectable")
             self._emit_block(
                 compile_state_machine_algorithm(
                     attr_el,
@@ -3936,7 +3859,6 @@ class SpecCompiler:
                     self.ignored,
                     self.source_name,
                     error_type=err_type,
-                    inject_spec=inject_spec,
                 )
             )
             return
@@ -3989,14 +3911,7 @@ class SpecCompiler:
             umeta = called_invariant_state_machine.unit_meta or {}
             bundle_name = str(umeta["inv_bundle_name"])
             bundle_outer_ro: list[ParamSpec] = list(umeta.get("inv_bundle_outer_ro") or [])
-            inj_pname_sm = umeta.get("inv_inj_pname")
-            def_inj_expr = umeta.get("inv_default_inj_expr")
-            base_args: list[str] = []
-            for base_param in bundle_outer_ro:
-                if inj_pname_sm and base_param.name == inj_pname_sm and def_inj_expr:
-                    base_args.append(str(def_inj_expr))
-                else:
-                    base_args.append(base_param.name)
+            base_args = [base_param.name for base_param in bundle_outer_ro]
             wrapper_type = f"{bundle_name} {' '.join(base_args)}" if base_args else bundle_name
             wrapper_param = ParamSpec(name="invariants", type=wrapper_type)
             invariant_extra_env["_inv_w_var"] = "invariants"
@@ -4016,26 +3931,6 @@ class SpecCompiler:
                             invariant_extra_env[f"_inv_hyp_{param.name}"] = head_name
             params = explicit_context_params + [wrapper_param] + value_param_list + hinv_params
             symbol.params = params
-
-        # Optional `lean-injectable="#target-id:paramName:ParamType[:wrapperName]"`
-        inject_raw = el_attr(dfn_el, "data-lean-injectable") or el_attr(attr_el, "data-lean-injectable")
-        inject_overrides: dict[str, str] = {}
-        wrapper_name: str | None = None
-        inject_param: ParamSpec | None = None
-        inject_target_symbol: Symbol | None = None
-        if inject_raw:
-            parts = inject_raw.split(":", 3)
-            if len(parts) < 3:
-                raise CompileError(f"Invalid lean-injectable {inject_raw!r}; expected '#id:param:Type[:wrapper]'.", source=self.source_name, line=line)
-            target_id = parts[0].lstrip("#").strip()
-            pname = sanitize_ident(parts[1].strip())
-            param_type = parts[2].strip()
-            wrapper_name = parts[3].strip() if len(parts) == 4 and parts[3].strip() else f"{symbol.local_name}With"
-            inject_target_symbol = self.registry.resolve_href("#" + target_id) or self.registry.local_symbols.get(target_id)
-            if inject_target_symbol is None:
-                raise CompileError(f"lean-injectable target '#{target_id}' not found.", source=self.source_name, line=line)
-            inject_overrides[inject_target_symbol.id] = pname
-            inject_param = ParamSpec(name=pname, type=param_type)
 
         # Associated handler state struct (`lean-state-type` on a regular algorithm, or explicit struct param)
         state_struct_var: str | None = None
@@ -4088,7 +3983,6 @@ class SpecCompiler:
         def emit_one(
             fn_name: str,
             fn_params: list[ParamSpec],
-            overrides: dict[str, str],
             *,
             doc_note: str | None = None,
         ) -> list[str]:
@@ -4097,7 +3991,7 @@ class SpecCompiler:
                 if doc_note
                 else f"/-- Compiled from `{self.source_name}`:L{line} (`#{symbol.id}`). -/"
             )
-            expr_compiler = ExprCompiler(self.registry, self.source_name, inject_overrides=overrides)
+            expr_compiler = ExprCompiler(self.registry, self.source_name)
             proof_params = [param for param in fn_params if is_proof_param(param)]
             imp_compiler = ImperativeCompiler(
                 self.registry,
@@ -4235,46 +4129,9 @@ class SpecCompiler:
 
         if invariant_caller_mode:
             target_fn_name = f"{symbol.local_name}With"
-            self._emit_block(emit_one(target_fn_name, params, {}))
-        elif inject_param is not None and wrapper_name is not None and inject_target_symbol is not None:
-            # Emit parameterized `<name>With` plus default `<name>` delegating to `<name>With <target>`
-            target_ref = self.registry.ref_for_lean(inject_target_symbol)
-            self._emit_block(
-                emit_one(
-                    wrapper_name,
-                    [inject_param] + params,
-                    inject_overrides,
-                    doc_note=(
-                        f"Parameterizes the call to `{target_ref}` via `{inject_param.name}` "
-                        "so callers and proofs can substitute an alternative implementation."
-                    ),
-                )
-            )
-            binders = " ".join(param.to_lean_binder() for param in params)
-            forward_call = " ".join(param.name for param in params if not (param.implicit or param.instance))
-            temp_imp_compiler = ImperativeCompiler(
-                self.registry,
-                ExprCompiler(self.registry, self.source_name),
-                self.source_name,
-                effect=effect,
-                ret_type=return_type,
-                error_type=err_type,
-                mut_pos_var=mut_pos_var,
-                mut_self_var=mut_self_var,
-                mut_self_type=mut_self_type,
-            )
-            err_s = f"({err_type})" if err_type and " " in err_type else err_type
-            ret_s = f"({return_type})" if " " in return_type else return_type
-            full_ret = f"Bikeshed2Lean.ParseOutcome {err_s} {ret_s}" if effect == "parse" else temp_imp_compiler._full_return_type()
-            self._emit_block(
-                [
-                    f"/-- Compiled from `{self.source_name}`:L{line} (`#{symbol.id}`), using the default `{target_ref}` implementation. -/",
-                    f"def {symbol.local_name}" + (f" {binders}" if binders else "") + f" : {full_ret} :=",
-                    f"  {wrapper_name} {target_ref}" + (f" {forward_call}" if forward_call else ""),
-                ]
-            )
+            self._emit_block(emit_one(target_fn_name, params))
         else:
-            self._emit_block(emit_one(symbol.local_name, params, {}))
+            self._emit_block(emit_one(symbol.local_name, params))
 
     @staticmethod
     def _param_is_read_in_body(name: str, body: str) -> bool:
