@@ -8735,7 +8735,7 @@ def _resolve_plain_type_phrase(raw: str, registry: SymbolRegistry, *, allow_para
         return "Bool", None
     if re.search(r"\bstring\b", cleaned):
         return "String", None
-    if re.search(r"\b(?:integer|number)\b", cleaned):
+    if re.search(r"\bnon-?negative\s+integer\b", cleaned):
         return "Nat", None
     return "", None
 
@@ -8773,16 +8773,61 @@ def _resolve_var_name_type(var_name: str, registry: SymbolRegistry) -> str:
     return matches[0] if len(matches) == 1 else ""
 
 
+def _type_ctor_arity(lean_type: str, registry: SymbolRegistry) -> int:
+    """Return the number of type arguments required by a bare type constructor, or 0 if not a bare type constructor."""
+    if not is_bare_type_ctor(lean_type, registry):
+        return 0
+    s = lean_type.strip()
+    while s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+    if s in ("List", "Option", "Array"):
+        return 1
+    if s in ("Prod", "Except", "StateM"):
+        return 2
+    symbol = registry.find_by_type_name(s) or registry.by_local_name.get(s.split(".")[-1])
+    if symbol is not None:
+        arrow_count = symbol.type.count("→") + symbol.type.count("->")
+        if arrow_count >= 1:
+            return arrow_count
+        non_inst = [p for p in symbol.params if not p.instance]
+        if non_inst:
+            return len(non_inst)
+    return 1
+
+
+def _record_type_var(raw_name: str, type_vars: list[str] | None, *, allowed_type_vars: set[str] | None, line: int) -> str:
+    """Validate and record a prose type variable (`<var>Elem</var>`), failing closed on unbound vars in return position."""
+    tv_name = sanitize_ident(raw_name)
+    if allowed_type_vars is not None:
+        if tv_name not in allowed_type_vars:
+            raise CompileError(
+                f"Unbound type variable `<var>{raw_name}</var>` in return type annotation.",
+                line=line,
+            )
+    elif type_vars is not None and tv_name not in type_vars:
+        type_vars.append(tv_name)
+    return tv_name
+
+
 def _resolve_paren_type(
     inner_tokens: list[Tok],
     registry: SymbolRegistry,
     line: int,
+    *,
+    type_vars: list[str] | None = None,
+    allowed_type_vars: set[str] | None = None,
 ) -> tuple[str, bool]:
-    """Resolve `(a <Type>)` / `(null or a <Type>)` inner tokens into `(lean_type, is_opt)`."""
-    paren_type, paren_opt = _resolve_clause_type(inner_tokens, registry, line)
+    """Resolve `(a <Type>)` / `(null or a <Type>)` / `(nothing or a <Type>)` inner tokens into `(lean_type, is_opt)`."""
+    paren_type, paren_opt = _resolve_clause_type(
+        inner_tokens,
+        registry,
+        line,
+        type_vars=type_vars,
+        allowed_type_vars=allowed_type_vars,
+    )
     if paren_type:
         inner_text = " ".join(inner_tok.val.lower() for inner_tok in inner_tokens if inner_tok.kind == "text")
-        if re.search(r"\bnull\s+or\b|\bor\s+null\b", inner_text):
+        if re.search(r"\b(?:null|nothing)\s+or\b|\bor\s+(?:null|nothing)\b", inner_text):
             paren_type = _wrap_option_type(paren_type)
     return paren_type, paren_opt
 
@@ -8830,10 +8875,90 @@ def _infer_declarative_subject_type(
     return None
 
 
-def _resolve_clause_type(clause: list[Tok], registry: SymbolRegistry, line: int) -> tuple[str, bool]:
-    """Resolve a preceding parameter type clause (supporting `<Container> of <Elem>`, `<ref>`, and plain-text types)."""
+def _resolve_clause_type(
+    clause: list[Tok],
+    registry: SymbolRegistry,
+    line: int,
+    *,
+    type_vars: list[str] | None = None,
+    allowed_type_vars: set[str] | None = None,
+) -> tuple[str, bool]:
+    """Resolve a parameter/return type clause (supporting `<Container> of <Elem>`, `from <K> to <V>`, `of type <T>`, `<ref>`, and plain-text types)."""
     is_opt = any(token.kind == "text" and "optional" in token.val.lower() for token in clause)
-    # 1. Check `<Container> of <Elem>` across refs or plain text (e.g. `a stream buffer of bytes`, `a <a>list</a> of <a>strings</a>`)
+
+    # 0a. `[a value] of type <var>Elem</var>` or `an? <var>Elem</var> item`
+    for idx, token in enumerate(clause):
+        if token.kind != "var":
+            continue
+        prev_text = " ".join(t.val.lower() for t in clause[:idx] if t.kind == "text").strip()
+        next_text = " ".join(t.val.lower() for t in clause[idx + 1 :] if t.kind == "text").strip()
+        if re.search(r"\bof\s+type$", prev_text) and not any(t.kind == "ref" for t in clause[:idx]):
+            tv = _record_type_var(token.val, type_vars, allowed_type_vars=allowed_type_vars, line=line)
+            return tv, is_opt
+        if re.match(r"^(?:(?:null|nothing)\s+or\s+)?an?$", prev_text) and re.match(r"^items?\b", next_text):
+            tv = _record_type_var(token.val, type_vars, allowed_type_vars=allowed_type_vars, line=line)
+            return tv, is_opt
+
+    # 0b. `<MapContainer> from <K> to <V>` (e.g. `an <a>ordered map</a> from <var>Key</var> to <var>Value</var>`)
+    from_idx = next((i for i, token in enumerate(clause) if token.kind == "text" and re.search(r"\bfrom\b", token.val, flags=re.I)), -1)
+    if from_idx >= 0:
+        to_idx = next(
+            (i for i in range(from_idx, len(clause)) if clause[i].kind == "text" and re.search(r"\bto\b", clause[i].val, flags=re.I)),
+            -1,
+        )
+        if to_idx >= from_idx:
+            from_tok = clause[from_idx]
+            from_m = re.search(r"\bfrom\b", from_tok.val, flags=re.I)
+            assert from_m is not None
+            left_tokens = clause[:from_idx] + ([Tok("text", from_tok.val[: from_m.start()].strip())] if from_tok.val[: from_m.start()].strip() else [])
+            if to_idx == from_idx:
+                rest_str = from_tok.val[from_m.end() :]
+                to_m = re.search(r"\bto\b", rest_str, flags=re.I)
+                assert to_m is not None
+                key_tokens = [Tok("text", rest_str[: to_m.start()].strip())] if rest_str[: to_m.start()].strip() else []
+                val_tokens = ([Tok("text", rest_str[to_m.end() :].strip())] if rest_str[to_m.end() :].strip() else []) + clause[from_idx + 1 :]
+            else:
+                to_tok = clause[to_idx]
+                to_m = re.search(r"\bto\b", to_tok.val, flags=re.I)
+                assert to_m is not None
+                post_from = from_tok.val[from_m.end() :].strip()
+                pre_to = to_tok.val[: to_m.start()].strip()
+                post_to = to_tok.val[to_m.end() :].strip()
+                key_tokens = ([Tok("text", post_from)] if post_from else []) + clause[from_idx + 1 : to_idx] + ([Tok("text", pre_to)] if pre_to else [])
+                val_tokens = ([Tok("text", post_to)] if post_to else []) + clause[to_idx + 1 :]
+
+            map_type = ""
+            for lt in reversed(left_tokens):
+                if lt.kind == "ref":
+                    resolved_symbol = registry.resolve_token(lt, line, required=False)
+                    if resolved_symbol is not None:
+                        map_type = _resolve_symbol_as_lean_type(resolved_symbol, registry)
+                        if map_type:
+                            break
+            if not map_type:
+                left_text = " ".join(lt.val for lt in left_tokens if lt.kind == "text").strip()
+                map_type, _ = _resolve_plain_type_phrase(left_text, registry, allow_parameterized=True)
+
+            def _resolve_arg_tokens(arg_toks: list[Tok]) -> str:
+                for tok in arg_toks:
+                    if tok.kind == "var":
+                        return _record_type_var(tok.val, type_vars, allowed_type_vars=allowed_type_vars, line=line)
+                    if tok.kind == "ref":
+                        rs = registry.resolve_token(tok, line, required=False)
+                        if rs is not None:
+                            ty = _resolve_symbol_as_lean_type(rs, registry)
+                            if ty:
+                                return ty
+                arg_text = " ".join(tok.val for tok in arg_toks if tok.kind == "text").strip()
+                ty, _ = _resolve_plain_type_phrase(arg_text, registry, allow_parameterized=False)
+                return ty
+
+            key_type = _resolve_arg_tokens(key_tokens)
+            val_type = _resolve_arg_tokens(val_tokens)
+            if map_type and key_type and val_type:
+                return f"{map_type} {key_type} {val_type}", is_opt
+
+    # 1. Check `<Container> of <Elem>` across refs, type vars (`of <var>Elem</var>[ items]`), or plain text
     of_idx = next((i for i, token in enumerate(clause) if token.kind == "text" and re.search(r"\bof\b", token.val, flags=re.I)), -1)
     if of_idx >= 0:
         of_token = clause[of_idx]
@@ -8860,6 +8985,9 @@ def _resolve_clause_type(clause: list[Tok], registry: SymbolRegistry, line: int)
 
         elem_type = ""
         for rhs_token in right_tokens:
+            if rhs_token.kind == "var":
+                elem_type = _record_type_var(rhs_token.val, type_vars, allowed_type_vars=allowed_type_vars, line=line)
+                break
             if rhs_token.kind == "ref":
                 resolved_symbol = registry.resolve_token(rhs_token, line, required=False)
                 if resolved_symbol is not None:
@@ -8942,6 +9070,57 @@ def _extract_following_paren_clause(
     )
 
 
+def _slice_header_param_tokens(tokens: list[Tok]) -> list[Tok]:
+    """Slice a header `<p>` to the parameter declaration portion, excluding inline bodies and return sentences."""
+    out: list[Tok] = []
+    depth = 0
+    seen_dfn = any(t.kind == "dfn" for t in tokens)
+    passed_dfn = not seen_dfn
+    body_split_re = re.compile(
+        r"(?:\.(?:\s|$)|:|,\s*(?:for\s+each|return|set|let|append|prepend|remove|replace|run\s+(?:the|these))\b|\b(?:is\s+to|which\s+return|they\s+return)\b)",
+        flags=re.I,
+    )
+    if_split_re = re.compile(r"\bif\b", flags=re.I)
+    for token in tokens:
+        if token.kind == "dfn":
+            passed_dfn = True
+            out.append(token)
+            continue
+        if token.kind != "text":
+            out.append(token)
+            continue
+        seg = token.val
+        cut_pos: int | None = None
+        i = 0
+        while i < len(seg):
+            ch = seg[i]
+            if ch == "(":
+                depth += 1
+                i += 1
+                continue
+            if ch == ")":
+                depth = max(0, depth - 1)
+                i += 1
+                continue
+            if depth == 0 and passed_dfn:
+                rest = seg[i:]
+                m = body_split_re.match(rest)
+                if m is not None:
+                    cut_pos = i
+                    break
+                if if_split_re.match(rest) and (i == 0 or seg[i - 1].isspace()):
+                    cut_pos = i
+                    break
+            i += 1
+        if cut_pos is not None:
+            pre = seg[:cut_pos].rstrip()
+            if pre:
+                out.append(Tok("text", pre))
+            break
+        out.append(token)
+    return out
+
+
 def _infer_params_from_tokens(
     tokens: list[Tok],
     registry: SymbolRegistry,
@@ -8950,11 +9129,14 @@ def _infer_params_from_tokens(
     *,
     header_el: Element | None = None,
     ignored_classes: frozenset[str] = IGNORED_CLASSES,
+    strict_manual: bool = False,
 ) -> list[ParamSpec]:
-    """Infer parameters from `<type-ref> <var>`, `<var> (<type>)`, `<Container> of <Elem>`, or `<var>`-name phrases in a header `<p>`."""
+    """Infer parameters from `<var> (<type>)`, `<Container> of <Elem>`, `from <K> to <V>`, or `<var>`-name phrases in a header `<p>`."""
+    header_tokens = _slice_header_param_tokens(tokens)
     params: list[ParamSpec] = []
+    type_vars: list[str] = []
     seen: set[str] = set()
-    var_indices = [i for i, token in enumerate(tokens) if token.kind == "var"]
+    var_indices = [i for i, token in enumerate(header_tokens) if token.kind == "var"]
     if not var_indices and header_el is not None:
         # Handle `<var>` nested inside `<dfn>` (e.g. `To <dfn>split <var>input</var> (a <a>string</a>) on ...</dfn>:`)
         for dfn_el in find_all(header_el, "dfn", ignored_classes):
@@ -8966,9 +9148,11 @@ def _infer_params_from_tokens(
                 state_type=state_type,
                 header_el=None,
                 ignored_classes=ignored_classes,
+                strict_manual=strict_manual,
             ):
-                if param.name not in seen:
-                    seen.add(param.name)
+                if param.implicit or param.name not in seen:
+                    if not param.implicit:
+                        seen.add(param.name)
                     params.append(param)
         return params
 
@@ -8978,7 +9162,7 @@ def _infer_params_from_tokens(
     for idx in var_indices:
         if idx in skip_var_indices:
             continue
-        token = tokens[idx]
+        token = header_tokens[idx]
         v = sanitize_ident(token.val)
         if v in seen:
             continue
@@ -8989,7 +9173,7 @@ def _infer_params_from_tokens(
         # Collect preceding parameter clause tokens up to previous `<var>` / `<dfn>` / clause separator
         clause_rev: list[Tok] = []
         for j in range(idx - 1, max(-1, idx - 8), -1):
-            prev = tokens[j]
+            prev = header_tokens[j]
             if prev.kind in ("var", "dfn"):
                 break
             if prev.kind == "text":
@@ -9002,18 +9186,18 @@ def _infer_params_from_tokens(
             clause_rev.append(prev)
         clause = list(reversed(clause_rev))
 
-        paren_info = _extract_following_paren_clause(tokens, idx, line)
+        paren_info = _extract_following_paren_clause(header_tokens, idx, line)
         if paren_info is not None:
             inner_tokens, end_idx, tail_after_close_paren = paren_info
             skip_var_indices.update(range(idx + 1, end_idx + 1))
             if not lean_type:
-                paren_type, paren_opt = _resolve_paren_type(inner_tokens, registry, line)
+                paren_type, paren_opt = _resolve_paren_type(inner_tokens, registry, line, type_vars=type_vars)
                 if paren_type:
                     lean_type = paren_type
                     is_opt = paren_opt
             if clause:
                 if not lean_type:
-                    lean_type, clause_opt = _resolve_clause_type(clause, registry, line)
+                    lean_type, clause_opt = _resolve_clause_type(clause, registry, line, type_vars=type_vars)
                     is_opt = is_opt or clause_opt
                 elif any(clause_token.kind == "text" and "optional" in clause_token.val.lower() for clause_token in clause):
                     is_opt = True
@@ -9021,77 +9205,140 @@ def _infer_params_from_tokens(
             after_next_tok_idx = end_idx + 1
         else:
             if not lean_type and clause:
-                lean_type, is_opt = _resolve_clause_type(clause, registry, line)
+                lean_type, is_opt = _resolve_clause_type(clause, registry, line, type_vars=type_vars)
             elif clause:
                 is_opt = any(clause_token.kind == "text" and "optional" in clause_token.val.lower() for clause_token in clause)
-            after_text = tokens[idx + 1].val if (idx + 1 < len(tokens) and tokens[idx + 1].kind == "text") else None
-            after_next_tok_idx = idx + 2
+            # Check for post-var `of <var>Elem</var>` or `from <var>K</var> to <var>V</var>` outside parens (e.g. `An <a>ordered set</a> |set| of |Elem|`)
+            if (
+                lean_type
+                and _type_ctor_arity(lean_type, registry) == 1
+                and idx + 2 < len(header_tokens)
+                and header_tokens[idx + 1].kind == "text"
+                and re.fullmatch(r"\s*of\s*", header_tokens[idx + 1].val, flags=re.I)
+                and header_tokens[idx + 2].kind == "var"
+            ):
+                tv = _record_type_var(header_tokens[idx + 2].val, type_vars, allowed_type_vars=None, line=line)
+                lean_type = f"{lean_type} {tv}"
+                skip_var_indices.add(idx + 2)
+                after_text = header_tokens[idx + 3].val if (idx + 3 < len(header_tokens) and header_tokens[idx + 3].kind == "text") else None
+                after_next_tok_idx = idx + 4
+            else:
+                after_text = header_tokens[idx + 1].val if (idx + 1 < len(header_tokens) and header_tokens[idx + 1].kind == "text") else None
+                after_next_tok_idx = idx + 2
 
         if not lean_type and state_type and "state" in v.lower():
             lean_type = state_type
         if not lean_type:
             lean_type = _resolve_var_name_type(v, registry)
+        if not lean_type and strict_manual:
+            return []
 
-        # Check for `(default X)` / `(default <ref>)` or `with default X` / `with default <ref>`
+        # Omitted single-use `of <var>Elem</var>` on generic collection parameters: synthesize fresh implicit type var(s).
+        if lean_type:
+            bare_arity = _type_ctor_arity(lean_type, registry)
+            if bare_arity == 1:
+                fresh = "Elem"
+                suffix = 2
+                while fresh in type_vars or fresh in seen:
+                    fresh = f"Elem{suffix}"
+                    suffix += 1
+                type_vars.append(fresh)
+                lean_type = f"{lean_type} {fresh}"
+            elif bare_arity == 2:
+                fresh_k, fresh_v = "Key", "Value"
+                suffix = 2
+                while fresh_k in type_vars or fresh_k in seen:
+                    fresh_k = f"Key{suffix}"
+                    suffix += 1
+                suffix = 2
+                while fresh_v in type_vars or fresh_v in seen or fresh_v == fresh_k:
+                    fresh_v = f"Value{suffix}"
+                    suffix += 1
+                type_vars.extend([fresh_k, fresh_v])
+                lean_type = f"{lean_type} {fresh_k} {fresh_v}"
+
+        # Check for `(default ...)` (fail closed per P13) or `with default <val-or-expr>`
         default_val: str | None = None
         if after_text is not None:
-            def_match = re.match(r"^\s*\(\s*default\s+([^)]+)\)", after_text, flags=re.I)
-            if def_match:
-                raw_def = def_match.group(1).strip().lower()
-                if raw_def == "null":
-                    default_val = "none"
-                    lean_type = _wrap_option_type(lean_type)
-                elif raw_def in ("true", "false") or raw_def.isdigit():
-                    default_val = raw_def
-                elif raw_def == "the empty string":
-                    default_val = '""'
-                elif raw_def in ("« »", "«»"):
-                    default_val = "[]"
-                is_opt = True
-            elif (
-                re.match(r"^\s*\(\s*default\s*$", after_text, flags=re.I)
-                and after_next_tok_idx < len(tokens)
-                and tokens[after_next_tok_idx].kind == "ref"
-            ):
-                def_rs = registry.resolve_token(tokens[after_next_tok_idx], line, required=False)
-                if def_rs is not None:
-                    default_val = registry.ref_for_lean(def_rs)
-                    is_opt = True
-            else:
-                with_def_match = re.match(r"^\s*with\s+default\b(?:\s+(.*))?$", after_text, flags=re.I)
-                if with_def_match:
-                    raw_after = (with_def_match.group(1) or "").strip()
-                    if not raw_after:
-                        if after_next_tok_idx < len(tokens) and tokens[after_next_tok_idx].kind == "ref":
-                            def_rs = registry.resolve_token(tokens[after_next_tok_idx], line, required=False)
-                            if def_rs is not None:
-                                default_val = registry.ref_for_lean(def_rs)
+            if re.match(r"^\s*\(\s*default\b", after_text, flags=re.I):
+                raise CompileError(
+                    f"Unsupported `(default ...)` syntax for parameter `<var>{token.val}</var>`; use `with default ...`.",
+                    line=line,
+                )
+            with_def_match = re.match(r"^\s*with\s+default\b(?:\s+(.*))?$", after_text, flags=re.I)
+            if with_def_match:
+                raw_after = (with_def_match.group(1) or "").strip()
+                if not raw_after:
+                    # Collect expression tokens after `with default` up to the next `,`, `;`, `:`, `.`, or `and`/`or`.
+                    def_tokens: list[Tok] = []
+                    k = after_next_tok_idx
+                    while k < len(header_tokens):
+                        cur_tok = header_tokens[k]
+                        if cur_tok.kind == "text":
+                            stop_m = re.search(r"[,;:.]|\b(?:and|or)\b", cur_tok.val, flags=re.I)
+                            if stop_m is not None:
+                                pre_stop = cur_tok.val[: stop_m.start()].strip()
+                                if pre_stop:
+                                    def_tokens.append(Tok("text", pre_stop))
+                                break
+                            def_tokens.append(cur_tok)
+                        else:
+                            def_tokens.append(cur_tok)
+                        k += 1
+                    skip_var_indices.update(range(after_next_tok_idx, k))
+                    if len(def_tokens) == 1 and def_tokens[0].kind == "ref":
+                        def_rs = registry.resolve_token(def_tokens[0], line, required=False)
+                        if def_rs is not None:
+                            default_val = registry.ref_for_lean(def_rs)
+                            is_opt = True
+                    elif def_tokens:
+                        def_env: dict[str, str] = {}
+                        for prev_param in params:
+                            def_env[prev_param.name] = prev_param.name
+                            def_env[f"_ty_{prev_param.name}"] = prev_param.type
+                        expr_comp = ExprCompiler(registry, "")
+                        try:
+                            compiled_def = expr_comp.compile_expr(def_tokens, def_env, line)
+                            if compiled_def:
+                                default_val = compiled_def
                                 is_opt = True
-                        if default_val is None:
-                            raise CompileError(
-                                f"Unsupported `with default` value for parameter `<var>{token.val}</var>`.",
-                                line=line,
-                            )
-                    elif re.match(rf"^null{with_def_lit_tail}", raw_after, flags=re.I):
-                        default_val = "none"
-                        lean_type = _wrap_option_type(lean_type)
-                        is_opt = True
-                    elif (lit_match := re.match(rf"^(true|false|\d+){with_def_lit_tail}", raw_after, flags=re.I)) is not None:
-                        default_val = lit_match.group(1).lower()
-                        is_opt = True
-                    elif re.match(rf"^the\s+empty\s+string{with_def_lit_tail}", raw_after, flags=re.I):
-                        default_val = '""'
-                        is_opt = True
-                    elif re.match(rf"^«\s*»{with_def_lit_tail}", raw_after):
-                        default_val = "[]"
-                        is_opt = True
-                    else:
+                        except CompileError:
+                            default_val = None
+                    if default_val is None:
                         raise CompileError(
-                            f"Unsupported `with default` value for parameter `<var>{token.val}</var>`: {raw_after!r}",
+                            f"Unsupported `with default` value for parameter `<var>{token.val}</var>`.",
                             line=line,
                         )
+                elif re.match(rf"^null{with_def_lit_tail}", raw_after, flags=re.I):
+                    default_val = "none"
+                    lean_type = _wrap_option_type(lean_type)
+                    is_opt = True
+                elif (lit_match := re.match(rf"^(true|false|\d+){with_def_lit_tail}", raw_after, flags=re.I)) is not None:
+                    default_val = lit_match.group(1).lower()
+                    is_opt = True
+                elif re.match(rf"^the\s+empty\s+string{with_def_lit_tail}", raw_after, flags=re.I):
+                    default_val = '""'
+                    is_opt = True
+                elif re.match(rf"^«\s*»{with_def_lit_tail}", raw_after):
+                    default_val = "[]"
+                    is_opt = True
+                else:
+                    raise CompileError(
+                        f"Unsupported `with default` value for parameter `<var>{token.val}</var>`: {raw_after!r}",
+                        line=line,
+                    )
         if is_opt and default_val is None and lean_type and not lean_type.startswith("Option "):
             lean_type = _wrap_option_type(lean_type)
             default_val = "none"
         params.append(ParamSpec(name=v, type=lean_type or "String", default=default_val, optional=is_opt))
-    return params
+
+    # Fail closed on shadowed type variables (a type variable colliding with an explicit parameter name).
+    explicit_names = {p.name for p in params}
+    for tv in type_vars:
+        if tv in explicit_names:
+            raise CompileError(
+                f"Type variable `{tv}` shadows explicit parameter `{tv}`.",
+                line=line,
+            )
+    implicit_params = [ParamSpec(name=tv, type="Type", implicit=True) for tv in type_vars]
+    return implicit_params + params

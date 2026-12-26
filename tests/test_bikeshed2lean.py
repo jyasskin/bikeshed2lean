@@ -7356,5 +7356,141 @@ end SynthV9
         self.assertGreater(ctx3.exception.line, 0)
 
 
+class TestWave3aHeadersAndPolymorphism(unittest.TestCase):
+    """Wave 3a tests: P13, P11, P12a, P08 (`continue`), and P10 Part 2."""
+
+    def test_continue_keyword_escaped(self) -> None:
+        from b2l.dom import LEAN_KEYWORDS, sanitize_ident
+
+        self.assertIn("continue", LEAN_KEYWORDS)
+        self.assertEqual(sanitize_ident("continue"), "continue_")
+
+    def test_p13_nonnegative_integer_and_fail_closed_default_paren(self) -> None:
+        bs_source = make_spec(
+            """
+<section id="s-p13" lean>
+<h2>P13 Headers</h2>
+<div algorithm>
+<p>To <dfn export id="op-add-one">add one</dfn>, given <var>n</var> (a nonnegative integer) with default 0, run these steps, which return a nonnegative integer:</p>
+<ol><li>Return <var>n</var> + 1.</li></ol>
+</div>
+</section>
+""",
+            shortname="p13-ok",
+            extra_meta="Lean-Namespace: SynthP13\n",
+        )
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="p13-ok.bs")
+        self.assertIn("def addOne (n : Nat := 0) : Nat", lean_code)
+
+        bad_paren_default = make_spec(
+            """
+<section id="s-p13-bad" lean>
+<h2>Bad Default Paren</h2>
+<div algorithm>
+<p>To <dfn export id="op-bad-def">bad def</dfn>, given <var>n</var> (a nonnegative integer) (default 0), run these steps, which return a nonnegative integer:</p>
+<ol><li>Return <var>n</var>.</li></ol>
+</div>
+</section>
+""",
+            shortname="p13-bad",
+            extra_meta="Lean-Namespace: SynthP13Bad\n",
+        )
+        with self.assertRaises(CompileError) as ctx:
+            compile_spec_text(bad_paren_default, source_name="p13-bad.bs")
+        self.assertIn("with default", str(ctx.exception))
+
+    def test_p11_return_clauses_and_fail_closed_checks(self) -> None:
+        # 1. `They return <T>:` with colon fails closed.
+        bad_colon = make_spec(
+            """
+<section id="s-p11-colon" lean>
+<h2>Bad Colon</h2>
+<div algorithm>
+<p>To <dfn export id="op-bad-colon">bad colon</dfn>, given <var>n</var> (a nonnegative integer), run these steps. They return a nonnegative integer:</p>
+<ol><li>Return <var>n</var>.</li></ol>
+</div>
+</section>
+""",
+            shortname="p11-colon",
+            extra_meta="Lean-Namespace: SynthP11Colon\n",
+        )
+        with self.assertRaises(CompileError) as ctx1:
+            compile_spec_text(bad_colon, source_name="p11-colon.bs")
+        self.assertIn("period", str(ctx1.exception))
+
+        # 2. Untyped bare container return `They return a <a>bag</a>.` fails closed.
+        bad_bare_ret = make_spec(
+            """
+<section id="s-p11-bare" lean>
+<h2>Bad Bare Ret</h2>
+<p>A <dfn export id="type-bag" lean-manual="List">bag</dfn> is a list.</p>
+<div algorithm>
+<p>To <dfn export id="op-bare-ret">bare ret</dfn>, given <var>xs</var> (a <a>bag</a> of <var>Elem</var>), run these steps. They return a <a>bag</a>.</p>
+<ol><li>Return <var>xs</var>.</li></ol>
+</div>
+</section>
+""",
+            shortname="p11-bare",
+            extra_meta="Lean-Namespace: SynthP11Bare\n",
+        )
+        with self.assertRaises(CompileError) as ctx2:
+            compile_spec_text(bad_bare_ret, source_name="p11-bare.bs")
+        self.assertIn("bare container", str(ctx2.exception))
+
+        # 3. Option B: Undeclared mutation fails closed even under `Lean-Aliasing: no-aliasing`.
+        bad_mut = make_spec(
+            """
+<section id="s-p11-mut" lean>
+<h2>Undeclared Mutation</h2>
+<p>To <dfn export id="op-bump" lean-manual="Nat.succ" lean-effect="mut-pos">bump</dfn> <var>pos</var> (a nonnegative integer).</p>
+<div algorithm>
+<p>To <dfn export id="op-undecl-mut">undecl mut</dfn>, given <var>pos</var> (a nonnegative integer), run these steps:</p>
+<ol><li>Increase <var>pos</var> by 1.</li></ol>
+</div>
+</section>
+""",
+            shortname="p11-mut",
+            extra_meta="Lean-Namespace: SynthP11Mut\n",
+        )
+        with self.assertRaises(CompileError) as ctx3:
+            compile_spec_text(bad_mut, source_name="p11-mut.bs")
+        self.assertIn("mutates a parameter in place", str(ctx3.exception))
+
+    def test_p12a_prose_type_vars_typeclasses_and_p10_manual_inference(self) -> None:
+        bs_source = make_spec(
+            """
+<section id="s-p12a" lean>
+<h2>P12a Polymorphism</h2>
+<p>A <dfn export id="type-bag" lean-manual="List">bag</dfn> is a list.</p>
+<p>A <dfn export id="type-table" lean-manual="MapTable" lean-type="Type → Type → Type">table</dfn> is a map.</p>
+
+<p>To <dfn export for=bag id="bag-size" lean-manual="List.length">size</dfn> <var>bag</var> (a <a>bag</a>), return a nonnegative integer.</p>
+<p>To <dfn export for=bag id="bag-push" lean-manual="List.cons" lean-effect="mut-self">push</dfn> <var>item</var> (a value of type <var>Elem</var>) to <var>bag</var> (a <a>bag</a> of <var>Elem</var>).</p>
+<p lean-needs-equality="Key">To <dfn export for=table id="table-lookup" lean-manual="Table.lookup">lookup</dfn> <var>key</var> (a value of type <var>Key</var>) in <var>tbl</var> (a <a>table</a> from <var>Key</var> to <var>Value</var>). They return nothing or a value of type <var>Value</var>.</p>
+<div algorithm lean-needs-inhabited="Elem">
+<p>To <dfn export id="op-id-bag">id bag</dfn>, given <var>xs</var> (a <a>bag</a> of <var>Elem</var>), run these steps, which return a <a>bag</a> of <var>Elem</var>:</p>
+<ol><li>Return <var>xs</var>.</li></ol>
+</div>
+</section>
+""",
+            shortname="p12a-ok",
+            extra_meta="Lean-Namespace: SynthP12a\n",
+        )
+        lean_code, manifest, _ = compile_spec_text(bs_source, source_name="p12a-ok.bs")
+        syms = manifest["symbols"]
+        # Omitted single-use `of <var>Elem</var>` + P10 Part 2 manual `<p>` inference
+        self.assertEqual(syms["bag-size"]["return_type"], "Nat")
+        self.assertEqual([p["name"] for p in syms["bag-size"]["params"]], ["Elem", "bag"])
+        self.assertEqual(syms["bag-size"]["params"][1]["type"], "List Elem")
+        # `mut-self` receiver-first reordering (`push item to bag` -> `(bag : List Elem) (item : Elem)`)
+        self.assertEqual([p["name"] for p in syms["bag-push"]["params"]], ["Elem", "bag", "item"])
+        self.assertEqual(syms["bag-push"]["return_type"], "List Elem")
+        # `from Key to Value` + `lean-needs-equality="Key"` + `nothing or a value of type Value`
+        self.assertEqual(syms["table-lookup"]["return_type"], "Option Value")
+        self.assertIn("BEq Key", [p["type"] for p in syms["table-lookup"]["params"] if p.get("instance")])
+        # `lean-needs-inhabited="Elem"` on compiled algorithm
+        self.assertIn("def idBag {Elem : Type} [Inhabited Elem] (xs : List Elem) : List Elem", lean_code)
+
+
 if __name__ == "__main__":
     unittest.main()

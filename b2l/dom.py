@@ -45,7 +45,7 @@ HEADING_LEVELS: dict[str, int] = {"h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 # Lean 4.36 reserved keywords (including `let rec` and notation keywords) that cannot be used as bare binder names.
 LEAN_KEYWORDS: frozenset[str] = frozenset(
     {
-        "abbrev", "axiom", "by", "class", "def", "deriving", "do", "else", "end",
+        "abbrev", "axiom", "by", "class", "continue", "def", "deriving", "do", "else", "end",
         "example", "extends", "for", "from", "fun", "have", "if", "import", "in",
         "inductive", "infix", "infixl", "infixr", "instance", "lemma", "let", "match",
         "mut", "namespace", "nomatch", "opaque", "open", "partial", "postfix", "prefix",
@@ -663,6 +663,8 @@ class ActiveScope:
     context_params: str | None = None
     elem_type: str | None = None
     params: str | None = None
+    needs_equality: str | None = None
+    needs_inhabited: str | None = None
 
     def child_from(self, el: Element) -> ActiveScope:
         if el_has_attr(el, "data-lean-ignore"):
@@ -677,6 +679,8 @@ class ActiveScope:
         alias_attr = el_attr(el, "data-lean-aliasing")
         context_attr = el_attr(el, "data-lean-context-params")
         ty_attr = el_attr(el, "data-lean-type")
+        eq_attr = el_attr(el, "data-lean-needs-equality")
+        inh_attr = el_attr(el, "data-lean-needs-inhabited")
         return ActiveScope(
             opted_in=self.opted_in or has_lean,
             ignored=self.ignored and not has_lean,
@@ -686,6 +690,8 @@ class ActiveScope:
             context_params=context_attr if context_attr is not None else self.context_params,
             elem_type=ty_attr if ty_attr is not None else self.elem_type,
             params=new_params,
+            needs_equality=eq_attr if eq_attr is not None else self.needs_equality,
+            needs_inhabited=inh_attr if inh_attr is not None else self.needs_inhabited,
         )
 
 

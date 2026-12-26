@@ -647,7 +647,7 @@ def _infer_type_from_tokens(
         return "UInt32", mentions_null
     if re.search(r"\b8-bit\s+unsigned\s+integer\b|\bbyte\b", text):
         return "UInt8", mentions_null
-    if re.search(r"\b(?:integer|number)\b", text):
+    if re.search(r"\bnon-?negative\s+integer\b", text):
         return "Nat", mentions_null
     if re.search(r"\bboolean\b", text):
         return "Bool", mentions_null
@@ -997,7 +997,7 @@ def infer_field_spec(
                     base_type = registry.ref_for_lean(ref_symbol)
                     break
         if base_type is None:
-            if re.search(r"\b(?:a\s+)?number\b", sent1_text):
+            if re.search(r"\b(?:a\s+)?non-?negative\s+integer\b", sent1_text):
                 base_type = "Nat"
             elif re.search(r"\b(?:a\s+)?byte\b", sent1_text):
                 base_type = "UInt8"
@@ -1220,7 +1220,7 @@ def _resolve_sum_payload_type(
             base_type = "String"
         elif re.search(r"\bbytes?\b", text_lower):
             base_type = "UInt8"
-        elif re.search(r"\b(?:integers?|numbers?)\b", text_lower):
+        elif re.search(r"\bnon-?negative\s+integers?\b", text_lower):
             base_type = "Nat"
     if base_type is None:
         return None, is_list
