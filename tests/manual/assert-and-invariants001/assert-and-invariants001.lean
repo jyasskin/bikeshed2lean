@@ -100,7 +100,7 @@ structure ItemRec where
 def ItemRec.isTagged (value : ItemRec) : Bool :=
   (Bikeshed2Lean.isIdentical (value.tag) ("list"))
 
-/-- Well-formedness invariant for `ItemRec`, compiled from `assert-and-invariants001.bs`:L59 (`#invariant-7c5e9774`). -/
+/-- Well-formedness invariant for `ItemRec`, compiled from `assert-and-invariants001.bs`:L59 (`#inv-tagged-list`). -/
 def ItemRec.Invariant (record : ItemRec) : Prop :=
   (ItemRec.isTagged record = true → ItemPayload.isList record.payload = true)
 

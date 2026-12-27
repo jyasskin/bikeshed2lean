@@ -1,4 +1,4 @@
-"""Spec-agnostic compilation of opted-in `.theorem` blocks to Lean 4 `Challenge.lean` and `comparator.json`."""
+"""Spec-agnostic unified FOL `PropCompiler` for `.theorem` blocks (Challenge.lean / comparator.json) and `P20` Design B' invariants."""
 
 from __future__ import annotations
 
@@ -22,8 +22,11 @@ from .dom import (
     el_line,
     el_text,
     is_ignored,
+    sanitize_ident,
     tokenize_inline,
+    tokens_to_str,
 )
+from .expr import ExprCompiler
 from .symbols import (
     ParamSpec,
     Symbol,
@@ -45,7 +48,7 @@ class CompiledTheorem:
     lean_name: str
     signature: str
     line: int
-    source_kind: str  # "prose" or "signature"
+    source_kind: str  # "prose", "signature", or "auto"
     anchor_id: str
     prose: str
 
@@ -57,53 +60,30 @@ class _WitnessRecord:
     prop_template: str
 
 
-def _lower_first(name: str) -> str:
-    if not name:
-        return name
-    return name[0].lower() + name[1:]
-
-
-def _pred_noun_camel(symbol: Symbol) -> str:
-    """Derive a lowerCamelCase noun phrase from a predicate/set symbol (e.g. 'digit rune' -> 'digitRune')."""
-    if symbol.link_texts:
-        primary = symbol.link_texts[0].strip()
-        if primary.lower().startswith("is ") and len(primary) > 3:
-            primary = primary[3:].strip()
-        derived = bs_lean.deriveLeanName(primary, "const")
-        if derived and derived != "unnamed":
-            return derived
-    stem = symbol.local_name
-    if stem.startswith("is") and len(stem) > 2 and stem[2].isupper():
-        stem = stem[2:]
-    leading_match = re.match(r"^([A-Z]+)([A-Z][a-z].*)$", stem)
-    if leading_match:
-        return leading_match.group(1).lower() + leading_match.group(2)
-    if stem.isupper():
-        return stem.lower()
-    return _lower_first(stem)
-
-
-def _pluralize_noun(noun: str) -> str:
-    return noun if noun.endswith("s") else f"{noun}s"
-
-
-def _var_for_type(lean_type: str) -> str:
-    leaf = lean_type.strip().split(".")[-1]
-    if leaf == "String":
-        return "input"
-    if leaf == "Char":
-        return "char"
-    if leaf == "UInt8":
-        return "byte"
-    if leaf == "Nat":
-        return "count"
-    return "value"
-
-
 def _strip_namespace_prefix(name: str, namespace: str | None) -> str:
     s = name.strip()
     if namespace and s.startswith(namespace + "."):
         return s[len(namespace) + 1 :]
+    return s
+
+
+def _strip_outer_parens(expr: str) -> str:
+    """Strip balanced outer parentheses from a Lean expression."""
+    s = expr.strip()
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        balanced = True
+        for idx, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx < len(s) - 1:
+                    balanced = False
+                    break
+        if not balanced:
+            break
+        s = s[1:-1].strip()
     return s
 
 
@@ -270,22 +250,34 @@ def _is_refined_type_of(lean_type: str, pred_symbol: Symbol, registry: SymbolReg
     return candidate is not None and candidate.lean_name == pred_symbol.lean_name
 
 
-def _needs_val_unwrap(expr_type: str, pred_symbol: Symbol, registry: SymbolRegistry) -> bool:
-    """Return True if `expr_ty` is a refinement struct whose `.val` matches `pred_sym`'s carrier."""
-    if not expr_type:
-        return False
-    ref_symbol = registry.find_refined_type(expr_type)
-    if ref_symbol is None:
-        return False
-    carrier = _pred_carrier_type(pred_symbol)
-    ref_carrier = _pred_carrier_type(ref_symbol)
-    return carrier == ref_carrier
-
-
 def _normalize_prop_template(prop: str, var_name: str) -> str:
     """Normalize a single-variable proposition for structural witness lookup."""
     s = re.sub(rf"\b{re.escape(var_name)}\b", "_ARG_", prop)
     return re.sub(r"\s+", " ", s).strip()
+
+
+def _clean_binder_name(name: str) -> str:
+    cleaned = name.lstrip("_")
+    return cleaned or "precondition"
+
+
+def _binders_without_defaults(params: Sequence[ParamSpec]) -> tuple[list[str], list[str]]:
+    """Render explicit binders without defaults, stripping leading `_` and updating dependent type refs."""
+    renames: dict[str, str] = {}
+    binders: list[str] = []
+    arg_names: list[str] = []
+    for param in params:
+        if param.implicit or param.instance:
+            continue
+        name = _clean_binder_name(param.name)
+        lean_type = param.type
+        for old_name, new_name in renames.items():
+            lean_type = re.sub(rf"\b{re.escape(old_name)}\b", new_name, lean_type)
+        if name != param.name:
+            renames[param.name] = name
+        binders.append(f"({name} : {lean_type})")
+        arg_names.append(name)
+    return binders, arg_names
 
 
 def _split_sentences(tokens: list[Tok]) -> list[list[Tok]]:
@@ -293,7 +285,6 @@ def _split_sentences(tokens: list[Tok]) -> list[list[Tok]]:
     sentences: list[list[Tok]] = []
     cur: list[Tok] = []
     paren_depth = 0
-
     for token in tokens:
         if token.kind != "text":
             cur.append(token)
@@ -323,225 +314,1024 @@ def _split_sentences(tokens: list[Tok]) -> list[list[Tok]]:
         tail = text[start:].strip()
         if tail:
             cur.append(Tok("text", tail))
-
     if cur:
         sentences.append(cur)
     return sentences
 
 
-def _tag_sentence(
-    tokens: list[Tok],
-    registry: SymbolRegistry,
-    line: int,
-) -> tuple[str, list[tuple[Tok, Symbol | None]], list[str]]:
-    """Convert `toks` into placeholder-tagged text (`@R0@`, `@V0@`) plus lookup tables."""
-    parts: list[str] = []
-    refs: list[tuple[Tok, Symbol | None]] = []
-    vars_list: list[str] = []
+def _strip_outer_punctuation(tokens: list[Tok]) -> list[Tok]:
+    out = [Tok(t.kind, t.val, dict(t.meta)) for t in tokens]
+    while out and out[0].kind == "text":
+        cleaned = out[0].val.lstrip(" ,;:.")
+        if cleaned:
+            out[0] = Tok("text", cleaned)
+            break
+        out.pop(0)
+    while out and out[-1].kind == "text":
+        cleaned = out[-1].val.rstrip(" ,;:.")
+        if cleaned:
+            out[-1] = Tok("text", cleaned)
+            break
+        out.pop()
+    return out
+
+
+def _split_top_level_regex(tokens: list[Tok], pat: re.Pattern[str], *, maxsplit: int = 0) -> list[list[Tok]]:
+    """Split `tokens` at depth-0 matches of `pat` in `text` tokens."""
+    parts: list[list[Tok]] = []
+    cur: list[Tok] = []
+    depth = 0
+    splits_done = 0
     for token in tokens:
-        if token.kind == "ref":
-            idx = len(refs)
-            symbol = registry.resolve_token(token, line, required=False)
-            refs.append((token, symbol))
-            parts.append(f"@R{idx}@")
-        elif token.kind == "var":
-            idx = len(vars_list)
-            vars_list.append(token.val)
-            parts.append(f"@V{idx}@")
-        elif token.kind == "code":
-            parts.append(f"`{token.val}`")
-        else:
-            parts.append(token.val)
-    text = re.sub(r"\s+", " ", " ".join(parts)).strip()
-    # Normalize spaces before punctuation (e.g. `@R0@ ,` -> `@R0@,`).
-    text = re.sub(r"\s+([,.;:)])", r"\1", text)
-    text = re.sub(r"\(\s+", "(", text)
-    # Strip trailing sentence/clause punctuation and leading discourse connectors.
-    text = text.rstrip(".,;").strip()
-    text = re.sub(
-        r"^(?:furthermore|moreover|additionally|in addition|also)\s*,?\s+",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    )
-    return text, refs, vars_list
-
-
-def _require_ref(
-    refs: list[tuple[Tok, Symbol | None]],
-    idx: int,
-    *,
-    role: str,
-    source_name: str,
-    line: int,
-) -> Symbol:
-    token, symbol = refs[idx]
-    if symbol is None:
-        raise CompileError(
-            f"Unresolved {role} link '{token.val}' (href='{token.href}') inside opted-in theorem.",
-            source=source_name,
-            line=line,
-        )
-    return symbol
-
-
-def _require_predicate(symbol: Symbol, *, source_name: str, line: int) -> None:
-    if symbol.kind not in ("predicate", "set"):
-        raise CompileError(
-            f"Theorem expected a predicate/set symbol, but '{symbol.lean_name}' has kind '{symbol.kind}'.",
-            source=source_name,
-            line=line,
-        )
-
-
-def _require_callable(symbol: Symbol, *, source_name: str, line: int) -> None:
-    if symbol.kind not in ("algorithm", "state-machine", "predicate", "set", "lookup-table"):
-        raise CompileError(
-            f"Theorem expected a callable symbol, but '{symbol.lean_name}' has kind '{symbol.kind}'.",
-            source=source_name,
-            line=line,
-        )
-
-
-def _clean_binder_name(name: str) -> str:
-    cleaned = name.lstrip("_")
-    return cleaned or "precondition"
-
-
-def _binders_without_defaults(params: Sequence[ParamSpec]) -> tuple[list[str], list[str]]:
-    """Render explicit binders without defaults, stripping leading `_` and updating dependent type refs."""
-    renames: dict[str, str] = {}
-    binders: list[str] = []
-    arg_names: list[str] = []
-    for param in params:
-        if param.implicit or param.instance:
+        if token.kind != "text":
+            cur.append(token)
             continue
-        name = _clean_binder_name(param.name)
-        lean_type = param.type
-        for old_name, new_name in renames.items():
-            lean_type = re.sub(rf"\b{re.escape(old_name)}\b", new_name, lean_type)
-        if name != param.name:
-            renames[param.name] = name
-        binders.append(f"({name} : {lean_type})")
-        arg_names.append(name)
-    return binders, arg_names
+        text = token.val
+        pos = 0
+        i = 0
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if ch in ("(", "«"):
+                depth += 1
+                i += 1
+                continue
+            if ch in (")", "»"):
+                depth = max(0, depth - 1)
+                i += 1
+                continue
+            if depth == 0 and (maxsplit == 0 or splits_done < maxsplit):
+                m = pat.match(text, i)
+                if m:
+                    pre = text[pos:i].strip()
+                    if pre:
+                        cur.append(Tok("text", pre))
+                    parts.append(cur)
+                    cur = []
+                    splits_done += 1
+                    i = m.end()
+                    pos = i
+                    continue
+            i += 1
+        tail = text[pos:].strip()
+        if tail:
+            cur.append(Tok("text", tail))
+    if cur or parts:
+        parts.append(cur)
+    return parts
 
 
-# Pattern 1: Subtype containment (`Every <a>A</a> is a(n) <a>B</a>`)
-_RE_SUBTYPE = re.compile(
-    r"^every\s+@R(\d+)@\s+is\s+(?:also\s+)?(?:an?\s+)?@R(\d+)@$",
-    re.IGNORECASE,
-)
-
-# Pattern 2: Input-refinement return preservation (`Applying <a>f</a> to a(n)/any <a>A</a> [on any <a>D</a>] returns ...`)
-_RE_APPLYING = re.compile(
-    r"^applying\s+@R(?P<fn_r>\d+)@\s+"
-    r"to\s+(?:an?|any)\s+@R(?P<in_r>\d+)@"
-    r"(?:\s+on\s+any\s+(?:[A-Za-z-]+\s+)?@R(?P<extra_r>\d+)@)?\s+"
-    r"returns\s+(?P<ret>.+)$",
-    re.IGNORECASE,
-)
-_RE_RETURN_ALL = re.compile(
-    r"^(?:an?\s+)?@R(\d+)@\s+whose\s+(?:@R\d+@|[A-Za-z]+)\s+(?:are|is)\s+all\s+@R(\d+)@$",
-    re.IGNORECASE,
-)
-_RE_RETURN_LIST = re.compile(
-    r"^(?:an?\s+)?(?:@R(\d+)@|list)\s+of\s+@R(\d+)@s?$",
-    re.IGNORECASE,
-)
-_RE_RETURN_PREDICATE = re.compile(r"^(?:an?\s+)?@R(\d+)@$", re.IGNORECASE)
-
-# Pattern 3a: Precondition-guarded return preservation
-_RE_PRECONDITION = re.compile(
-    r"^whenever\s+the\s+precondition\s+of\s+@R(?P<fn_r>\d+)@\s+holds"
-    r"(?:\s*\((?:[^()]*|\([^()]*\))*\))?\s*,\s*"
-    r"(?:the\s+result\s+is\s+always|@R\d+@\s+always\s+returns?)\s+"
-    r"(?:an?\s+)?@R(?P<ret_r>\d+)@$",
-    re.IGNORECASE,
-)
-
-# Pattern 3b: Unconditional return preservation (`[For any <a>T</a>,] [the] <a>f</a> [(for any/all ...)] always returns a(n) <a>B</a>`)
-_RE_ALWAYS_RETURNS = re.compile(
-    r"^(?:for\s+any\s+@R\d+@\s*,\s*)?(?:the\s+)?"
-    r"@R(?P<fn_r>\d+)@"
-    r"(?:\s*\((?P<paren>for\s+(?:any|all)\s+[^()]*)\))?\s+"
-    r"always\s+returns?\s+(?:an?\s+)?@R(?P<ret_r>\d+)@$",
-    re.IGNORECASE,
-)
-_RE_CONDITIONAL_OR_EXCLUSION_WORD = re.compile(
-    r"\b(?:when|if|unless|with|without|not|only|except|given|where)\b",
-    re.IGNORECASE,
-)
-
-# Pattern 4: Single-direction left inverse
-_RE_LEFT_INVERSE_A = re.compile(
-    r"^@R(\d+)@\s+is\s+a\s+left\s+inverse\s+of\s+@R(\d+)@(?:\s+on\s+(?:(?:any|all)\s+)?.+)?$",
-    re.IGNORECASE,
-)
-_RE_LEFT_INVERSE_B = re.compile(
-    r"^@R(\d+)@\s+the\s+@R(\d+)@\s+of\s+(?:any|an?)\s+@R\d+@"
-    r"(?:\s+whose\s+(?:@R\d+@|[A-Za-z]+)\s+(?:are|is)\s+all\s+@R(?P<qual_pred>\d+)@)?\s+"
-    r"returns\s+that\s+@R\d+@$",
-    re.IGNORECASE,
-)
-_RE_LEFT_INVERSE_C = re.compile(
-    r"^(?:for\s+any\s+[^,]*?@V(?P<v0>\d+)@(?:\s*\((?:[^()]*|\([^()]*\))*\))?\s*,\s*)?"
-    r"@R(?P<outer>\d+)@\s+applied\s+to\s+the\s+result\s+of\s+@R(?P<inner>\d+)@\s+"
-    r"on\s+@V(?P<v1>\d+)@\s+returns\s+@V(?P<v2>\d+)@$",
-    re.IGNORECASE,
-)
-
-# Pattern 5: Zero-error grammar equivalence
-_RE_ZERO_ERROR_EQUIV = re.compile(
-    r"^(?:for\s+any\s+@R(?P<in_r>\d+)@\s*,\s*)?"
-    r"(?:running\s+)?(?:the\s+)?@R(?P<parser_r>\d+)@"
-    r"(?P<flags>(?:\s+with\s+(?:@V\d+@|`[^`]+`|[A-Za-z_][A-Za-z0-9_']*)\s+set\s+to\s+(?:true|false))*)?\s+"
-    r"succeeds\s+with\s+no\s+(?:@R\d+@|(?:[A-Za-z-]+\s+)?errors?)\s+"
-    r"if\s+and\s+only\s+if\s+the\s+input\s+is\s+"
-    r"(?P<empty>the\s+empty\s+string\s+or\s+)?(?:an?\s+)?@R(?P<gram_r>\d+)@"
-    r"(?P<unique>(?:\s*,?\s*\(?\s*and\s+every\s+(?:non-empty\s+)?such\s+input\s+has\s+a\s+unique\s+(?:grammar\s+)?derivation\s*\)?)?)$",
-    re.IGNORECASE,
-)
-_RE_FLAG_BINDING = re.compile(
-    r"with\s+(?:@V(?P<v>\d+)@|`(?P<code>[^`]+)`|(?P<word>[A-Za-z_][A-Za-z0-9_']*))\s+set\s+to\s+(?P<val>true|false)",
-    re.IGNORECASE,
-)
+def _parse_tree_type_name(grammar_sym: Symbol, registry: SymbolRegistry) -> str:
+    """Derive `<Base>ParseTree` from a grammar `<dfn>` (e.g. `ValidWidgetString` -> `ValidWidgetParseTree`)."""
+    raw = registry.ref_for_lean(grammar_sym)
+    parts = raw.rsplit(".", 1)
+    prefix = (parts[0] + ".") if len(parts) == 2 else ""
+    leaf = parts[-1]
+    if leaf.endswith("String") and len(leaf) > len("String"):
+        return f"{prefix}{leaf[:-len('String')]}ParseTree"
+    return f"{prefix}{leaf}ParseTree"
 
 
-def _match_param_name(raw: str, params: Sequence[ParamSpec]) -> ParamSpec | None:
-    norm = re.sub(r"[^a-z0-9]", "", raw.lower())
-    for param in params:
-        if param.name.lower() == raw.lower() or re.sub(r"[^a-z0-9]", "", param.name.lower()) == norm:
-            return param
+def _project_invariant_hyp(
+    registry: SymbolRegistry,
+    have_inv_name: str,
+    want_inv_name: str,
+    hyp_expr: str,
+) -> str | None:
+    """Walk `inv_clause_deps` to project a superset invariant hypothesis via `.1` / `.2` (`P19`)."""
+    have_leaf = have_inv_name.split(".")[-1]
+    want_leaf = want_inv_name.split(".")[-1]
+    if have_leaf == want_leaf:
+        return hyp_expr
+    sym = registry.find_by_type_name(have_inv_name) or registry.by_local_name.get(have_leaf)
+    if sym is None:
+        return None
+    meta = sym.unit_meta or {}
+    deps = meta.get("inv_clause_deps") or []
+    total = int(meta.get("inv_clause_count") or 0)
+    for clause_idx, dep_name in deps:
+        # Lean right-associative conjunction `C0 ∧ (C1 ∧ C2)`: clause `i` is `.2^i.1` (or `.2^i` if last)
+        proj = hyp_expr
+        for _ in range(int(clause_idx)):
+            proj = f"{proj}.2"
+        if total == 0 or int(clause_idx) < total - 1:
+            proj = f"{proj}.1"
+        sub = _project_invariant_hyp(registry, dep_name, want_inv_name, proj)
+        if sub is not None:
+            return sub
     return None
 
 
-def _compile_prose_sentence(
-    tokens: list[Tok],
-    registry: SymbolRegistry,
-    *,
-    source_name: str,
-    line: int,
-    namespace: str | None,
-    explicit_name: str | None,
-    witnesses: list[_WitnessRecord],
-    anchor_id: str,
-    prose: str,
-) -> CompiledTheorem:
-    tagged, refs, vars_list = _tag_sentence(tokens, registry, line)
-    if not tagged:
+@dataclass
+class _BinderInfo:
+    var_name: str
+    lean_var: str
+    lean_type: str
+    pred_sym: Symbol | None = None
+    grammar_sym: Symbol | None = None
+    refined_sym: Symbol | None = None
+    extra_hyp: str | None = None
+
+
+class PropCompiler:
+    """Unified first-order logic (`Prop`) compiler shared by `.theorem` blocks and `P20` Design B' invariants."""
+
+    def __init__(
+        self,
+        registry: SymbolRegistry,
+        source_name: str,
+        *,
+        witnesses: list[_WitnessRecord] | None = None,
+    ) -> None:
+        self.registry = registry
+        self.source = source_name
+        self.expr = ExprCompiler(registry, source_name)
+        self.witnesses: list[_WitnessRecord] = witnesses if witnesses is not None else []
+        self.used_invariants: list[str] = []
+
+    def resolve_type_phrase(
+        self,
+        tokens: list[Tok],
+        line: int,
+    ) -> tuple[str, Symbol | None, Symbol | None, Symbol | None]:
+        """Resolve a prose type phrase into `(lean_type, pred_sym, grammar_sym, refined_sym)`."""
+        clean = _strip_outer_punctuation(tokens)
+        if not clean:
+            raise CompileError("Empty type annotation in proposition binder.", source=self.source, line=line)
+        plain = " ".join(t.val.lower() for t in clean if t.kind == "text").strip()
+        refs = [t for t in clean if t.kind == "ref"]
+
+        # `null or a <T>` / `<T> or null` -> `Option <T>`
+        if re.match(r"^(?:either\s+)?null\s+or\b", plain):
+            rest = _split_top_level_regex(clean, re.compile(r"\bor\b", re.I), maxsplit=1)
+            if len(rest) == 2:
+                inner_ty, p_s, g_s, r_s = self.resolve_type_phrase(rest[1], line)
+                return (f"Option ({inner_ty})" if " " in inner_ty else f"Option {inner_ty}"), p_s, g_s, r_s
+        if re.search(r"\bor\s+null$", plain):
+            rest = _split_top_level_regex(clean, re.compile(r"\bor\s+null$", re.I), maxsplit=1)
+            if rest and rest[0]:
+                inner_ty, p_s, g_s, r_s = self.resolve_type_phrase(rest[0], line)
+                return (f"Option ({inner_ty})" if " " in inner_ty else f"Option {inner_ty}"), p_s, g_s, r_s
+
+        # `list of <T>s` -> `List <T>`
+        if re.match(r"^(?:a\s+)?list\s+of\b", plain) or (
+            len(refs) >= 2 and (refs[0].lt or refs[0].val).lower().strip() == "list"
+        ):
+            after_of = _split_top_level_regex(clean, re.compile(r"\bof\b", re.I), maxsplit=1)
+            if len(after_of) == 2 and after_of[1]:
+                elem_ty, _, _, _ = self.resolve_type_phrase(after_of[1], line)
+                return (f"List ({elem_ty})" if " " in elem_ty else f"List {elem_ty}"), None, None, None
+
+        if len(refs) == 1:
+            sym = self.registry.resolve_token(refs[0], line, required=True)
+            assert sym is not None
+            if sym.kind == "grammar":
+                return "String", None, sym, None
+            if sym.kind in ("predicate", "set"):
+                carrier = _pred_carrier_type(sym)
+                if sym.refined_type:
+                    return self.registry.ref_for_lean_refined(sym), sym, None, sym
+                return carrier, sym, None, None
+            if sym.kind in ("type", "struct", "enum", "sum"):
+                return self.registry.ref_for_lean(sym), None, None, None
+
+        stripped = re.sub(r"^(?:a|an|the)\s+", "", plain).strip()
+        if re.fullmatch(r"non-?negative\s+integers?", stripped):
+            return "Nat", None, None, None
+        if re.fullmatch(r"booleans?", stripped):
+            return "Bool", None, None, None
+        if re.fullmatch(r"strings?", stripped):
+            return "String", None, None, None
+        if re.fullmatch(r"code\s+points?", stripped):
+            return "Char", None, None, None
+        if re.fullmatch(r"bytes?", stripped):
+            return "UInt8", None, None, None
+        if re.fullmatch(r"byte\s+sequences?", stripped):
+            return "List UInt8", None, None, None
         raise CompileError(
-            "Opted-in theorem block contains no compilable prose or `lean-signature`.",
-            source=source_name,
+            f"Unrecognized type phrase in proposition binder: {tokens_to_str(tokens)}",
+            source=self.source,
             line=line,
         )
 
-    def make_theorem(local_name: str, signature: str, *, witness: _WitnessRecord | None = None) -> CompiledTheorem:
-        if witness is not None:
-            witnesses.append(witness)
+    def _compile_expr_with_witnesses(
+        self,
+        tokens: list[Tok],
+        env: dict[str, str],
+        line: int,
+        *,
+        hyp_env: dict[str, str] | None = None,
+    ) -> str:
+        """Compile a value expression, synthesizing callee proof args from `hyp_env` / `witnesses`."""
+        clean = _strip_outer_punctuation(tokens)
+        plain = " ".join(t.val.lower() for t in clean if t.kind == "text").strip()
+        # `the parse outcome of <var>` / `<var>'s parse outcome` (P19)
+        if re.match(r"^(?:the\s+)?parse\s+outcome\s+of\b", plain):
+            vars_in = [t for t in clean if t.kind == "var"]
+            if len(vars_in) == 1:
+                v_name = vars_in[0].val
+                sm_field = env.get(f"_sm_env_field_{v_name}")
+                if sm_field:
+                    return f"(Bikeshed2Lean.StateMachineResult.toParseOutcome (·.{sm_field}) {env.get(v_name, sanitize_ident(v_name))})"
+        if (
+            len(clean) == 2
+            and clean[0].kind == "var"
+            and clean[1].kind == "text"
+            and re.fullmatch(r"'s\s+parse\s+outcome", clean[1].val.strip(), re.I)
+        ):
+            v_name = clean[0].val
+            sm_field = env.get(f"_sm_env_field_{v_name}")
+            if sm_field:
+                return f"(Bikeshed2Lean.StateMachineResult.toParseOutcome (·.{sm_field}) {env.get(v_name, sanitize_ident(v_name))})"
+
+        compiled = self.expr.compile_expr(clean, env, line)
+        # If `compiled` called a function that requires a proof arg (from `hyp_env` or `witnesses`), append it if missing.
+        # Also support generic `And.left` invariant projection when `hyp_env` holds a superset invariant.
+        if hyp_env is not None or self.witnesses:
+            hyps_map = hyp_env or {}
+            for token in clean:
+                if token.kind != "ref":
+                    continue
+                callee = self.registry.resolve_token(token, line, required=False)
+                if callee is None or callee.kind not in ("algorithm", "state-machine"):
+                    continue
+                proof_params = [p for p in explicit_params(callee.params) if is_proof_param(p)]
+                if not proof_params:
+                    continue
+                for pp in proof_params:
+                    # 1. Try matching a `_WitnessRecord` (e.g. `packTiny_returns_tinyBytes input`)
+                    matched_witness: str | None = None
+                    if ".all " in pp.type:
+                        for w in self.witnesses:
+                            if w.prop_template.split(".all ")[-1] == pp.type.split(".all ")[-1].strip():
+                                for v_k, v_e in env.items():
+                                    if v_k.startswith("_"):
+                                        continue
+                                    if env.get(f"_ty_{v_k}", "").split(".")[-1] == w.arg_type.split(".")[-1]:
+                                        matched_witness = f"({w.theorem_name} {v_e})"
+                                        break
+                            if matched_witness:
+                                break
+                    if matched_witness and matched_witness not in compiled:
+                        if compiled.startswith("(") and compiled.endswith(")"):
+                            compiled = f"{compiled[:-1]} {matched_witness})"
+                        else:
+                            compiled = f"({compiled} {matched_witness})"
+                        continue
+                    # 2. Try matching an invariant hyp in `hyps_map` directly or via `inv_clause_deps`
+                    m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", pp.type.strip())
+                    if m_inv:
+                        want_inv = m_inv.group(1)
+                        for h_key, h_expr in hyps_map.items():
+                            if h_key.startswith("_inv_"):
+                                have_inv = h_key[len("_inv_") :].split(":", 1)[0]
+                                proj = _project_invariant_hyp(self.registry, have_inv, want_inv, h_expr)
+                                if proj is not None and proj not in compiled:
+                                    if compiled.startswith("(") and compiled.endswith(")"):
+                                        compiled = f"{compiled[:-1]} {proj})"
+                                    else:
+                                        compiled = f"({compiled} {proj})"
+                                    break
+        return compiled
+
+    def compile_prop(
+        self,
+        tokens: list[Tok],
+        env: dict[str, str],
+        line: int,
+        *,
+        hyp_env: dict[str, str] | None = None,
+    ) -> str:
+        """Compile a first-order logic proposition from inline tokens into Lean `Prop`."""
+        clean = _strip_outer_punctuation(tokens)
+        if not clean:
+            raise CompileError("Empty proposition.", source=self.source, line=line)
+        hyps = dict(hyp_env or {})
+        plain = " ".join(t.val.lower() for t in clean if t.kind == "text").strip()
+
+        # 1. `P15` Unique existence: `there exists a unique <var>t</var> (a parse tree of a <a>G</a> [with <arg>]) such that <prop>`
+        if re.match(r"^there\s+exists\s+a\s+unique\b", plain):
+            return self._compile_exists_unique(clean, env, line, hyps)
+
+        # 2. `P18` Local binding: `let <var>x</var> be <expr> [(updating <var>p</var> to <var>p'</var> ...)]; <prop>`
+        if re.match(r"^let\b", plain):
+            semi_parts = _split_top_level_regex(clean, re.compile(r";\s*"), maxsplit=1)
+            if len(semi_parts) == 2 and semi_parts[0] and semi_parts[1]:
+                return self._compile_let_prop(semi_parts[0], semi_parts[1], env, line, hyps)
+
+        # 3. Equivalence: `<A> if and only if <B>`
+        iff_parts = _split_top_level_regex(clean, re.compile(r",?\s*\bif\s+and\s+only\s+if\b", re.I), maxsplit=1)
+        if len(iff_parts) == 2 and iff_parts[0] and iff_parts[1]:
+            lhs = self.compile_prop(iff_parts[0], env, line, hyp_env=hyps)
+            rhs = self.compile_prop(iff_parts[1], env, line, hyp_env=hyps)
+            return f"({lhs}) ↔ ({rhs})"
+
+        # 4. Implication: `if <cond>, [then] <prop>` (with `P20` Design B' single-binder `Option.elim`!)
+        if re.match(r"^if\b", plain):
+            then_parts = _split_top_level_regex(clean, re.compile(r",\s*(?:then\b)?", re.I), maxsplit=1)
+            if len(then_parts) == 2 and then_parts[0] and then_parts[1]:
+                cond_toks = _strip_outer_punctuation(
+                    [Tok("text", re.sub(r"^if\b\s*", "", then_parts[0][0].val, flags=re.I))] + then_parts[0][1:]
+                )
+                opt_elim = self._try_compile_option_elim(cond_toks, then_parts[1], env, line, hyps)
+                if opt_elim is not None:
+                    return opt_elim
+                cond_prop = self.compile_prop(cond_toks, env, line, hyp_env=hyps)
+                body_prop = self.compile_prop(then_parts[1], env, line, hyp_env=hyps)
+                return f"({cond_prop} → {body_prop})"
+
+        # 5. `<A> only when <B>` / `<A> only if <B>`
+        only_parts = _split_top_level_regex(clean, re.compile(r",?\s*\bonly\s+(?:when|if)\b", re.I), maxsplit=1)
+        if len(only_parts) == 2 and only_parts[0] and only_parts[1]:
+            lhs = self.compile_prop(only_parts[0], env, line, hyp_env=hyps)
+            rhs = self.compile_prop(only_parts[1], env, line, hyp_env=hyps)
+            return f"({lhs} → {rhs})"
+
+        # 6. Top-level conjunction (`and`) / disjunction (`or`) when both sides are clauses
+        and_parts = _split_top_level_regex(clean, re.compile(r",?\s*\band\b", re.I))
+        if len(and_parts) >= 2 and all(self._looks_like_clause(p) for p in and_parts):
+            compiled_parts = [self.compile_prop(p, env, line, hyp_env=hyps) for p in and_parts]
+            return " ∧ ".join(f"({p})" for p in compiled_parts)
+
+        or_parts = _split_top_level_regex(clean, re.compile(r",?\s*\bor\b", re.I))
+        if len(or_parts) >= 2 and all(self._looks_like_clause(p) for p in or_parts):
+            compiled_parts = [self.compile_prop(p, env, line, hyp_env=hyps) for p in or_parts]
+            return " ∨ ".join(f"({p})" for p in compiled_parts)
+
+        return self._compile_atomic_prop(clean, env, line, hyps)
+
+    def _looks_like_clause(self, tokens: list[Tok]) -> bool:
+        text = " ".join(t.val.lower() for t in tokens if t.kind in ("text", "ref"))
+        return bool(
+            re.search(
+                r"\b(?:is|are|has|have|does|do|satisfies|satisfy|renders|equals|equal|contains|contain|starts|ends)\b|=",
+                text,
+            )
+        )
+
+    def _compile_exists_unique(
+        self,
+        tokens: list[Tok],
+        env: dict[str, str],
+        line: int,
+        hyps: dict[str, str],
+    ) -> str:
+        """P15: `there exists a unique <var>t</var> (a parse tree of a <a>G</a> [with <arg>]) such that <prop>`."""
+        st_parts = _split_top_level_regex(tokens, re.compile(r"\bsuch\s+that\b", re.I), maxsplit=1)
+        if len(st_parts) != 2 or not st_parts[0] or not st_parts[1]:
+            raise CompileError(
+                f"Expected `such that` in unique existence clause: {tokens_to_str(tokens)}",
+                source=self.source,
+                line=line,
+            )
+        head, body_toks = st_parts[0], st_parts[1]
+        var_tok = next((t for t in head if t.kind == "var"), None)
+        if var_tok is None:
+            raise CompileError(
+                f"Missing `<var>` binder in `there exists a unique ...`: {tokens_to_str(head)}",
+                source=self.source,
+                line=line,
+            )
+        grammar_ref = next(
+            (
+                (t, sym)
+                for t in head
+                if t.kind == "ref"
+                and (sym := self.registry.resolve_token(t, line, required=False)) is not None
+                and sym.kind == "grammar"
+            ),
+            None,
+        )
+        if grammar_ref is None:
+            raise CompileError(
+                f"Expected a grammar `<dfn>` reference in `there exists a unique ...`: {tokens_to_str(head)}",
+                source=self.source,
+                line=line,
+            )
+        g_tok, g_sym = grammar_ref
+        tree_ty = _parse_tree_type_name(g_sym, self.registry)
+        # Check for optional context args after the grammar ref inside parens (e.g. `with <var>base</var>`)
+        g_idx = head.index(g_tok)
+        after_g = [t for t in head[g_idx + 1 :] if t.kind == "var"]
+        if after_g:
+            args_str = " ".join(env.get(v.val, sanitize_ident(v.val)) for v in after_g)
+            tree_ty = f"{tree_ty} {args_str}"
+        lean_v = sanitize_ident(var_tok.val)
+        inner_env = dict(env)
+        inner_env[var_tok.val] = lean_v
+        inner_env[f"_ty_{var_tok.val}"] = tree_ty
+        inner_env[f"_ty_{lean_v}"] = tree_ty
+        body_prop = self.compile_prop(body_toks, inner_env, line, hyp_env=hyps)
+        return f"∃! ({lean_v} : {tree_ty}), {body_prop}"
+
+    def _compile_let_prop(
+        self,
+        let_toks: list[Tok],
+        body_toks: list[Tok],
+        env: dict[str, str],
+        line: int,
+        hyps: dict[str, str],
+    ) -> str:
+        """P18: `let <var>x</var> be <expr> [(updating <var>p</var> to <var>p'</var> ...)]; <prop>`."""
+        be_parts = _split_top_level_regex(let_toks, re.compile(r"\bbe\b", re.I), maxsplit=1)
+        if len(be_parts) != 2 or not be_parts[0] or not be_parts[1]:
+            raise CompileError(f"Expected `let <var> be <expr>`: {tokens_to_str(let_toks)}", source=self.source, line=line)
+        lhs_var = next((t for t in be_parts[0] if t.kind == "var"), None)
+        if lhs_var is None:
+            raise CompileError(f"Expected `<var>` after `let`: {tokens_to_str(let_toks)}", source=self.source, line=line)
+        rhs_toks = list(be_parts[1])
+
+        # Check for trailing `(updating <var>p</var> to <var>p'</var> [and <var>q</var> to <var>q'</var>])`
+        updating_pairs: list[tuple[str, str]] = []
+        upd_idx: int | None = None
+        upd_match: re.Match[str] | None = None
+        p_depth = 0
+        for idx, tok in enumerate(rhs_toks):
+            if tok.kind == "text":
+                if p_depth == 0:
+                    m_u = re.search(r"\(\s*updating\b", tok.val, re.I)
+                    if m_u is not None:
+                        upd_idx = idx
+                        upd_match = m_u
+                        break
+                p_depth += tok.val.count("(") - tok.val.count(")")
+        if upd_idx is not None and upd_match is not None:
+            before_toks = list(rhs_toks[:upd_idx])
+            pre_text = rhs_toks[upd_idx].val[: upd_match.start()].strip()
+            if pre_text:
+                before_toks.append(Tok("text", pre_text))
+            after_text = rhs_toks[upd_idx].val[upd_match.end() :].strip()
+            upd_tail: list[Tok] = ([Tok("text", after_text)] if after_text else []) + list(rhs_toks[upd_idx + 1 :])
+            rhs_toks = _strip_outer_punctuation(before_toks)
+            if upd_tail and upd_tail[-1].kind == "text" and upd_tail[-1].val.rstrip().endswith(")"):
+                upd_tail[-1] = Tok("text", upd_tail[-1].val.rstrip()[:-1].strip())
+            for seg in _split_top_level_regex(upd_tail, re.compile(r",?\s*\band\b", re.I)):
+                to_parts = _split_top_level_regex(seg, re.compile(r"\bto\b", re.I), maxsplit=1)
+                if len(to_parts) == 2:
+                    src_v = next((t.val for t in to_parts[0] if t.kind == "var"), None)
+                    dst_v = next((t.val for t in to_parts[1] if t.kind == "var"), None)
+                    if src_v and dst_v:
+                        updating_pairs.append((src_v, dst_v))
+
+        rhs_expr = self._compile_expr_with_witnesses(rhs_toks, env, line, hyp_env=hyps)
+        rhs_ty = self.expr._infer_tokens_type(rhs_toks, env, line)
+        lean_x = sanitize_ident(lhs_var.val)
+        inner_env = dict(env)
+        inner_env[lhs_var.val] = lean_x
+        if rhs_ty:
+            inner_env[f"_ty_{lhs_var.val}"] = rhs_ty
+            inner_env[f"_ty_{lean_x}"] = rhs_ty
+
+        if updating_pairs:
+            binders = [lean_x]
+            for src_v, dst_v in updating_pairs:
+                lean_dst = sanitize_ident(dst_v)
+                binders.append(lean_dst)
+                inner_env[dst_v] = lean_dst
+                src_ty = env.get(f"_ty_{src_v}", "")
+                if src_ty:
+                    inner_env[f"_ty_{dst_v}"] = src_ty
+                    inner_env[f"_ty_{lean_dst}"] = src_ty
+            body_prop = self.compile_prop(body_toks, inner_env, line, hyp_env=hyps)
+            return f"let ({', '.join(binders)}) := {rhs_expr}; {body_prop}"
+
+        body_prop = self.compile_prop(body_toks, inner_env, line, hyp_env=hyps)
+        return f"let {lean_x} := {rhs_expr}; {body_prop}"
+
+    def _try_compile_option_elim(
+        self,
+        cond_toks: list[Tok],
+        body_toks: list[Tok],
+        env: dict[str, str],
+        line: int,
+        hyps: dict[str, str],
+    ) -> str | None:
+        """P20 Design B': `if <var>x</var>'s <field> is non-null, then ...` -> `Option.elim x.field True (fun val => ...)`."""
+        cond_plain = " ".join(t.val.lower() for t in cond_toks if t.kind == "text").strip()
+        if not re.search(r"\bis\s+(?:non-?null|not\s+null)\s*$", cond_plain):
+            return None
+        is_parts = _split_top_level_regex(cond_toks, re.compile(r"\bis\s+(?:non-?null|not\s+null)\s*$", re.I), maxsplit=1)
+        if not is_parts or not is_parts[0]:
+            return None
+        subj_toks = _strip_outer_punctuation(is_parts[0])
+        subj_ty = self.expr._infer_tokens_type(subj_toks, env, line)
+        if not subj_ty.startswith("Option "):
+            return None
+        inner_ty = subj_ty[len("Option ") :].strip()
+        if inner_ty.startswith("(") and inner_ty.endswith(")"):
+            inner_ty = inner_ty[1:-1].strip()
+        subj_expr = self.expr.compile_expr(subj_toks, env, line)
+        binder = sanitize_ident(subj_expr.split(".")[-1]) if "." in subj_expr else "val"
+        if binder in env.values():
+            binder = f"{binder}Val"
+        inner_env = dict(env)
+        inner_env["it"] = binder
+        inner_env[f"_ty_it"] = inner_ty
+        inner_env[binder] = binder
+        inner_env[f"_ty_{binder}"] = inner_ty
+        # Rewrite repeated `<var>x</var>'s <field>` in `body_toks` to `Tok("var", binder)` if identical to `subj_toks`
+        rewritten = self._replace_token_subseq(body_toks, subj_toks, Tok("var", binder))
+        body_prop = self.compile_prop(rewritten, inner_env, line, hyp_env=hyps)
+        subj_arg = f"({subj_expr})" if " " in subj_expr else subj_expr
+        eta_m = re.fullmatch(rf"([A-Za-z_][A-Za-z0-9_.']*)\s+{re.escape(binder)}", body_prop.strip())
+        if eta_m is not None:
+            return f"Option.elim {subj_arg} True {eta_m.group(1)}"
+        return f"Option.elim {subj_arg} True (fun {binder} => {body_prop})"
+
+    @staticmethod
+    def _replace_token_subseq(tokens: list[Tok], needle: list[Tok], replacement: Tok) -> list[Tok]:
+        if not needle:
+            return tokens
+        n_len = len(needle)
+        out: list[Tok] = []
+        i = 0
+        while i < len(tokens):
+            if i + n_len <= len(tokens) and all(
+                tokens[i + j].kind == needle[j].kind and tokens[i + j].val.strip().lower() == needle[j].val.strip().lower()
+                for j in range(n_len)
+            ):
+                out.append(replacement)
+                i += n_len
+            else:
+                out.append(tokens[i])
+                i += 1
+        return out
+
+    def _compile_atomic_prop(
+        self,
+        tokens: list[Tok],
+        env: dict[str, str],
+        line: int,
+        hyps: dict[str, str],
+    ) -> str:
+        plain = " ".join(t.val.lower() for t in tokens if t.kind == "text").strip()
+
+        # 1. `P15`: `<t> renders to <x>`
+        if re.search(r"\brenders\s+to\b", plain):
+            parts = _split_top_level_regex(tokens, re.compile(r"\brenders\s+to\b", re.I), maxsplit=1)
+            if len(parts) == 2 and parts[0] and parts[1]:
+                lhs = self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps)
+                rhs = self._compile_expr_with_witnesses(parts[1], env, line, hyp_env=hyps)
+                return f"{lhs}.render = {rhs}"
+
+        # 2. `<lhs> satisfies [the] <inv-ref>`
+        if re.search(r"\bsatisfies\b|\bsatisfy\b", plain):
+            parts = _split_top_level_regex(tokens, re.compile(r"\b(?:does\s+not\s+satisfy|satisfies|satisfy)\b", re.I), maxsplit=1)
+            if len(parts) == 2 and parts[0] and parts[1]:
+                neg = bool(re.search(r"\bdoes\s+not\s+satisfy\b", plain))
+                lhs = self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps)
+                inv_ref = next((t for t in parts[1] if t.kind == "ref"), None)
+                if inv_ref is not None:
+                    inv_sym = self.registry.resolve_token(inv_ref, line, required=True)
+                    assert inv_sym is not None
+                    if inv_sym.kind == "invariant":
+                        inv_fn = self.registry.ref_for_lean(inv_sym)
+                        self.used_invariants.append(inv_fn)
+                        return f"¬({inv_fn} {lhs})" if neg else f"{inv_fn} {lhs}"
+                    if inv_sym.invariant_fn:
+                        self.used_invariants.append(inv_sym.invariant_fn)
+                        return f"¬({inv_sym.invariant_fn} {lhs})" if neg else f"{inv_sym.invariant_fn} {lhs}"
+
+        # 3. `<lhs> does not contain any <set-ref>`
+        if re.search(r"\bdoes\s+not\s+contain\s+any\b", plain):
+            parts = _split_top_level_regex(tokens, re.compile(r"\bdoes\s+not\s+contain\s+any\b", re.I), maxsplit=1)
+            if len(parts) == 2 and parts[0] and parts[1]:
+                lhs = self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps)
+                lhs_ty = self.expr._infer_tokens_type(parts[0], env, line)
+                set_ref = next((t for t in parts[1] if t.kind == "ref"), None)
+                if set_ref is not None:
+                    set_sym = self.registry.resolve_token(set_ref, line, required=True)
+                    assert set_sym is not None
+                    set_fn = self.registry.ref_for_lean(set_sym)
+                    # Unwrap nested wrapper/refined types (e.g. Domain -> CoreText -> String)
+                    cur_e = lhs if " " not in lhs else f"({lhs})"
+                    cur_ty = lhs_ty
+                    for _ in range(4):
+                        ref_t = self.registry.find_refined_type(cur_ty)
+                        if ref_t is not None:
+                            cur_e = f"{cur_e}.val"
+                            cur_ty = ref_t.refined_base or "String"
+                            continue
+                        wrap_t = self.registry.find_wrapper_type(cur_ty)
+                        if wrap_t is not None:
+                            cur_e = f"{cur_e}.val"
+                            cur_ty = (
+                                (wrap_t.fields[0].type if wrap_t.fields else None)
+                                or (wrap_t.unit_meta or {}).get("wrapped_type")
+                                or wrap_t.value_type
+                                or (wrap_t.type if wrap_t.type and wrap_t.type != "Type" else None)
+                                or "String"
+                            )
+                            continue
+                        break
+                    lhs_chars = f"{cur_e}.toList"
+                    return f"∀ char ∈ {lhs_chars}, {set_fn} char = false"
+
+        # 3b. `all <items> in <seq> are <pred-ref>` -> `(<seq>).all <pred> = true`
+        if re.match(r"^all\b", plain) and re.search(r"\bin\b", plain) and re.search(r"\bare\b", plain):
+            in_parts = _split_top_level_regex(tokens, re.compile(r"\bin\b", re.I), maxsplit=1)
+            if len(in_parts) == 2 and in_parts[1]:
+                are_parts = _split_top_level_regex(in_parts[1], re.compile(r"\bare\b", re.I), maxsplit=1)
+                if len(are_parts) == 2 and are_parts[0] and are_parts[1]:
+                    seq_e = _strip_outer_parens(self._compile_expr_with_witnesses(are_parts[0], env, line, hyp_env=hyps))
+                    seq_ty = self.expr._infer_tokens_type(are_parts[0], env, line)
+                    if seq_like_elem_type(seq_ty, self.registry) is not None:
+                        seq_arg = f"({seq_e})" if " " in seq_e else seq_e
+                        seq_e = f"Bikeshed2Lean.SeqLike.toList {seq_arg}"
+                    pred_ref = next((t for t in are_parts[1] if t.kind == "ref"), None)
+                    if pred_ref is not None:
+                        pred_sym = self.registry.resolve_token(pred_ref, line, required=True)
+                        assert pred_sym is not None
+                        return f"({seq_e}).all {self.registry.ref_for_lean(pred_sym)} = true"
+
+        # 4. `<lhs> has <N> <field-ref>`
+        has_num_m = re.search(r"\bhas\s+(\d+)\b", plain)
+        if has_num_m:
+            parts = _split_top_level_regex(tokens, re.compile(r"\bhas\s+\d+\b", re.I), maxsplit=1)
+            if len(parts) == 2 and parts[0]:
+                lhs = self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps)
+                n_val = has_num_m.group(1)
+                return f"({lhs}).length = {n_val}"
+
+        # 5. Direct `=` / `≠` comparison
+        eq_parts = _split_top_level_regex(tokens, re.compile(r"\s*(≠|=)\s*"), maxsplit=1)
+        if len(eq_parts) == 2 and eq_parts[0] and eq_parts[1]:
+            is_neq = any(t.kind == "text" and "≠" in t.val for t in tokens)
+            lhs = _strip_outer_parens(self._compile_expr_with_witnesses(eq_parts[0], env, line, hyp_env=hyps))
+            rhs = _strip_outer_parens(self._compile_expr_with_witnesses(eq_parts[1], env, line, hyp_env=hyps))
+            return f"{lhs} ≠ {rhs}" if is_neq else f"{lhs} = {rhs}"
+
+        # 6. Copula / equality (`<lhs> is [not] ...` / `<lhs> [does not] equal[s] <rhs>`)
+        copula_pat = re.compile(
+            r"\b(?:is\s+not(?:\s+equal\s+to)?|is(?:\s+equal\s+to)?|does\s+not\s+equal|equals)\b",
+            re.I,
+        )
+        cop_parts = _split_top_level_regex(tokens, copula_pat, maxsplit=1)
+        if len(cop_parts) == 2 and cop_parts[0] and cop_parts[1]:
+            neg = bool(re.search(r"\b(?:is\s+not|does\s+not\s+equal)\b", plain))
+            lhs_toks = _strip_outer_punctuation(cop_parts[0])
+            rhs_toks = _strip_outer_punctuation(cop_parts[1])
+            lhs_expr = self._compile_expr_with_witnesses(lhs_toks, env, line, hyp_env=hyps)
+            lhs_ty = self.expr._infer_tokens_type(lhs_toks, env, line)
+            rhs_plain = " ".join(t.val.lower() for t in rhs_toks if t.kind == "text").strip()
+            rhs_refs = [t for t in rhs_toks if t.kind == "ref"]
+
+            if rhs_plain in ("non-null", "nonnull"):
+                return f"{lhs_expr} = none" if neg else f"{lhs_expr} ≠ none"
+            if rhs_plain == "null":
+                return f"{lhs_expr} ≠ none" if neg else f"{lhs_expr} = none"
+            if rhs_plain in ("non-empty", "nonempty"):
+                val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) or self.registry.find_wrapper_type(lhs_ty)) else lhs_expr
+                empty_lit = "[]" if lhs_ty.startswith("List ") else '""'
+                return f"{val_e} = {empty_lit}" if neg else f"{val_e} ≠ {empty_lit}"
+            if rhs_plain in ("the empty string", "empty string"):
+                val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) or self.registry.find_wrapper_type(lhs_ty)) else lhs_expr
+                return f'{val_e} ≠ ""' if neg else f'{val_e} = ""'
+            if rhs_plain in ("a list", "a non-empty list") or (
+                len(rhs_refs) == 1 and (rhs_refs[0].lt or rhs_refs[0].val).lower().strip() == "list"
+            ):
+                sum_sym = self.registry.find_sum_type(lhs_ty)
+                if sum_sym is not None and sum_sym.ctors:
+                    list_ctor = next((c for c in sum_sym.ctors if c.is_list), None)
+                    if list_ctor is not None:
+                        is_ne = "non-empty" in rhs_plain or "nonempty" in rhs_plain
+                        if is_ne:
+                            return f"(∃ items, {lhs_expr} = .{list_ctor.ctor} items ∧ items ≠ [])"
+                        if sum_sym.manual is None:
+                            cap = list_ctor.ctor[0].upper() + list_ctor.ctor[1:]
+                            want = "false" if neg else "true"
+                            return f"{sum_sym.local_name}.is{cap} {lhs_expr} = {want}"
+                        yes_p, no_p = ("False", "True") if neg else ("True", "False")
+                        return f"(match {lhs_expr} with | .{list_ctor.ctor} _ => {yes_p} | _ => {no_p})"
+
+            # Single-ref RHS: grammar, predicate/set, or sum variant
+            if len(rhs_refs) == 1 and not any(t.kind in ("code", "cp", "byte") for t in rhs_toks):
+                r_sym = self.registry.resolve_token(rhs_refs[0], line, required=False)
+                if r_sym is not None:
+                    if r_sym.kind == "grammar":
+                        g_fn = self.registry.ref_for_lean(r_sym)
+                        extra_vars = [t for t in rhs_toks if t.kind == "var"]
+                        arg_str = " ".join(env.get(v.val, sanitize_ident(v.val)) for v in extra_vars)
+                        val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) or self.registry.find_wrapper_type(lhs_ty)) else lhs_expr
+                        call = f"{g_fn} {arg_str} {val_e}" if arg_str else f"{g_fn} {val_e}"
+                        return f"¬({call})" if neg else call
+                    if r_sym.kind in ("predicate", "set"):
+                        p_fn = self.registry.ref_for_lean(r_sym)
+                        val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) and _pred_carrier_type(r_sym) == "String") else lhs_expr
+                        want = "false" if neg else "true"
+                        return f"{p_fn} {val_e} = {want}"
+                    sv = self.registry.sum_variant_by_ref_id.get(r_sym.id)
+                    if sv is not None:
+                        parent_sum, cspec = sv
+                        if lhs_ty.startswith("Option "):
+                            inner_pat = f"(.{cspec.ctor} _)" if cspec.payload_type else f".{cspec.ctor}"
+                            yes_p, no_p = ("False", "True") if neg else ("True", "False")
+                            return f"(match {lhs_expr} with | some {inner_pat} => {yes_p} | _ => {no_p})"
+                        if parent_sum.manual is None:
+                            cap = cspec.ctor[0].upper() + cspec.ctor[1:]
+                            want = "false" if neg else "true"
+                            return f"{parent_sum.local_name}.is{cap} {lhs_expr} = {want}"
+                        pat = f".{cspec.ctor} _" if cspec.payload_type else f".{cspec.ctor}"
+                        yes_p, no_p = ("False", "True") if neg else ("True", "False")
+                        return f"(match {lhs_expr} with | {pat} => {yes_p} | _ => {no_p})"
+
+            # Two-ref RHS: `<lower-fn> <grammar-ref>` (e.g. `is a lowercase valid tag string`)
+            if len(rhs_refs) == 2:
+                s0 = self.registry.resolve_token(rhs_refs[0], line, required=False)
+                s1 = self.registry.resolve_token(rhs_refs[1], line, required=False)
+                if s0 is not None and s0.kind == "algorithm" and s1 is not None and s1.kind == "grammar":
+                    val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) or self.registry.find_wrapper_type(lhs_ty)) else lhs_expr
+                    return f"{self.registry.ref_for_lean(s1)} {val_e} ∧ {self.registry.ref_for_lean(s0)} {val_e} = {val_e}"
+
+            rhs_expr = _strip_outer_parens(self._compile_expr_with_witnesses(rhs_toks, env, line, hyp_env=hyps))
+            lhs_cmp = _strip_outer_parens(lhs_expr)
+            if (self.registry.find_refined_type(lhs_ty) or self.registry.find_wrapper_type(lhs_ty)) and rhs_expr.startswith('"'):
+                lhs_cmp = f"{lhs_cmp}.val"
+            return f"{lhs_cmp} ≠ {rhs_expr}" if neg else f"{lhs_cmp} = {rhs_expr}"
+
+        # 6b. `<lhs> [does not have a/an | has a/an] <unary-bool-ref>` (e.g. `<p> <a lt="is not routed">is not routed</a>`, `<p> has an <a for=packet>opaque body</a>`)
+        if len(tokens) >= 2 and tokens[-1].kind == "ref":
+            r_sym = self.registry.resolve_token(tokens[-1], line, required=False)
+            if r_sym is not None and r_sym.kind in ("predicate", "set", "algorithm", "alias"):
+                non_proof = [p for p in explicit_params(r_sym.params) if not is_proof_param(p)]
+                if len(non_proof) <= 1 and (r_sym.return_type == "Bool" or r_sym.kind in ("predicate", "set", "alias")):
+                    lhs_toks_pred = list(tokens[:-1])
+                    want_bool = "true"
+                    if lhs_toks_pred and lhs_toks_pred[-1].kind == "text":
+                        tail_t = lhs_toks_pred[-1].val
+                        if re.search(r"\bdoes\s+not\s+have(?:\s+(?:a|an))?\s*$", tail_t, re.I):
+                            want_bool = "false"
+                            trimmed = re.sub(r"\bdoes\s+not\s+have(?:\s+(?:a|an))?\s*$", "", tail_t, flags=re.I).strip()
+                            if trimmed:
+                                lhs_toks_pred[-1] = Tok("text", trimmed)
+                            else:
+                                lhs_toks_pred.pop()
+                        elif re.search(r"\bhas(?:\s+(?:a|an))?\s*$", tail_t, re.I):
+                            trimmed = re.sub(r"\bhas(?:\s+(?:a|an))?\s*$", "", tail_t, flags=re.I).strip()
+                            if trimmed:
+                                lhs_toks_pred[-1] = Tok("text", trimmed)
+                            else:
+                                lhs_toks_pred.pop()
+                    if lhs_toks_pred:
+                        lhs_e = _strip_outer_parens(self._compile_expr_with_witnesses(lhs_toks_pred, env, line, hyp_env=hyps))
+                        lhs_arg = f"({lhs_e})" if " " in lhs_e else lhs_e
+                        return f"{self.registry.ref_for_lean(r_sym)} {lhs_arg} = {want_bool}"
+
+        # 7. Fallback: compile as boolean condition via `ExprCompiler`
+        cond_expr = self.expr.compile_cond(("raw", tokens), env, line)
+        return f"({cond_expr}) = true"
+
+    def parse_binder_item(self, tokens: list[Tok], line: int) -> _BinderInfo:
+        """Parse `<var>x</var> (a <T>)` [such that ...] into `_BinderInfo`."""
+        clean = _strip_outer_punctuation(tokens)
+        var_tok = next((t for t in clean if t.kind == "var"), None)
+        if var_tok is None:
+            raise CompileError(
+                f"Expected `<var>` binder in quantified proposition: {tokens_to_str(tokens)}",
+                source=self.source,
+                line=line,
+            )
+        var_idx = clean.index(var_tok)
+        after_var = clean[var_idx + 1 :]
+        # Extract parenthetical `(a <T>)`
+        paren_toks: list[Tok] = []
+        depth = 0
+        started = False
+        for t in after_var:
+            if t.kind == "text":
+                buf: list[str] = []
+                for ch in t.val:
+                    if ch == "(":
+                        if started:
+                            buf.append(ch)
+                        depth += 1
+                        started = True
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0:
+                            s_part = "".join(buf).strip()
+                            if s_part:
+                                paren_toks.append(Tok("text", s_part))
+                            buf = []
+                            break
+                        buf.append(ch)
+                    elif started:
+                        buf.append(ch)
+                s_part = "".join(buf).strip()
+                if s_part and started:
+                    paren_toks.append(Tok("text", s_part))
+                if started and depth == 0:
+                    break
+            elif started:
+                paren_toks.append(t)
+        if not paren_toks:
+            raise CompileError(
+                f"Binder `<var>{var_tok.val}</var>` requires an explicit parenthetical type `(a <type>)`.",
+                source=self.source,
+                line=line,
+            )
+        lean_ty, pred_sym, gram_sym, ref_sym = self.resolve_type_phrase(paren_toks, line)
+        return _BinderInfo(
+            var_name=var_tok.val,
+            lean_var=sanitize_ident(var_tok.val),
+            lean_type=lean_ty,
+            pred_sym=pred_sym,
+            grammar_sym=gram_sym,
+            refined_sym=ref_sym,
+        )
+
+    def compile_theorem_sentence(
+        self,
+        tokens: list[Tok],
+        *,
+        namespace: str | None,
+        explicit_name: str | None,
+        anchor_id: str,
+        prose: str,
+        line: int,
+    ) -> CompiledTheorem:
+        """Compile a `.theorem` prose sentence (`For any ...` or `Whenever the preconditions of <algo> hold, ...`)."""
+        clean = _strip_outer_punctuation(tokens)
+        if not clean:
+            raise CompileError(
+                "Opted-in theorem block contains no compilable prose or `lean-signature`.",
+                source=self.source,
+                line=line,
+            )
+        plain = " ".join(t.val.lower() for t in clean if t.kind == "text").strip()
+        derived_name = explicit_name or sanitize_ident(bs_lean.deriveLeanName(anchor_id, "const"))
+
+        # Form A (P19): `Whenever the preconditions of <algo> hold, let <var>result</var> be the result of running <algo> [with ...]; <prop>`
+        if re.match(r"^whenever\s+the\s+preconditions?\s+of\b", plain):
+            return self._compile_whenever_preconditions(
+                clean,
+                name=derived_name,
+                namespace=namespace,
+                anchor_id=anchor_id,
+                prose=prose,
+                line=line,
+            )
+
+        # Form B (General FOL): `For any <binders> [such that <hyp>], <prop>`
+        if re.match(r"^for\s+(?:any|all)\b", plain):
+            return self._compile_for_any_theorem(
+                clean,
+                name=derived_name,
+                namespace=namespace,
+                anchor_id=anchor_id,
+                prose=prose,
+                line=line,
+            )
+
+        raise CompileError(
+            f"Unrecognized theorem prose: {tokens_to_str(clean)!r}. "
+            "Use `For any <var>x</var> (a <type>), ...`, `Whenever the preconditions of <a>algo</a> hold, ...`, "
+            "or an explicit `lean-signature`.",
+            source=self.source,
+            line=line,
+        )
+
+    def _compile_for_any_theorem(
+        self,
+        tokens: list[Tok],
+        *,
+        name: str,
+        namespace: str | None,
+        anchor_id: str,
+        prose: str,
+        line: int,
+    ) -> CompiledTheorem:
+        # Strip leading `For any` / `For all`
+        rest = [Tok("text", re.sub(r"^for\s+(?:any|all)\b\s*", "", tokens[0].val, flags=re.I))] + tokens[1:]
+        # Split quantifier prefix from body at the last top-level `,` before the proposition
+        # Find the first comma after the last `<var> (...)` binder group (or `such that ... ,`)
+        comma_parts = _split_top_level_regex(rest, re.compile(r",\s*"))
+        if len(comma_parts) < 2:
+            raise CompileError(
+                f"Expected `,` separating `For any ...` binders from proposition: {tokens_to_str(tokens)}",
+                source=self.source,
+                line=line,
+            )
+
+        # Group leading parts that are binders (or `and <binder>` / `such that <hyp>`) vs the body proposition
+        binder_chunks: list[list[Tok]] = []
+        hyp_chunks: list[list[Tok]] = []
+        body_start_idx = 0
+        for idx, part in enumerate(comma_parts):
+            p_plain = " ".join(t.val.lower() for t in part if t.kind == "text").strip()
+            has_binder = any(t.kind == "var" for t in part) and "(" in p_plain and ")" in p_plain
+            if idx == 0 or (has_binder and not self._looks_like_clause(part)):
+                # Split `<a> and <b>` inside a single chunk
+                for sub in _split_top_level_regex(part, re.compile(r"\band\b", re.I)):
+                    st_split = _split_top_level_regex(sub, re.compile(r"\bsuch\s+that\b", re.I), maxsplit=1)
+                    if st_split and st_split[0]:
+                        binder_chunks.append(st_split[0])
+                    if len(st_split) == 2 and st_split[1]:
+                        hyp_chunks.append(st_split[1])
+                body_start_idx = idx + 1
+            elif re.match(r"^(?:and\s+)?such\s+that\b", p_plain):
+                stripped_h = [Tok("text", re.sub(r"^(?:and\s+)?such\s+that\b\s*", "", part[0].val, flags=re.I))] + part[1:]
+                hyp_chunks.append(stripped_h)
+                body_start_idx = idx + 1
+            else:
+                break
+
+        if not binder_chunks or body_start_idx >= len(comma_parts):
+            raise CompileError(
+                f"Could not separate `For any` binders from proposition body: {tokens_to_str(tokens)}",
+                source=self.source,
+                line=line,
+            )
+
+        body_toks: list[Tok] = []
+        for idx, part in enumerate(comma_parts[body_start_idx:]):
+            if idx > 0:
+                body_toks.append(Tok("text", ", "))
+            body_toks.extend(part)
+
+        # Inspect which refined types are directly expected by callees in `body_toks` (parameter-driven choice!)
+        callees_in_body: list[Symbol] = []
+        for t in body_toks:
+            if t.kind == "ref":
+                sym = self.registry.resolve_token(t, line, required=False)
+                if sym is not None and sym.kind in ("algorithm", "state-machine"):
+                    callees_in_body.append(sym)
+
+        env: dict[str, str] = {}
+        hyps: dict[str, str] = {}
+        sig_binders: list[str] = []
+        parsed_binders: list[_BinderInfo] = []
+        for chunk in binder_chunks:
+            binfo = self.parse_binder_item(chunk, line)
+            parsed_binders.append(binfo)
+            use_refined = False
+            if binfo.refined_sym is not None:
+                for callee in callees_in_body:
+                    spec_p, _ = _specialize_text_params(callee)
+                    if any(_is_refined_type_of(p.type, binfo.refined_sym, self.registry) for p in spec_p):
+                        use_refined = True
+                        break
+            if binfo.refined_sym is not None and not use_refined:
+                carrier = _pred_carrier_type(binfo.refined_sym)
+                pred_fn = self.registry.ref_for_lean(binfo.refined_sym)
+                env[binfo.var_name] = binfo.lean_var
+                env[f"_ty_{binfo.var_name}"] = carrier
+                env[f"_ty_{binfo.lean_var}"] = carrier
+                sig_binders.append(f"({binfo.lean_var} : {carrier})")
+                hyp_name = f"{binfo.lean_var}Valid"
+                sig_binders.append(f"({hyp_name} : {pred_fn} {binfo.lean_var} = true)")
+                hyps[f"_pred_{pred_fn}:{binfo.lean_var}"] = hyp_name
+            elif binfo.pred_sym is not None and binfo.refined_sym is None:
+                carrier = _pred_carrier_type(binfo.pred_sym)
+                pred_fn = self.registry.ref_for_lean(binfo.pred_sym)
+                env[binfo.var_name] = binfo.lean_var
+                env[f"_ty_{binfo.var_name}"] = carrier
+                env[f"_ty_{binfo.lean_var}"] = carrier
+                sig_binders.append(f"({binfo.lean_var} : {carrier})")
+                hyp_name = f"{binfo.lean_var}Valid"
+                sig_binders.append(f"({hyp_name} : {pred_fn} {binfo.lean_var} = true)")
+                hyps[f"_pred_{pred_fn}:{binfo.lean_var}"] = hyp_name
+            elif binfo.grammar_sym is not None:
+                g_fn = self.registry.ref_for_lean(binfo.grammar_sym)
+                env[binfo.var_name] = binfo.lean_var
+                env[f"_ty_{binfo.var_name}"] = "String"
+                env[f"_ty_{binfo.lean_var}"] = "String"
+                sig_binders.append(f"({binfo.lean_var} : String)")
+                hyp_name = f"{binfo.lean_var}Valid"
+                sig_binders.append(f"({hyp_name} : {g_fn} {binfo.lean_var})")
+                hyps[f"_gram_{g_fn}:{binfo.lean_var}"] = hyp_name
+            else:
+                env[binfo.var_name] = binfo.lean_var
+                env[f"_ty_{binfo.var_name}"] = binfo.lean_type
+                env[f"_ty_{binfo.lean_var}"] = binfo.lean_type
+                sig_binders.append(f"({binfo.lean_var} : {binfo.lean_type})")
+
+        for h_idx, h_chunk in enumerate(hyp_chunks):
+            h_prop = self.compile_prop(h_chunk, env, line, hyp_env=hyps)
+            h_name = f"h{h_idx + 1}" if len(hyp_chunks) > 1 else "precondition"
+            sig_binders.append(f"({h_name} : {h_prop})")
+            # Record invariant hypotheses for `inv_clause_deps` projection (`P19`)
+            m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", h_prop.strip())
+            if m_inv:
+                hyps[f"_inv_{m_inv.group(1)}:{m_inv.group(2)}"] = h_name
+
+        body_prop = self.compile_prop(body_toks, env, line, hyp_env=hyps)
+        signature = f"{' '.join(sig_binders)} : {body_prop}"
+
+        # Record `_WitnessRecord` if this theorem proves `.all <pred> = true` for a single arg
+        if len(parsed_binders) == 1 and ".all " in body_prop and body_prop.endswith("= true"):
+            b0 = parsed_binders[0]
+            self.witnesses.append(
+                _WitnessRecord(
+                    theorem_name=name,
+                    arg_type=env.get(f"_ty_{b0.var_name}", b0.lean_type),
+                    prop_template=_normalize_prop_template(body_prop, b0.lean_var),
+                )
+            )
+
         return CompiledTheorem(
-            name=local_name,
-            lean_name=bs_lean.qualifyLeanName(local_name, namespace),
+            name=name,
+            lean_name=bs_lean.qualifyLeanName(name, namespace),
             signature=signature,
             line=line,
             source_kind="prose",
@@ -549,355 +1339,94 @@ def _compile_prose_sentence(
             prose=prose,
         )
 
-    # Pattern 1: Subtype containment (`Every <a>A</a> is an <a>B</a>`)
-    sub_match = _RE_SUBTYPE.match(tagged)
-    if sub_match:
-        symbol_a = _require_ref(refs, int(sub_match.group(1)), role="source predicate", source_name=source_name, line=line)
-        symbol_b = _require_ref(refs, int(sub_match.group(2)), role="target predicate", source_name=source_name, line=line)
-        _require_predicate(symbol_a, source_name=source_name, line=line)
-        _require_predicate(symbol_b, source_name=source_name, line=line)
-        carrier = _pred_carrier_type(symbol_a)
-        v = _var_for_type(carrier)
-        param_a = registry.ref_for_lean(symbol_a)
-        param_b = registry.ref_for_lean(symbol_b)
-        name = explicit_name or f"{_pred_noun_camel(symbol_a)}_is_{_pred_noun_camel(symbol_b)}"
-        signature = f"({v} : {carrier}) (inputValid : {param_a} {v} = true) : {param_b} {v} = true"
-        return make_theorem(name, signature)
-
-    # Pattern 2: `Applying <a>f</a> to an <a>A</a> [on any <a>D</a>] returns ...`
-    applying_match = _RE_APPLYING.match(tagged)
-    if applying_match:
-        func_symbol = _require_ref(refs, int(applying_match.group("fn_r")), role="function", source_name=source_name, line=line)
-        _require_callable(func_symbol, source_name=source_name, line=line)
-        input_symbol = _require_ref(refs, int(applying_match.group("in_r")), role="input predicate", source_name=source_name, line=line)
-        _require_predicate(input_symbol, source_name=source_name, line=line)
-        ret_str = applying_match.group("ret").strip()
-        in_pred_ref = registry.ref_for_lean(input_symbol)
-        in_carrier = _pred_carrier_type(input_symbol)
-        specialized_params, return_type = _specialize_text_params(func_symbol)
-        data_params = [param for param in specialized_params if not is_proof_param(param)]
-        if not data_params:
+    def _compile_whenever_preconditions(
+        self,
+        tokens: list[Tok],
+        *,
+        name: str,
+        namespace: str | None,
+        anchor_id: str,
+        prose: str,
+        line: int,
+    ) -> CompiledTheorem:
+        """P19: `Whenever the preconditions of <algo> hold, let <var>result</var> be the result of running <algo> [with ...]; <prop>`."""
+        comma_parts = _split_top_level_regex(tokens, re.compile(r",\s*"), maxsplit=1)
+        if len(comma_parts) != 2 or not comma_parts[0] or not comma_parts[1]:
             raise CompileError(
-                f"Function '{func_symbol.lean_name}' has no explicit input parameters.",
-                source=source_name,
+                f"Expected `,` after `Whenever the preconditions of <algo> hold`: {tokens_to_str(tokens)}",
+                source=self.source,
                 line=line,
             )
-        fn_ref = registry.ref_for_lean(func_symbol)
-
-        # Sub-pattern 2a: `returns a <a>S</a> whose <a>elems</a> are all <a>P</a>`
-        return_all_match = _RE_RETURN_ALL.match(ret_str)
-        if return_all_match:
-            elem_pred = _require_ref(refs, int(return_all_match.group(2)), role="element predicate", source_name=source_name, line=line)
-            _require_predicate(elem_pred, source_name=source_name, line=line)
-            elem_pred_ref = registry.ref_for_lean(elem_pred)
-            param0_type = data_params[0].type or in_carrier
-            v = _var_for_type(param0_type) if not _is_refined_type_of(param0_type, input_symbol, registry) else _var_for_type(in_carrier)
-            call_expr = f"{fn_ref} {v}"
-            seq_call = (
-                f"(Bikeshed2Lean.SeqLike.toList ({call_expr}))"
-                if seq_like_elem_type(return_type, registry) is not None
-                else f"({call_expr})"
-            )
-            name = explicit_name or f"{func_symbol.local_name}_returns_{_pluralize_noun(_pred_noun_camel(elem_pred))}"
-            prop = f"{seq_call}.all {elem_pred_ref} = true"
-            if _is_refined_type_of(param0_type, input_symbol, registry):
-                signature = f"({v} : {param0_type}) : {prop}"
-                witness = _WitnessRecord(name, param0_type, _normalize_prop_template(prop, v))
-                return make_theorem(name, signature, witness=witness)
-            signature = f"({v} : {param0_type}) (inputValid : {in_pred_ref} {v} = true) : {prop}"
-            return make_theorem(name, signature)
-
-        # Sub-pattern 2b: `returns a [<a>list</a>] of <a>B</a>s`
-        return_list_match = _RE_RETURN_LIST.match(ret_str)
-        if return_list_match:
-            ret_pred = _require_ref(refs, int(return_list_match.group(2)), role="result element predicate", source_name=source_name, line=line)
-            _require_predicate(ret_pred, source_name=source_name, line=line)
-            ret_pred_ref = registry.ref_for_lean(ret_pred)
-            param0_type = data_params[0].type or in_carrier
-            var0 = _var_for_type(in_carrier)
-            binders = [f"({var0} : {param0_type})"]
-            call_args = [var0]
-            if len(data_params) >= 2:
-                param1 = data_params[1]
-                param1_type = param1.type or "Char"
-                var1 = "delimiter" if param1_type == "Char" else _clean_binder_name(param1.name)
-                if var1 == var0:
-                    var1 = f"{var1}2"
-                binders.append(f"({var1} : {param1_type})")
-                call_args.append(var1)
-            if not _is_refined_type_of(param0_type, input_symbol, registry):
-                binders.append(f"(inputValid : {in_pred_ref} {var0} = true)")
-            call_expr = f"{fn_ref} {' '.join(call_args)}"
-            elem_type = return_type[5:].strip() if return_type.startswith("List ") else ""
-            item_expr = "item.val" if _needs_val_unwrap(elem_type, ret_pred, registry) else "item"
-            name = explicit_name or (
-                f"{func_symbol.local_name}_preserves_{_pred_noun_camel(input_symbol)}"
-                if ret_pred.id == input_symbol.id
-                else f"{func_symbol.local_name}_returns_{_pluralize_noun(_pred_noun_camel(ret_pred))}"
-            )
-            signature = f"{' '.join(binders)} : ∀ item ∈ {call_expr}, {ret_pred_ref} {item_expr} = true"
-            return make_theorem(name, signature)
-
-        # Sub-pattern 2c: `returns a(n) <a>B</a>`
-        return_pred_match = _RE_RETURN_PREDICATE.match(ret_str)
-        if return_pred_match:
-            ret_pred = _require_ref(refs, int(return_pred_match.group(1)), role="result predicate", source_name=source_name, line=line)
-            _require_predicate(ret_pred, source_name=source_name, line=line)
-            ret_pred_ref = registry.ref_for_lean(ret_pred)
-            param0_type = data_params[0].type or in_carrier
-            var0 = _var_for_type(in_carrier)
-            binders = [f"({var0} : {param0_type})"]
-            call_args = [var0]
-            for extra_param in data_params[1:]:
-                if extra_param.default is not None:
-                    continue
-                extra_name = _clean_binder_name(extra_param.name)
-                if extra_name == var0:
-                    extra_name = f"{extra_name}2"
-                binders.append(f"({extra_name} : {extra_param.type})")
-                call_args.append(extra_name)
-            if not _is_refined_type_of(param0_type, input_symbol, registry):
-                binders.append(f"(inputValid : {in_pred_ref} {var0} = true)")
-            call_expr = f"{fn_ref} {' '.join(call_args)}"
-            target = f"({call_expr}).val" if _needs_val_unwrap(return_type, ret_pred, registry) else f"({call_expr})"
-            name = explicit_name or (
-                f"{func_symbol.local_name}_preserves_{_pred_noun_camel(input_symbol)}"
-                if ret_pred.id == input_symbol.id
-                else f"{func_symbol.local_name}_returns_{_pred_noun_camel(ret_pred)}"
-            )
-            signature = f"{' '.join(binders)} : {ret_pred_ref} {target} = true"
-            return make_theorem(name, signature)
-
-    # Pattern 3a: Precondition-guarded return preservation
-    precond_match = _RE_PRECONDITION.match(tagged)
-    if precond_match:
-        func_symbol = _require_ref(refs, int(precond_match.group("fn_r")), role="function", source_name=source_name, line=line)
-        ret_pred = _require_ref(refs, int(precond_match.group("ret_r")), role="result predicate", source_name=source_name, line=line)
-        _require_callable(func_symbol, source_name=source_name, line=line)
-        _require_predicate(ret_pred, source_name=source_name, line=line)
-        specialized_params, return_type = _specialize_text_params(func_symbol)
-        binders, arg_names = _binders_without_defaults(specialized_params)
-        fn_ref = registry.ref_for_lean(func_symbol)
-        ret_pred_ref = registry.ref_for_lean(ret_pred)
-        call_expr = f"{fn_ref} {' '.join(arg_names)}" if arg_names else fn_ref
-        target = f"({call_expr}).val" if _needs_val_unwrap(return_type, ret_pred, registry) else f"({call_expr})"
-        name = explicit_name or f"{func_symbol.local_name}_returns_{_pred_noun_camel(ret_pred)}"
-        binder_str = " ".join(binders)
-        signature = (f"{binder_str} : " if binder_str else ": ") + f"{ret_pred_ref} {target} = true"
-        return make_theorem(name, signature)
-
-    # Pattern 3b: Unconditional return preservation (`[For any <a>T</a>,] [the] <a>f</a> [(for any/all ...)] always returns a(n) <a>B</a>`)
-    always_match = _RE_ALWAYS_RETURNS.match(tagged)
-    if always_match:
-        paren_text = always_match.group("paren")
-        if paren_text is not None and _RE_CONDITIONAL_OR_EXCLUSION_WORD.search(paren_text):
-            raise CompileError(
-                f"Parenthetical '({paren_text})' in unconditional return theorem contains conditional or exclusion wording; "
-                "use a conditional theorem pattern or annotate with `lean-name=\"...\" lean-signature=\"...\"`.",
-                source=source_name,
-                line=line,
-            )
-        func_symbol = _require_ref(refs, int(always_match.group("fn_r")), role="function", source_name=source_name, line=line)
-        _require_callable(func_symbol, source_name=source_name, line=line)
-        ret_pred = _require_ref(refs, int(always_match.group("ret_r")), role="result predicate", source_name=source_name, line=line)
-        _require_predicate(ret_pred, source_name=source_name, line=line)
-        ret_pred_ref = registry.ref_for_lean(ret_pred)
-        specialized_params, return_type = _specialize_text_params(func_symbol)
-        binders, arg_names = _binders_without_defaults(specialized_params)
-        fn_ref = registry.ref_for_lean(func_symbol)
-        call_expr = f"{fn_ref} {' '.join(arg_names)}" if arg_names else fn_ref
-        target = f"({call_expr}).val" if _needs_val_unwrap(return_type, ret_pred, registry) else f"({call_expr})"
-        name = explicit_name or f"{func_symbol.local_name}_returns_{_pred_noun_camel(ret_pred)}"
-        binder_str = " ".join(binders)
-        signature = (f"{binder_str} : " if binder_str else ": ") + f"{ret_pred_ref} {target} = true"
-        return make_theorem(name, signature)
-
-    # Pattern 4: Single-direction left inverse (threading input/output proof params and prior witness theorems)
-    left_inv_a_match = _RE_LEFT_INVERSE_A.match(tagged)
-    left_inv_b_match = None if left_inv_a_match is not None else _RE_LEFT_INVERSE_B.match(tagged)
-    left_inverse_pair: tuple[int, int] | None = None
-    left_inverse_qual_pred_idx: int | None = None
-    if left_inv_a_match is not None:
-        left_inverse_pair = (int(left_inv_a_match.group(1)), int(left_inv_a_match.group(2)))
-    elif left_inv_b_match is not None:
-        left_inverse_pair = (int(left_inv_b_match.group(1)), int(left_inv_b_match.group(2)))
-        if left_inv_b_match.group("qual_pred") is not None:
-            left_inverse_qual_pred_idx = int(left_inv_b_match.group("qual_pred"))
-    else:
-        left_inv_c_match = _RE_LEFT_INVERSE_C.match(tagged)
-        if left_inv_c_match is not None:
-            var1 = vars_list[int(left_inv_c_match.group("v1"))]
-            var2 = vars_list[int(left_inv_c_match.group("v2"))]
-            var0 = vars_list[int(left_inv_c_match.group("v0"))] if left_inv_c_match.group("v0") is not None else var1
-            if var0 == var1 == var2:
-                left_inverse_pair = (int(left_inv_c_match.group("outer")), int(left_inv_c_match.group("inner")))
-    if left_inverse_pair is not None:
-        outer_idx, inner_idx = left_inverse_pair
-        outer_symbol = _require_ref(refs, outer_idx, role="outer inverse function", source_name=source_name, line=line)
-        inner_symbol = _require_ref(refs, inner_idx, role="inner function", source_name=source_name, line=line)
-        _require_callable(outer_symbol, source_name=source_name, line=line)
-        _require_callable(inner_symbol, source_name=source_name, line=line)
-        input_params, _ = _specialize_text_params(inner_symbol)
-        output_params, _ = _specialize_text_params(outer_symbol)
-        in_data = [param for param in input_params if not is_proof_param(param) and param.default is None]
-        in_proofs = [param for param in input_params if is_proof_param(param)]
-        out_data = [param for param in output_params if not is_proof_param(param) and param.default is None]
-        out_proofs = [param for param in output_params if is_proof_param(param)]
-        if len(in_data) != 1 or len(out_data) != 1:
-            raise CompileError(
-                f"Left-inverse prose requires unary functions (ignoring optional/proof params), "
-                f"got '{inner_symbol.lean_name}' and '{outer_symbol.lean_name}'.",
-                source=source_name,
-                line=line,
-            )
-        if left_inverse_qual_pred_idx is not None:
-            qual_pred_symbol = _require_ref(
-                refs, left_inverse_qual_pred_idx, role="input qualifier predicate", source_name=source_name, line=line
-            )
-            _require_predicate(qual_pred_symbol, source_name=source_name, line=line)
-            qual_pred_names = {qual_pred_symbol.local_name, registry.ref_for_lean(qual_pred_symbol)}
-            if not in_proofs or not any(
-                any(re.search(rf"\b{re.escape(pred_name)}\b", proof_param.type) for pred_name in qual_pred_names)
-                for proof_param in in_proofs
-            ):
-                raise CompileError(
-                    f"Left-inverse qualifier predicate '{qual_pred_symbol.lean_name}' is not reflected in "
-                    f"'{inner_symbol.lean_name}' preconditions; annotate with `lean-name=\"...\" lean-signature=\"...\"`.",
-                    source=source_name,
-                    line=line,
-                )
-        x_param = in_data[0]
-        input_var_type = x_param.type
-        x_var = _clean_binder_name(x_param.name)
-        binders = [f"({x_var} : {input_var_type})"]
-        in_args = [x_var]
-        for input_param in in_proofs:
-            param_name = _clean_binder_name(input_param.name)
-            param_type = re.sub(rf"\b{re.escape(x_param.name)}\b", x_var, input_param.type)
-            binders.append(f"({param_name} : {param_type})")
-            in_args.append(param_name)
-
-        inner_ref = registry.ref_for_lean(inner_symbol)
-        outer_ref = registry.ref_for_lean(outer_symbol)
-        inner_call = f"{inner_ref} {' '.join(in_args)}"
-        out_args = [f"({inner_call})"]
-
-        out_x_name = out_data[0].name
-        for proof_idx, out_proof in enumerate(out_proofs):
-            expected_prop = re.sub(rf"\b{re.escape(out_x_name)}\b", f"({inner_call})", out_proof.type)
-            expected_template = _normalize_prop_template(expected_prop, x_var)
-            found_witness: _WitnessRecord | None = None
-            for witness in reversed(witnesses):
-                if witness.arg_type == input_var_type and witness.prop_template == expected_template:
-                    found_witness = witness
-                    break
-            if found_witness is not None:
-                out_args.append(f"({found_witness.theorem_name} {x_var})")
-            else:
-                hyp_name = "precondition" if len(out_proofs) == 1 else f"precondition{proof_idx + 1}"
-                binders.append(f"({hyp_name} : {expected_prop})")
-                out_args.append(hyp_name)
-
-        name = explicit_name or f"{outer_symbol.local_name}_inverts_{inner_symbol.local_name}"
-        signature = f"{' '.join(binders)} : {outer_ref} {' '.join(out_args)} = {x_var}"
-        return make_theorem(name, signature)
-
-    # Pattern 5: Zero-error grammar equivalence
-    equiv_match = _RE_ZERO_ERROR_EQUIV.match(tagged)
-    if equiv_match:
-        if equiv_match.group("unique"):
-            raise CompileError(
-                "Unique-derivation clause cannot be compiled from prose alone because the derivation type "
-                "is not declared as a compiled symbol; split the equivalence and uniqueness statements into "
-                "separate `.theorem` blocks and annotate the uniqueness block with `lean-name=\"...\" lean-signature=\"...\"`.",
-                source=source_name,
-                line=line,
-            )
-        parser_symbol = _require_ref(
-            refs, int(equiv_match.group("parser_r")), role="parser", source_name=source_name, line=line
+        head_toks, tail_toks = comma_parts[0], comma_parts[1]
+        algo_ref = next(
+            (
+                sym
+                for t in head_toks
+                if t.kind == "ref"
+                and (sym := self.registry.resolve_token(t, line, required=False)) is not None
+                and sym.kind in ("algorithm", "state-machine")
+            ),
+            None,
         )
-        if parser_symbol.effect != "parse":
+        if algo_ref is None:
             raise CompileError(
-                f"Zero-error equivalence requires a `parse`-effect algorithm, but '{parser_symbol.lean_name}' has effect '{parser_symbol.effect}'.",
-                source=source_name,
+                f"Expected an algorithm or state-machine reference in `Whenever the preconditions of ... hold`: {tokens_to_str(head_toks)}",
+                source=self.source,
                 line=line,
             )
-        if equiv_match.group("in_r") is not None:
-            _require_ref(refs, int(equiv_match.group("in_r")), role="input type", source_name=source_name, line=line)
+        spec_params, ret_ty = _specialize_text_params(algo_ref)
+        binders, arg_names = _binders_without_defaults(spec_params)
+        env: dict[str, str] = {}
+        hyps: dict[str, str] = {}
+        for param, clean_name in zip([p for p in spec_params if not p.implicit and not p.instance], arg_names):
+            env[param.name] = clean_name
+            env[clean_name] = clean_name
+            env[f"_ty_{param.name}"] = param.type
+            env[f"_ty_{clean_name}"] = param.type
+            if is_proof_param(param):
+                m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", param.type.strip())
+                if m_inv:
+                    hyps[f"_inv_{m_inv.group(1)}:{m_inv.group(2)}"] = clean_name
 
-        grammar_symbol = _require_ref(refs, int(equiv_match.group("gram_r")), role="grammar", source_name=source_name, line=line)
-        if grammar_symbol.kind != "grammar":
-            raise CompileError(
-                f"Zero-error equivalence RHS expected a `grammar` symbol, but '{grammar_symbol.lean_name}' has kind '{grammar_symbol.kind}'.",
-                source=source_name,
-                line=line,
-            )
-
-        parser_params, _ = _specialize_text_params(parser_symbol)
-        data_params = [param for param in parser_params if not is_proof_param(param)]
-        if not data_params:
-            raise CompileError(
-                f"Parser '{parser_symbol.lean_name}' has no explicit input parameter.",
-                source=source_name,
-                line=line,
-            )
-        input_type = data_params[0].type or "String"
-
-        flag_vals: dict[str, str] = {}
-        raw_flags = equiv_match.group("flags") or ""
-        for flag_match in _RE_FLAG_BINDING.finditer(raw_flags):
-            raw_flag = (
-                vars_list[int(flag_match.group("v"))]
-                if flag_match.group("v") is not None
-                else (flag_match.group("code") or flag_match.group("word") or "")
-            )
-            matched_param = _match_param_name(raw_flag, data_params[1:])
-            if matched_param is None:
-                raise CompileError(
-                    f"Unknown parser flag '{raw_flag}' for '{parser_symbol.lean_name}'.",
-                    source=source_name,
+        # If `tail_toks` starts with `let <var>result</var> be ...; <prop>`, bind `result` to the full call with `arg_names`
+        semi_parts = _split_top_level_regex(tail_toks, re.compile(r";\s*"), maxsplit=1)
+        if len(semi_parts) == 2 and semi_parts[0] and semi_parts[1]:
+            let_head = semi_parts[0]
+            res_var = next((t for t in let_head if t.kind == "var"), None)
+            if res_var is not None:
+                lean_res = sanitize_ident(res_var.val)
+                fn_call = f"({self.registry.ref_for_lean(algo_ref)} {' '.join(arg_names)})" if arg_names else self.registry.ref_for_lean(algo_ref)
+                env[res_var.val] = lean_res
+                env[f"_ty_{res_var.val}"] = ret_ty
+                env[f"_ty_{lean_res}"] = ret_ty
+                meta = algo_ref.unit_meta or {}
+                if meta.get("primary_env_field"):
+                    env[f"_sm_env_field_{res_var.val}"] = str(meta["primary_env_field"])
+                    if meta.get("primary_env_type"):
+                        env[f"_sm_env_type_{res_var.val}"] = str(meta["primary_env_type"])
+                body_prop = self.compile_prop(semi_parts[1], env, line, hyp_env=hyps)
+                signature = f"{' '.join(binders)} : let {lean_res} := {fn_call}; {body_prop}"
+                return CompiledTheorem(
+                    name=name,
+                    lean_name=bs_lean.qualifyLeanName(name, namespace),
+                    signature=signature,
                     line=line,
-                )
-            flag_vals[matched_param.name] = flag_match.group("val").lower()
-
-        call_args = ["input"]
-        for extra_param in data_params[1:]:
-            if extra_param.name in flag_vals:
-                call_args.append(flag_vals[extra_param.name])
-            elif extra_param.default is not None:
-                continue
-            else:
-                raise CompileError(
-                    f"Parser '{parser_symbol.lean_name}' requires parameter '{extra_param.name}' which is not bound in theorem prose.",
-                    source=source_name,
-                    line=line,
+                    source_kind="prose",
+                    anchor_id=anchor_id,
+                    prose=prose,
                 )
 
-        grammar_params, _ = _specialize_text_params(grammar_symbol)
-        gram_data = [param for param in grammar_params if not is_proof_param(param)]
-        if len(gram_data) > 1:
-            raise CompileError(
-                f"Grammar '{grammar_symbol.lean_name}' requires extra context parameters; use `lean-signature`.",
-                source=source_name,
-                line=line,
-            )
-        grammar_input_type = gram_data[0].type if gram_data else "String"
-        ref_in = registry.find_refined_type(input_type)
-        source_grammar = "input.val" if (ref_in is not None and grammar_input_type == _pred_carrier_type(ref_in)) else "input"
-
-        parser_call = f"{registry.ref_for_lean(parser_symbol)} {' '.join(call_args)}"
-        gram_call = f"{registry.ref_for_lean(grammar_symbol)} {source_grammar}"
-        rhs = f'{source_grammar} = "" ∨ {gram_call}' if equiv_match.group("empty") else gram_call
-        name = explicit_name or f"{parser_symbol.local_name}_zero_errors_iff_{_lower_first(grammar_symbol.local_name)}"
-        signature = f"(input : {input_type}) : (∃ parsed, {parser_call} = ⟨some parsed, []⟩) ↔ {rhs}"
-        return make_theorem(name, signature)
-
-    raise CompileError(
-        f"Unrecognized opted-in theorem prose: {tagged!r}. "
-        "Use a supported theorem prose pattern or annotate with `lean-name=\"...\" lean-signature=\"...\"`.",
-        source=source_name,
-        line=line,
-    )
+        body_prop = self.compile_prop(tail_toks, env, line, hyp_env=hyps)
+        signature = f"{' '.join(binders)} : {body_prop}" if binders else f": {body_prop}"
+        return CompiledTheorem(
+            name=name,
+            lean_name=bs_lean.qualifyLeanName(name, namespace),
+            signature=signature,
+            line=line,
+            source_kind="prose",
+            anchor_id=anchor_id,
+            prose=prose,
+        )
 
 
 def _validate_required_theorem_id(theorem_el: Element, *, source_name: str) -> str:
@@ -934,7 +1463,6 @@ def _check_no_descendant_lean_opt_in(
                 continue
             if el_has_lean_attr(child):
                 if child.tag == "var":
-                    # Pure `<var lean-type="...">` is only a type hint, not an opt-in attribute.
                     extra_attrs = [
                         attr_name
                         for attr_name in (child.attrs or {})
@@ -1008,64 +1536,46 @@ def _collect_single_div_item(
 
 def _extract_theorem_prose(block_el: Element, non_theorem_ignored: frozenset[str]) -> str:
     """Extract normalized, Lean-doc-comment-safe prose from an enclosing theorem block element."""
-    parts: list[str] = []
 
-    def has_semantic_child(node: Element) -> bool:
-        for sub_el in node.children:
-            if isinstance(sub_el, Element):
-                if sub_el.tag in ("a", "dfn", "var"):
-                    return True
-                if has_semantic_child(sub_el):
-                    return True
-        return False
-
-    def walk(node: Element) -> None:
+    def render_inline(node: Element) -> str:
+        parts: list[str] = []
         for child in node.children:
             if isinstance(child, str):
                 parts.append(child)
                 continue
+            if not isinstance(child, Element):
+                continue
             if el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored):
                 continue
-            if child.tag in ("span", "div", "a") and child.classes and "marker" in child.classes:
-                continue
-            if child.tag == "a" and child.classes and "self-link" in child.classes:
-                continue
-            if child.tag == "br":
-                parts.append(" ")
-                continue
-            if child.tag == "code" and not has_semantic_child(child):
-                raw_text = el_text(child, non_theorem_ignored)
-                code_text = clean_whitespace(raw_text)
-                if not code_text and raw_text:
-                    code_text = " "
-                if code_text:
-                    if "`" in code_text:
-                        max_run = max(len(match.group(0)) for match in re.finditer(r"`+", code_text))
-                        fence = "`" * (max_run + 1)
-                        parts.append(f"{fence} {code_text} {fence}")
+            if child.tag == "code":
+                has_semantic_child = any(
+                    isinstance(gc, Element) and gc.tag in ("a", "var")
+                    for gc in child.children
+                )
+                if has_semantic_child:
+                    parts.append(render_inline(child))
+                else:
+                    raw = clean_whitespace(el_text(child, non_theorem_ignored))
+                    if "`" in raw:
+                        parts.append(f"`` {raw} ``")
                     else:
-                        parts.append(f"`{code_text}`")
-                continue
-            if child.tag == "sup":
-                suppressed_text = clean_whitespace(el_text(child, non_theorem_ignored))
-                if suppressed_text:
-                    parts.append(f"^({suppressed_text})" if " " in suppressed_text else f"^{suppressed_text}")
-                continue
-            is_block = child.tag in ("p", "li", "div", "ul", "ol", "dl", "dt", "dd", "tr")
-            if is_block:
-                parts.append(" ")
-            walk(child)
-            if is_block:
-                parts.append(" ")
+                        parts.append(f"`{raw}`")
+            elif child.tag in ("p", "li", "div"):
+                sub = clean_whitespace(render_inline(child))
+                if sub:
+                    if parts and not parts[-1].endswith(" "):
+                        parts.append(" ")
+                    parts.append(sub)
+            else:
+                parts.append(render_inline(child))
+        return "".join(parts)
 
-    walk(block_el)
-    text = clean_whitespace("".join(parts))
-    text = re.sub(r"\s+([,.;:)])", r"\1", text)
+    text = clean_whitespace(render_inline(block_el))
     text = re.sub(r"\(\s+", "(", text)
+    text = re.sub(r"\s+([.,;:!?)])", r"\1", text)
     while "/-" in text or "-/" in text:
         text = text.replace("/-", "/ -").replace("-/", "- /")
-    text = re.sub(r" {2,}", " ", text)
-    return text.strip()
+    return text
 
 
 def compile_theorems(
@@ -1073,16 +1583,17 @@ def compile_theorems(
     registry: SymbolRegistry,
     ignored_classes: frozenset[str],
     *,
+    source_name: str,
+    namespace: str | None,
     theorem_class: str = "theorem",
-    source_name: str = "<string>",
-    namespace: str | None = None,
 ) -> list[CompiledTheorem]:
-    """Compile all explicitly opted-in `.theorem` blocks in `root` into Lean challenge declarations (1 theorem per block)."""
+    """Compile all explicitly opted-in `.theorem` blocks in `root` plus auto-emitted `Nonempty <driver>_Invariants` (`P19`)."""
     theorem_classes = frozenset({"theorem", theorem_class.lower()})
     non_theorem_ignored = ignored_classes - theorem_classes
     theorem_els = collect_opted_in_theorems(root, ignored_classes, theorem_class=theorem_class)
     all_theorems: list[CompiledTheorem] = []
     witnesses: list[_WitnessRecord] = []
+    prop_compiler = PropCompiler(registry, source_name, witnesses=witnesses)
     seen_names: dict[str, int] = {}
 
     for theorem_el in theorem_els:
@@ -1132,16 +1643,13 @@ def compile_theorems(
                     source=source_name,
                     line=line,
                 )
-            theorem = _compile_prose_sentence(
+            theorem = prop_compiler.compile_theorem_sentence(
                 sentences[0],
-                registry,
-                source_name=source_name,
-                line=line,
                 namespace=namespace,
                 explicit_name=explicit_name,
-                witnesses=witnesses,
                 anchor_id=container_id,
                 prose=block_prose,
+                line=line,
             )
 
         if theorem.name in seen_names:
@@ -1152,6 +1660,26 @@ def compile_theorems(
             )
         seen_names[theorem.name] = theorem.line
         all_theorems.append(theorem)
+
+    # P19: Auto-emit `Nonempty <driver>_Invariants` for every compiled state machine with `has_inv_witness=True`
+    for sym in registry.local_symbols.values():
+        meta = sym.unit_meta or {}
+        if sym.kind == "state-machine" and meta.get("has_inv_witness") is True:
+            driver = str(meta.get("driver_base") or f"{sym.local_name}With")
+            auto_name = f"{driver}_state_assertions_hold"
+            if auto_name not in seen_names:
+                seen_names[auto_name] = 0
+                all_theorems.append(
+                    CompiledTheorem(
+                        name=auto_name,
+                        lean_name=bs_lean.qualifyLeanName(auto_name, namespace),
+                        signature=f": Nonempty {driver}_Invariants",
+                        line=0,
+                        source_kind="auto",
+                        anchor_id=sym.id,
+                        prose=f"All state-machine invariant assertions for `{driver}` are satisfiable.",
+                    )
+                )
 
     return all_theorems
 

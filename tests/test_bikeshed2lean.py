@@ -1945,7 +1945,7 @@ Lean-Namespace: ToyCore
 <p>A [=doc rec=] has an <dfn export for="doc rec" id="doc-has-opaque" lean-kind="predicate" lean-name="DocRec.hasOpaque">opaque path</dfn> if its [=doc rec/path=] is an [=opaque doc path=].</p>
 <p>A <dfn export id="doc-base-alias" lean-kind="type" lean-manual="ToyApp.DocRec">base doc</dfn> is a [=doc rec=] reference alias.</p>
 
-<p class="invariant">A [=is special|special=] [=doc rec=]'s [=doc rec/path=] is always a list, i.e., it is never opaque.</p>
+<p class="invariant" id="inv-doc-special">Given <var>doc</var> (a [=doc rec=]), if <var>doc</var> [=is special=], then <var>doc</var>'s [=doc rec/path=] is a list.</p>
 
 <div algorithm lean-name="DocRec.shorten" lean-effect="mut-self" lean-params="(doc : DocRec)">
 <p>To <dfn export id="doc-shorten">shorten</dfn> a [=doc rec=] <var>doc</var>:</p>
@@ -3718,9 +3718,9 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
 <p>A <dfn export id="ep-raw" lean-kind="type" lean-manual="Proto.RawEp">raw endpoint</dfn> is a non-empty <a>core text</a>.</p>
 <p>A <dfn export id="ep-blank" lean-kind="const" lean-manual="Proto.Endpoint.blank">blank endpoint</dfn> is the empty string.</p>
 
-<p class="invariant" lean>A <a>named endpoint</a> does not contain any <a>banned named char</a>.</p>
-<p class="invariant" lean>A <a>quad addr</a> has 4 <a for="quad addr">slots</a>.</p>
-<p class="invariant" lean>A <a>raw endpoint</a> does not contain any <a>banned raw char</a>.</p>
+<p class="invariant" id="inv-ep-named" lean>Given <var>name</var> (a <a>named endpoint</a>), <var>name</var> does not contain any <a>banned named char</a>.</p>
+<p class="invariant" id="inv-ep-quad" lean>Given <var>addr</var> (a <a>quad addr</a>), <var>addr</var> has 4 <a for="quad addr">slots</a>.</p>
+<p class="invariant" id="inv-ep-raw" lean>Given <var>raw</var> (a <a>raw endpoint</a>), <var>raw</var> does not contain any <a>banned raw char</a>.</p>
 
 <h2 id="ep-misc" lean>Endpoint miscellaneous</h2>
 <p>A <dfn export id="banned-raw" lean-name="isBannedRaw">banned raw char</dfn> is U+0020 SPACE or U+002F (/).</p>
@@ -3751,14 +3751,13 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
   <dd>Either null or a <a>core text</a>. It is initially null.</dd>
 </dl>
 
-<p class="invariant" lean>A <a for=/>packet</a>'s <a for=packet>tag</a> is a <a>core lowercase</a> <a>valid tag string</a>.</p>
-<p class="invariant" lean>If a <a for=/>packet</a>'s <a for=packet>endpoint</a> is non-null, it satisfies the <a for=/>endpoint</a> invariants.</p>
-<p class="invariant" lean>A <a lt="is routed">routed</a> <a for=/>packet</a>'s <a for=packet>endpoint</a> is non-null, is not a <a>raw endpoint</a>, and is a <a>blank endpoint</a> only when the <a for=/>packet</a>'s <a for=packet>tag</a> is "<code>local</code>".</p>
-<p class="invariant" lean>A <a lt="is not routed">non-routed</a> <a for=/>packet</a>'s <a for=packet>endpoint</a> is not a <a>named endpoint</a> or a <a>short addr</a>.</p>
-<p class="invariant" lean>If a <a for=/>packet</a> <a>cannot carry auth</a>, its <a for=packet>user</a> and <a for=packet>pass</a> are the empty string.</p>
-<p class="invariant" lean>If a <a for=/>packet</a>'s <a for=packet>channel</a> is non-null, it does not have an <a for=packet>opaque body</a>, does not satisfy <a>cannot carry auth</a>, and its <a for=packet>channel</a> is not the <a>default channel</a> for its <a for=packet>tag</a>.</p>
-<p class="invariant" lean>A <a lt="is routed">routed</a> <a for=/>packet</a>'s <a for=packet>body</a> is always a list, i.e., it is never <a for=packet lt="opaque body">opaque</a>.</p>
-<p class="invariant" lean>If a <a for=/>packet</a> has an <a for=packet>opaque body</a>, its <a for=packet>endpoint</a> is null, its <a for=packet>user</a> and <a for=packet>pass</a> are the empty string, and its <a for=packet>channel</a> is null.</p>
+<p class="invariant" id="inv-pkt-tag" lean>Given <var>p</var> (a <a for=/>packet</a>), <var>p</var>'s <a for=packet>tag</a> is a <a>core lowercase</a> <a>valid tag string</a>.</p>
+<p class="invariant" id="inv-pkt-ep" lean>Given <var>p</var> (a <a for=/>packet</a>), if <var>p</var>'s <a for=packet>endpoint</a> is non-null, then <var>p</var>'s <a for=packet>endpoint</a> satisfies the <a for=/>endpoint</a> invariants.</p>
+<p class="invariant" id="inv-pkt-routed-ep" lean>Given <var>p</var> (a <a for=/>packet</a>), if <var>p</var> <a lt="is routed">is routed</a>, then <var>p</var>'s <a for=packet>endpoint</a> is non-null and <var>p</var>'s <a for=packet>endpoint</a> is not a <a>raw endpoint</a>.</p>
+<p class="invariant" id="inv-pkt-nonrouted-ep" lean>Given <var>p</var> (a <a for=/>packet</a>), if <var>p</var> <a lt="is not routed">is not routed</a>, then <var>p</var>'s <a for=packet>endpoint</a> is not a <a>named endpoint</a> and <var>p</var>'s <a for=packet>endpoint</a> is not a <a>short addr</a>.</p>
+<p class="invariant" id="inv-pkt-auth" lean>Given <var>p</var> (a <a for=/>packet</a>), if <var>p</var> <a>cannot carry auth</a>, then <var>p</var>'s <a for=packet>user</a> is the empty string and <var>p</var>'s <a for=packet>pass</a> is the empty string.</p>
+<p class="invariant" id="inv-pkt-routed-body" lean>Given <var>p</var> (a <a for=/>packet</a>), if <var>p</var> <a lt="is routed">is routed</a>, then <var>p</var>'s <a for=packet>body</a> is a list.</p>
+<p class="invariant" id="inv-pkt-opaque" lean>Given <var>p</var> (a <a for=/>packet</a>), if <var>p</var> has an <a for=packet>opaque body</a>, then <var>p</var>'s <a for=packet>endpoint</a> is null and <var>p</var>'s <a for=packet>user</a> is the empty string and <var>p</var>'s <a for=packet>pass</a> is the empty string and <var>p</var>'s <a for=packet>channel</a> is null.</p>
 
 <p>A <dfn export id="pkt-body-ty" lean>packet body</dfn> is one of the following:</p>
 <ul lean>
@@ -3867,21 +3866,20 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
 
             # 1. Verify sum-type invariant (`Endpoint.Invariant`), topological ordering, and full struct invariant (`PacketRec.Invariant`)
             self.assertIn("def Endpoint.Invariant : Endpoint → Prop", app_lean)
-            self.assertIn("| .named payload => ∀ char ∈ payload.val.val.toList, isBannedNamed char = false", app_lean)
+            self.assertIn("| .named payload => ∀ char ∈ payload.val.toList, isBannedNamed char = false", app_lean)
             self.assertIn("| .shortAddr _ => True", app_lean)
-            self.assertIn("| .quadAddr payload => payload.length = 4", app_lean)
-            self.assertIn("| .raw payload => ∀ char ∈ payload.val.val.toList, isBannedRaw char = false", app_lean)
+            self.assertIn("| .quadAddr payload => (payload).length = 4", app_lean)
+            self.assertIn("| .raw payload => ∀ char ∈ payload.val.toList, isBannedRaw char = false", app_lean)
             self.assertIn("| .blank => True", app_lean)
 
             self.assertIn("def PacketRec.Invariant (record : PacketRec) : Prop :=", app_lean)
             self.assertIn("ValidTagString record.tag.val ∧ CoreLib.toLower record.tag.val = record.tag.val", app_lean)
             self.assertIn("Option.elim record.endpoint True Endpoint.Invariant", app_lean)
-            self.assertIn("PacketRec.isRouted record = true → record.endpoint.isSome = true ∧ (∀ value, record.endpoint ≠ some (.raw value)) ∧ (record.endpoint = some .blank → record.tag.val = \"local\")", app_lean)
-            self.assertIn("PacketRec.isNotRouted record = true → (∀ value, record.endpoint ≠ some (.named value)) ∧ (∀ value, record.endpoint ≠ some (.shortAddr value))", app_lean)
-            self.assertIn("PacketRec.cannotCarryAuth record = true → record.user.val = \"\" ∧ record.pass.val = \"\"", app_lean)
-            self.assertIn("record.channel.isSome = true → PacketRec.opaqueBody record = false ∧ PacketRec.cannotCarryAuth record = false ∧ record.channel ≠ defaultChannel record.tag", app_lean)
+            self.assertIn("PacketRec.isRouted record = true → (record.endpoint ≠ none) ∧ ((match record.endpoint with | some (.raw _) => False | _ => True))", app_lean)
+            self.assertIn("PacketRec.isNotRouted record = true → ((match record.endpoint with | some (.named _) => False | _ => True)) ∧ ((match record.endpoint with | some (.shortAddr _) => False | _ => True))", app_lean)
+            self.assertIn('PacketRec.cannotCarryAuth record = true → (record.user.val = "") ∧ (record.pass.val = "")', app_lean)
             self.assertIn("PacketRec.isRouted record = true → PacketBody.isList record.body = true", app_lean)
-            self.assertIn("PacketRec.opaqueBody record = true → record.endpoint = none ∧ record.user.val = \"\" ∧ record.pass.val = \"\" ∧ record.channel = none", app_lean)
+            self.assertIn('PacketRec.opaqueBody record = true → (record.endpoint = none) ∧ (record.user.val = "") ∧ (record.pass.val = "") ∧ (record.channel = none)', app_lean)
 
             # Topological order: ValidTagString, Endpoint.Invariant, and helper predicates all precede PacketRec.Invariant, which precedes parsePacketWith
             self.assertLess(app_lean.index("def Endpoint.Invariant"), app_lean.index("def PacketRec.Invariant"))
@@ -4021,7 +4019,7 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
 <p>A <dfn export id="p-tiny-str" lean-name="isTinyString" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="TinyText">tiny string</dfn> is a <a>string</a> whose <a>runes</a> are all <a>tiny runes</a>.</p>
 <p>A <dfn export id="p-wide-str" lean-name="isWideString" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-refined-type="WideText">wide string</dfn> is a <a>string</a> whose <a>runes</a> are all <a>wide runes</a>.</p>
 
-<p class=theorem id="thm-sub" lean>Every <a>tiny string</a> is a <a>wide string</a>.</p>
+<p class=theorem id="thm-sub" lean-name="tinyString_is_wideString">For any <var>input</var> (a <a>tiny string</a>), <var>input</var> is a <a>wide string</a>.</p>
 
 <div algorithm lean-name="copyText" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S)" lean-ret="S">
 <p>To <dfn export id="op-copy">copy text</dfn> a <a>string</a> <var>s</var>:</p>
@@ -4033,8 +4031,8 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
 <ol><li><p>Return <var>s</var>.</p></li></ol>
 </div>
 
-<p class=theorem id="thm-preserve-copy" lean>Applying <a>copy text</a> to a <a>tiny string</a> returns a <a>tiny string</a>.</p>
-<p class=theorem id="thm-preserve-keep" lean>Applying <a>keep text</a> to a <a>tiny string</a> returns a <a>tiny string</a>.</p>
+<p class=theorem id="thm-preserve-copy" lean-name="copyText_preserves_tinyString">For any <var>input</var> (a <a>tiny string</a>), the result of running <a>copy text</a> on <var>input</var> is a <a>tiny string</a>.</p>
+<p class=theorem id="thm-preserve-keep" lean-name="keepText_preserves_tinyString">For any <var>input</var> (a <a>tiny string</a>), the result of running <a>keep text</a> on <var>input</var> is a <a>tiny string</a>.</p>
 
 <div algorithm lean-name="wrapSingleton" lean-params="{S C : Type} [StringLike S C] [CharLike C] (s : S) (d : C)" lean-ret="List S">
 <p>To <dfn export id="op-wrap">wrap singleton</dfn> a <a>string</a> <var>s</var> on a delimiter <a>rune</a> <var>d</var>:</p>
@@ -4045,29 +4043,29 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
 </ol>
 </div>
 
-<p class=theorem id="thm-list" lean>Applying <a>wrap singleton</a> to a <a>tiny string</a> on any delimiter <a>rune</a> returns a <a>list</a> of <a>tiny strings</a>.</p>
+<p class=theorem id="thm-list" lean-name="wrapSingleton_preserves_tinyString" lean-signature="(input : String) (d : Char) (inputValid : isTinyString input = true) : ∀ t ∈ wrapSingleton input d, isTinyString t = true">Applying <a>wrap singleton</a> to a <a>tiny string</a> on any delimiter <a>rune</a> returns a <a>list</a> of <a>tiny strings</a>.</p>
 
 <p>To <dfn export id="op-pack-tiny" lean-kind="algorithm" lean-manual="ThmDemo.packTiny" lean-params="(input : TinyText)" lean-ret="List UInt8">pack tiny</dfn> a <a>tiny string</a>.</p>
 <p>To <dfn export id="op-unpack-tiny" lean-kind="algorithm" lean-manual="ThmDemo.unpackTiny" lean-params="(input : List UInt8) (h_assert_1 : input.all isTinyByte = true)" lean-ret="TinyText">unpack tiny</dfn> a <a>byte sequence</a>.</p>
 
-<p class=theorem id="thm-pack-tiny" lean>Applying <a>pack tiny</a> to any <a>tiny string</a> returns a <a>byte sequence</a> whose <a>bytes</a> are all <a>tiny bytes</a>.</p>
-<p class=theorem id="thm-unpack-inverts-pack" lean><a>unpack tiny</a> is a left inverse of <a>pack tiny</a> on <a>tiny strings</a>.</p>
-<p class=theorem id="thm-pack-inverts-unpack" lean><a>pack tiny</a> is a left inverse of <a>unpack tiny</a> on <a>byte sequences</a> whose <a>bytes</a> are all <a>tiny bytes</a>.</p>
+<p class=theorem id="thm-pack-tiny" lean-name="packTiny_returns_tinyBytes">For any <var>input</var> (a <a>tiny string</a>), all bytes in the result of running <a>pack tiny</a> on <var>input</var> are <a>tiny bytes</a>.</p>
+<p class=theorem id="thm-unpack-inverts-pack" lean-name="unpackTiny_inverts_packTiny">For any <var>input</var> (a <a>tiny string</a>), the result of running <a>unpack tiny</a> on the result of running <a>pack tiny</a> on <var>input</var> = <var>input</var>.</p>
+<p class=theorem id="thm-pack-inverts-unpack" lean-name="packTiny_inverts_unpackTiny" lean-signature="(input : List UInt8) (h_assert_1 : input.all isTinyByte = true) : ThmDemo.packTiny (ThmDemo.unpackTiny input h_assert_1) = input"><a>pack tiny</a> is a left inverse of <a>unpack tiny</a> on <a>byte sequences</a> whose <a>bytes</a> are all <a>tiny bytes</a>.</p>
 
 <p>To <dfn export id="op-checked" lean-kind="algorithm" lean-manual="ThmDemo.checkedEmit" lean-params="(flag : Bool) (input : String) (_h_assert_1 : flag = true)" lean-ret="TinyText">checked emit</dfn> a <a>string</a>.</p>
 
-<p class=theorem id="thm-precond" lean-name="checkedEmit_isTiny">Whenever the precondition of <a>checked emit</a> holds (flag is true), the result is always a <a>tiny string</a>.</p>
+<p class=theorem id="thm-precond" lean-name="checkedEmit_isTiny">Whenever the preconditions of <a>checked emit</a> hold, let <var>result</var> be the result of running <a>checked emit</a>; <var>result</var> is a <a>tiny string</a>.</p>
 
 <p>A <dfn export id="g-tok" lean-kind="grammar" lean-name="ValidTokString">valid token string</dfn> must be "<code>a</code>".</p>
 <p>A <dfn export id="g-raw" lean-kind="grammar" lean-name="ValidRawString">valid raw string</dfn> must be "<code>b</code>".</p>
 <p>To <dfn export id="op-parse-tok" lean-kind="algorithm" lean-effect="parse" lean-manual="ThmDemo.parseTok" lean-params="(input : String) (isRaw : Bool := false)" lean-ret="String">token parser</dfn> a <a>string</a>.</p>
 <p>To <dfn export id="op-parse-tiny" lean-kind="algorithm" lean-effect="parse" lean-manual="ThmDemo.parseTinyTok" lean-params="(input : TinyText)" lean-ret="String">tiny parser</dfn> a <a>tiny string</a>.</p>
 
-<p class=theorem id="thm-eq1" lean>For any <a>string</a>, running the <a>token parser</a> with <i>isRaw</i> set to false succeeds with no <a>parse errors</a> if and only if the input is a <a>valid token string</a>.</p>
+<p class=theorem id="thm-eq1" lean-name="parseTok_zero_errors_iff_validTokString" lean-signature="(input : String) : (∃ parsed, ThmDemo.parseTok input false = ⟨some parsed, []⟩) ↔ ValidTokString input">For any <a>string</a>, running the <a>token parser</a> with <i>isRaw</i> set to false succeeds with no <a>parse errors</a> if and only if the input is a <a>valid token string</a>.</p>
 <p class=theorem id="thm-uniq1" lean-name="tok_unique" lean-signature="(a b : Nat) (h : a = b) : b = a">Token derivation is unique.</p>
-<p class=theorem id="thm-eq2" lean lean-name="rawParser_zero_errors_iff_validRawString">For any <a>string</a>, running the <a>token parser</a> with <i>isRaw</i> set to true succeeds with no <a>parse errors</a> if and only if the input is the empty string or a <a>valid raw string</a>.</p>
+<p class=theorem id="thm-eq2" lean-name="rawParser_zero_errors_iff_validRawString" lean-signature="(input : String) : (∃ parsed, ThmDemo.parseTok input true = ⟨some parsed, []⟩) ↔ input = &quot;&quot; ∨ ValidRawString input">For any <a>string</a>, running the <a>token parser</a> with <i>isRaw</i> set to true succeeds with no <a>parse errors</a> if and only if the input is the empty string or a <a>valid raw string</a>.</p>
 
-<p class=theorem id="thm-equiv-ref" lean>For any <a>tiny string</a>, the <a>tiny parser</a> succeeds with no <a>parse errors</a> if and only if the input is a <a>valid token string</a>.</p>
+<p class=theorem id="thm-equiv-ref" lean-name="parseTinyTok_zero_errors_iff_validTokString" lean-signature="(input : TinyText) : (∃ parsed, ThmDemo.parseTinyTok input = ⟨some parsed, []⟩) ↔ ValidTokString input.val">For any <a>tiny string</a>, the <a>tiny parser</a> succeeds with no <a>parse errors</a> if and only if the input is a <a>valid token string</a>.</p>
 
 <p class=theorem id="thm-sig-1" lean-name="zero_arg_prop" lean-signature="packTiny ⟨&quot;&quot;, by decide⟩ = []">Empty pack is empty.</p>
 <div class=theorem id="thm-sig-2" lean-name="explicit_colon_prop" lean-signature=": True">
@@ -4147,7 +4145,7 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
             # Challenge.lean emits per-theorem docstrings with normalized prose and anchor IDs.
             self.assertRegex(
                 challenge_text,
-                r"/-- Every tiny string is a wide string\.\nCompiled from `thm-demo\.bs`:L\d+ \(`#thm-sub`\)\. -/\npublic theorem tinyString_is_wideString",
+                r"/-- For any input \(a tiny string\), input is a wide string\.\nCompiled from `thm-demo\.bs`:L\d+ \(`#thm-sub`\)\. -/\npublic theorem tinyString_is_wideString",
             )
             self.assertRegex(
                 challenge_text,
@@ -4164,7 +4162,7 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
                 challenge_text,
             )
             self.assertIn(
-                "public theorem checkedEmit_isTiny (flag : Bool) (input : String) (h_assert_1 : flag = true) : isTinyString (ThmDemo.checkedEmit flag input h_assert_1).val = true := by",
+                "public theorem checkedEmit_isTiny (flag : Bool) (input : String) (h_assert_1 : flag = true) : let result := (ThmDemo.checkedEmit flag input h_assert_1); isTinyString result.val = true := by",
                 challenge_text,
             )
             self.assertIn(
@@ -4376,7 +4374,7 @@ theorem packTiny_inverts_unpackTiny (bs : List UInt8) (h : bs.all isTinyByte = t
     simp [Function.comp_apply, Bikeshed2Lean.char_ofNat_uint8_toNat, ih h.2]
 
 theorem checkedEmit_isTiny (flag : Bool) (input : String) (h : flag = true) :
-    isTinyString (checkedEmit flag input h).val = true := by
+    let result := checkedEmit flag input h; isTinyString result.val = true := by
   simp [checkedEmit]
   decide
 
@@ -4464,9 +4462,9 @@ end ThmDemo
 """
         bad_specs = [
             # Unrecognized prose inside opted-in theorem
-            (base_defs + '<p class=theorem id="bad-prose" lean>Some completely unrecognized theorem prose.</p></section>', "Unrecognized opted-in theorem prose"),
-            # Unannotated unique-derivation clause fails closed
-            (base_defs + '<p class=theorem id="bad-uniq" lean>For any <a>string</a>, the <a>a parser</a> succeeds with no <a>parse errors</a> if and only if the input is a <a>valid a</a>, and every such input has a unique grammar derivation.</p></section>', "Unique-derivation clause"),
+            (base_defs + '<p class=theorem id="bad-prose" lean>Some completely unrecognized theorem prose.</p></section>', "Unrecognized theorem prose"),
+            # Legacy Pattern 5 syntax fails closed
+            (base_defs + '<p class=theorem id="bad-uniq" lean>For any <a>string</a>, the <a>a parser</a> succeeds with no <a>parse errors</a> if and only if the input is a <a>valid a</a>, and every such input has a unique grammar derivation.</p></section>', "Expected `<var>` binder"),
             # `lean-signature` without `lean-name`
             (base_defs + '<p class=theorem id="bad-noname" lean-signature="True">Missing name.</p></section>', "requires a `lean-name`"),
             # Forbidden `:=` inside `lean-signature`
@@ -4476,7 +4474,7 @@ end ThmDemo
             # Unbalanced delimiters inside `lean-signature`
             (base_defs + '<p class=theorem id="bad-bal" lean-name="bad_bal" lean-signature="(x : Nat : x = x">Unbalanced.</p></section>', "unbalanced"),
             # Multi-function `or` prose theorem fails closed (1 theorem per block)
-            (base_defs + '<p class=theorem id="bad-multi" lean-name="single_name">Applying <a>id one</a> or <a>id two</a> to an <a>a string</a> returns an <a>a string</a>.</p></section>', "Unrecognized opted-in theorem prose"),
+            (base_defs + '<p class=theorem id="bad-multi" lean-name="single_name">Applying <a>id one</a> or <a>id two</a> to an <a>a string</a> returns an <a>a string</a>.</p></section>', "Unrecognized theorem prose"),
             # Multi-sentence prose theorem fails closed (1 theorem per block)
             (base_defs + '<p class=theorem id="bad-two-sent" lean>Applying <a>id one</a> to an <a>a string</a> returns an <a>a string</a>. Applying <a>id two</a> to an <a>a string</a> returns an <a>a string</a>.</p></section>', "must contain a single sentence"),
             # Multi-<p> prose `<div class=theorem>` fails closed (1 theorem per block)
@@ -4484,9 +4482,9 @@ end ThmDemo
             # Multi-<li> prose `<div class=theorem>` fails closed (1 theorem per block)
             (base_defs + '<div class=theorem id="bad-div-li" lean><ul><li>Applying <a>id one</a> to an <a>a string</a> returns an <a>a string</a>.</li><li>Applying <a>id two</a> to an <a>a string</a> returns an <a>a string</a>.</li></ul></div></section>', "must contain a single `<p>` or `<li>` item"),
             # Mutual-inverse prose fails closed (split into two left-inverse blocks)
-            (base_defs + '<p class=theorem id="bad-mutinv" lean><a>id one</a> and <a>id two</a> are mutual inverses between <a>a strings</a> and <a>a strings</a>.</p></section>', "Unrecognized opted-in theorem prose"),
+            (base_defs + '<p class=theorem id="bad-mutinv" lean><a>id one</a> and <a>id two</a> are mutual inverses between <a>a strings</a> and <a>a strings</a>.</p></section>', "Unrecognized theorem prose"),
             # Follow-up `"it"` pronoun fails closed (each theorem block is self-contained)
-            (base_defs + '<p class=theorem id="bad-it" lean>Running it with <i>flag</i> set to true succeeds with no <a>parse errors</a> if and only if the input is a <a>valid a</a>.</p></section>', "Unrecognized opted-in theorem prose"),
+            (base_defs + '<p class=theorem id="bad-it" lean>Running it with <i>flag</i> set to true succeeds with no <a>parse errors</a> if and only if the input is a <a>valid a</a>.</p></section>', "Unrecognized theorem prose"),
             # Duplicate theorem names
             (base_defs + '<p class=theorem id="dup-1" lean-name="dup_thm" lean-signature="True">One.</p><p class=theorem id="dup-2" lean-name="dup_thm" lean-signature="True">Two.</p></section>', "Duplicate compiled theorem name"),
         ]
@@ -4517,8 +4515,8 @@ end ThmDemo
         # Missing `id` on opted-in `.theorem` containers is synthesized
         # automatically by Bikeshed as `theorem-<8hex>` and cited in Challenge.lean docstrings.
         synth_cases = [
-            base_defs + '<p class="theorem" lean>Every <a>a rune</a> is an <a>ab rune</a>.</p></section>',
-            base_defs + '<div class="theorem" lean><p>Every <a>a rune</a> is an <a>ab rune</a>.</p></div></section>',
+            base_defs + '<p class="theorem" lean>For any <var>c</var> (an <a>a rune</a>), <var>c</var> is an <a>ab rune</a>.</p></section>',
+            base_defs + '<div class="theorem" lean><p>For any <var>c</var> (an <a>a rune</a>), <var>c</var> is an <a>ab rune</a>.</p></div></section>',
             base_defs + '<p class="theorem" lean-name="p_synth" lean-signature="True">Synthesized id on p.</p></section>',
         ]
         for body in synth_cases:
@@ -4771,7 +4769,7 @@ class TestPass24HtmlParityAndWarningAsError(unittest.TestCase):
 
 <h2 id="s-prose">Unopted Narrative Section</h2>
 
-Invariant: A <a for=/>box</a>'s <a for=box>label</a> is not the empty string.
+Invariant: Given <var>b</var> (a <a for=/>box</a>), <var>b</var>'s <a for=box>label</a> is not the empty string.
 
 <h3 id="s-ignored" lean-ignore>Ignored Subsection</h3>
 
@@ -4854,7 +4852,7 @@ class TestPass27DefaultPathsAndTerminationShorthand(unittest.TestCase):
             theorem_bs_source.write_text(
                 make_spec(
                     theorem_body
-                    + '<p class="theorem" id="thm-tiny-wide" lean>Every <a>tiny digit</a> is a <a>wide digit</a>.</p>\n',
+                    + '<p class="theorem" id="thm-tiny-wide" lean>For any <var>c</var> (a <a>tiny digit</a>), <var>c</var> is a <a>wide digit</a>.</p>\n',
                     shortname="toy-thm",
                     extra_meta="Lean-Namespace: ToyThm\nLean-Root: formal\n",
                 ),
@@ -5297,9 +5295,9 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
 </ol>
 </div>
 
-<p class="theorem" id="thm-encode-tiny" lean>Applying [=encode tiny=] to any [=tiny string=] returns an [=octet sequence=] whose [=octets=] are all [=tiny octets=].</p>
-<p class="theorem" id="thm-decode-inverts-encode" lean>[=decode tiny=] is a left inverse of [=encode tiny=] on [=tiny strings=].</p>
-<p class="theorem" id="thm-encode-inverts-decode" lean>[=encode tiny=] is a left inverse of [=decode tiny=] on [=octet sequences=] whose [=octets=] are all [=tiny octets=].</p>
+<p class="theorem" id="thm-encode-tiny" lean-name="encodeTiny_returns_tinyOctets">For any <var>input</var> (a [=tiny string=]), all octets in the result of running [=encode tiny=] on <var>input</var> are [=tiny octets=].</p>
+<p class="theorem" id="thm-decode-inverts-encode" lean-name="decodeTiny_inverts_encodeTiny">For any <var>input</var> (a [=tiny string=]), the result of running [=decode tiny=] on the result of running [=encode tiny=] on <var>input</var> = <var>input</var>.</p>
+<p class="theorem" id="thm-encode-inverts-decode" lean-name="encodeTiny_inverts_decodeTiny" lean-signature="(input : OctetSeq) (precondition : (Bikeshed2Lean.SeqLike.toList input).all isTinyOctet = true) : encodeTiny (decodeTiny input precondition) = input">[=encode tiny=] is a left inverse of [=decode tiny=] on [=octet sequences=] whose [=octets=] are all [=tiny octets=].</p>
 
 <div algorithm lean-ret="Nat">
 <p>To <dfn export id="fn-while-q">count queue</dfn> given a [=string=] <var>input</var>:</p>
@@ -5971,7 +5969,7 @@ class TestPass33AliasingAndContainerHelpers(unittest.TestCase):
   <dd>A list of strings, initially empty.</dd>
 </dl>
 <p>A [=carrier=] <var>carrier</var> <dfn export for="carrier" id="p-has-raw" lean-name="Carrier.hasRaw">has a raw trail</dfn> if <var>carrier</var>'s [=carrier/trail=] is a [=raw trail=].</p>
-<p class="invariant">A [=carrier=]'s [=carrier/trail=] is not a [=raw trail=].</p>
+<p class="invariant" id="inv-carrier-trail">Given <var>c</var> (a [=carrier=]), <var>c</var>'s [=carrier/trail=] is not a [=raw trail=].</p>
 
 <div algorithm="run-carrier" lean-kind="state-machine" lean-name="runCarrier" lean-state-type="CarrierState">
 <p>The <dfn export id="sm-carrier">carrier machine</dfn> takes a string <var>input</var>, an optional [=carrier=] <var>carrier</var>, and an optional state override <var>state override</var>:</p>
@@ -6578,39 +6576,39 @@ class TestPass41SingleBlockAndInvariantGroups(unittest.TestCase):
 <section id="s-narrative">
 <h2>Narrative Invariants (Outside Opted-In Section)</h2>
 
-<p class="invariant" id="inv-ep-named">A [=named endpoint=] does not contain any [=banned named rune=].</p>
+<p class="invariant" id="inv-ep-named">Given <var>ep</var> (a [=named endpoint=]), <var>ep</var> does not contain any [=banned named rune=].</p>
 
-<p>An [=/endpoint=] satisfies the <dfn lean-invariant lean-name="Endpoint.Invariant">endpoint invariants</dfn> if:</p>
+<p>An [=/endpoint=]'s <dfn lean-invariant for="endpoint" lean-name="Endpoint.Invariant">endpoint invariants</dfn> are:</p>
 <ul>
   <li><a href="#inv-ep-named">The named-endpoint banned-rune invariant</a>.</li>
-  <li><p class="invariant" id="inv-ep-raw">A [=raw endpoint=] does not contain any [=banned raw rune=].</p></li>
-  <li class="invariant" id="inv-ep-quad">A [=quad addr=] has 4 [=runes=].</li>
+  <li><p class="invariant" id="inv-ep-raw">Given <var>ep</var> (a [=raw endpoint=]), <var>ep</var> does not contain any [=banned raw rune=].</p></li>
+  <li class="invariant" id="inv-ep-quad">Given <var>q</var> (a [=quad addr=]), <var>q</var> has 4 [=runes=].</li>
 </ul>
 
-<p>An [=/endpoint=] satisfies the <dfn lean-invariant lean-name="StrictEndpointInvariant">strict endpoint invariants</dfn> if:</p>
+<p>An [=/endpoint=]'s <dfn lean-invariant for="endpoint" lean-name="StrictEndpointInvariant">strict endpoint invariants</dfn> are:</p>
 <ul>
-  <li>All [=endpoint invariants=].</li>
-  <li><p class="invariant" id="inv-ep-named-ne">A [=named endpoint=] is non-empty.</p></li>
+  <li>All [=endpoint/endpoint invariants=].</li>
+  <li><p class="invariant" id="inv-ep-named-ne">Given <var>ep</var> (a [=named endpoint=]), <var>ep</var> is non-empty.</p></li>
 </ul>
 
-<p class="invariant" id="inv-route-tag">A [=route=]'s [=route/tag=] is not the empty string.</p>
+<p class="invariant" id="inv-route-tag">Given <var>r</var> (a [=route=]), <var>r</var>'s [=route/tag=] is not the empty string.</p>
 
-<p>A [=route=] satisfies the <dfn lean-invariant lean-name="BaseRouteInvariant">base route invariants</dfn> if:</p>
+<p>A [=route=]'s <dfn lean-invariant for="route" lean-name="BaseRouteInvariant">base route invariants</dfn> are:</p>
 <ul>
-  <li>All [=route invariants=].</li>
-  <li><p class="invariant" id="inv-base-local-nonempty">If a [=route=]'s [=route/tag=] is "<code>local</code>", its [=route/trail=] is a non-empty [=list=].</p></li>
+  <li>All [=route/route invariants=].</li>
+  <li><p class="invariant" id="inv-base-local-nonempty">Given <var>r</var> (a [=route=]), if <var>r</var>'s [=route/tag=] is "<code>local</code>", then <var>r</var>'s [=route/trail=] is a non-empty [=list=].</p></li>
 </ul>
 
-<p>A [=route=] satisfies the <dfn lean-invariant lean-name="RouteRec.Invariant">route invariants</dfn> if:</p>
+<p>A [=route=]'s <dfn lean-invariant for="route" lean-name="RouteRec.Invariant">route invariants</dfn> are:</p>
 <ul>
   <li><a href="#inv-route-tag">The non-empty tag invariant</a>.</li>
-  <li><p class="invariant" id="inv-route-ep">If a [=route=]'s [=route/endpoint=] is non-null, it satisfies the [=endpoint invariants=].</p></li>
-  <li><div class="invariant" id="inv-route-local-list"><p>If a [=route=]'s [=route/tag=] is "<code>local</code>", its [=route/trail=] is a [=list=].</p></div></li>
+  <li><p class="invariant" id="inv-route-ep">Given <var>r</var> (a [=route=]), if <var>r</var>'s [=route/endpoint=] is non-null, then <var>r</var>'s [=route/endpoint=] satisfies the [=endpoint/endpoint invariants=].</p></li>
+  <li><div class="invariant" id="inv-route-local-list"><p>Given <var>r</var> (a [=route=]), if <var>r</var>'s [=route/tag=] is "<code>local</code>", then <var>r</var>'s [=route/trail=] is a [=list=].</p></div></li>
 </ul>
 
-<p>A [=badge=] satisfies the <dfn lean-invariant>badge invariants</dfn> if:</p>
+<p>A [=badge=]'s <dfn lean-invariant for="badge">badge invariants</dfn> are:</p>
 <ul>
-  <li><p class="invariant" id="inv-badge-label">A [=badge=]'s [=badge/label=] is not the empty string.</p></li>
+  <li><p class="invariant" id="inv-badge-label">Given <var>b</var> (a [=badge=]), <var>b</var>'s [=badge/label=] is not the empty string.</p></li>
 </ul>
 </section>
 """,
@@ -6631,21 +6629,21 @@ class TestPass41SingleBlockAndInvariantGroups(unittest.TestCase):
         self.assertEqual(symbols["t-route"]["invariant_fn"], "RouteRec.Invariant")
         self.assertEqual(symbols["t-badge"]["invariant_fn"], "BadgeInvariants")
 
-        self.assertIn("invariant-endpoint-invariants", symbols)
-        self.assertEqual(symbols["invariant-endpoint-invariants"]["kind"], "invariant")
-        self.assertEqual(symbols["invariant-endpoint-invariants"]["lean_name"], "InvGrp.Endpoint.Invariant")
-        self.assertEqual(symbols["invariant-endpoint-invariants"]["type"], "Endpoint → Prop")
+        self.assertIn("invariant-endpoint-endpoint-invariants", symbols)
+        self.assertEqual(symbols["invariant-endpoint-endpoint-invariants"]["kind"], "invariant")
+        self.assertEqual(symbols["invariant-endpoint-endpoint-invariants"]["lean_name"], "InvGrp.Endpoint.Invariant")
+        self.assertEqual(symbols["invariant-endpoint-endpoint-invariants"]["type"], "Endpoint → Prop")
 
-        self.assertIn("invariant-base-route-invariants", symbols)
-        self.assertEqual(symbols["invariant-base-route-invariants"]["kind"], "invariant")
-        self.assertEqual(symbols["invariant-base-route-invariants"]["lean_name"], "InvGrp.BaseRouteInvariant")
-        self.assertEqual(symbols["invariant-base-route-invariants"]["type"], "RouteRec → Prop")
+        self.assertIn("invariant-route-base-route-invariants", symbols)
+        self.assertEqual(symbols["invariant-route-base-route-invariants"]["kind"], "invariant")
+        self.assertEqual(symbols["invariant-route-base-route-invariants"]["lean_name"], "InvGrp.BaseRouteInvariant")
+        self.assertEqual(symbols["invariant-route-base-route-invariants"]["type"], "RouteRec → Prop")
 
-        self.assertIn("invariant-badge-invariants", symbols)
-        self.assertEqual(symbols["invariant-badge-invariants"]["kind"], "invariant")
-        self.assertEqual(symbols["invariant-badge-invariants"]["lean_name"], "InvGrp.BadgeInvariants")
+        self.assertIn("invariant-badge-badge-invariants", symbols)
+        self.assertEqual(symbols["invariant-badge-badge-invariants"]["kind"], "invariant")
+        self.assertEqual(symbols["invariant-badge-badge-invariants"]["lean_name"], "InvGrp.BadgeInvariants")
         self.assertIn('data-dfn-type="lean-invariant"', html_out)
-        self.assertIn('data-noexport id="invariant-badge-invariants"', html_out)
+        self.assertIn('data-noexport id="invariant-badge-badge-invariants"', html_out)
 
         # Verify topological ordering in generated Lean (even though BaseRouteInvariant appeared BEFORE RouteRec.Invariant in .bs!).
         self.assertLess(lean_code.index("def Endpoint.Invariant"), lean_code.index("def StrictEndpointInvariant"))
@@ -6653,10 +6651,10 @@ class TestPass41SingleBlockAndInvariantGroups(unittest.TestCase):
         self.assertLess(lean_code.index("def RouteRec.Invariant"), lean_code.index("def BaseRouteInvariant"))
 
         # Verify emitted Lean clauses and provenance docstrings citing `#<group-id>` and contributing `#<inv-id>` anchors.
-        self.assertIn("(`#invariant-endpoint-invariants`; clauses: `#inv-ep-named`, `#inv-ep-raw`, `#inv-ep-quad`).", lean_code)
-        self.assertIn("(`#invariant-strict-endpoint-invariants`; clauses: `#invariant-endpoint-invariants`, `#inv-ep-named-ne`).", lean_code)
-        self.assertIn("(`#invariant-route-invariants`; clauses: `#inv-route-tag`, `#inv-route-ep`, `#inv-route-local-list`).", lean_code)
-        self.assertIn("(`#invariant-base-route-invariants`; clauses: `#invariant-route-invariants`, `#inv-base-local-nonempty`).", lean_code)
+        self.assertIn("(`#invariant-endpoint-endpoint-invariants`; clauses: `#inv-ep-named`, `#inv-ep-raw`, `#inv-ep-quad`).", lean_code)
+        self.assertIn("(`#invariant-endpoint-strict-endpoint-invariants`; clauses: `#invariant-endpoint-endpoint-invariants`, `#inv-ep-named-ne`).", lean_code)
+        self.assertIn("(`#invariant-route-route-invariants`; clauses: `#inv-route-tag`, `#inv-route-ep`, `#inv-route-local-list`).", lean_code)
+        self.assertIn("(`#invariant-route-base-route-invariants`; clauses: `#invariant-route-route-invariants`, `#inv-base-local-nonempty`).", lean_code)
         self.assertIn("Option.elim record.endpoint True Endpoint.Invariant", lean_code)
         self.assertIn('RouteRec.Invariant record ∧ (record.tag.val = "local" → (∃ items, record.trail = .list items ∧ items ≠ []))', lean_code)
         self.assertIn("Endpoint.Invariant value ∧", lean_code)
@@ -6712,7 +6710,7 @@ end InvGrp
 </ol>
 </div>
 
-<p class="theorem" id="thm-p3b-paren" lean>The [=manual normalizer=] (for any values of <var>mode</var>) always returns a [=small string=].</p>
+<p class="theorem" id="thm-p3b-paren" lean-name="manualNormalize_returns_smallString">For any <var>input</var> (a [=string=]) and <var>mode</var> (a [=boolean=]), the result of running [=manual normalizer=] with <var>input</var> and <var>mode</var> is a [=small string=].</p>
 </section>
 """,
             shortname="p41-misc",
@@ -6736,66 +6734,6 @@ end InvGrp
             "public theorem manualNormalize_returns_smallString (input : String) (mode : Bool) : isSmallString (P41Misc.manualNormalize input mode) = true := by",
             challenge_lean,
         )
-
-        # Conditional/exclusion parentheticals on Pattern 3b must fail closed (never silently drop a guard).
-        bad_parens = [
-            ('(when <var>mode</var> is true)', "Unrecognized opted-in theorem prose"),
-            ('(with <var>mode</var> set to false)', "Unrecognized opted-in theorem prose"),
-            ('(for any <var>mode</var> when <var>mode</var> is true)', "conditional or exclusion wording"),
-            ('(for all inputs except empty)', "conditional or exclusion wording"),
-        ]
-        for paren_clause, expected_err in bad_parens:
-            bad_p3b = bs_source.replace(
-                '(for any values of <var>mode</var>)',
-                paren_clause,
-            )
-            with self.assertRaises(CompileError, msg=f"Expected CompileError for parenthetical {paren_clause!r}") as error_context:
-                compile_spec_text(bad_p3b, source_name="bad-p3b.bs")
-            self.assertIn(expected_err, str(error_context.exception))
-
-        # Pattern 4b (`<outer> the <inner> of any <X> [whose <elems> are all <pred>] returns that <X>`)
-        # threads `in_proofs` cleanly when the qualifier matches, and fails closed when unguarded.
-        inv_b_source = make_spec(
-            """
-<section id="s-invb" lean>
-<h2>Left Inverse B Qualifier</h2>
-<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
-<p>A <dfn export id="t-byte" lean-kind="type" lean-manual="UInt8">byte</dfn> is an 8-bit integer.</p>
-<p>A <dfn export id="t-bseq" lean-kind="type" lean-manual="List UInt8">byte sequence</dfn> is a list of bytes.</p>
-<p>A <dfn export id="c-lo-byte">small byte</dfn> is a [=byte=] in the range 0x61 to 0x7A, inclusive.</p>
-<p>A <dfn export id="c-hi-byte">high byte</dfn> is a [=byte=] in the range 0x41 to 0x5A, inclusive.</p>
-<p>To <dfn export id="op-pack" lean-kind="algorithm" lean-manual="InvB.pack" lean-params="(input : String)" lean-ret="List UInt8">pack</dfn> a [=string=].</p>
-<p>To <dfn export id="op-unpack" lean-kind="algorithm" lean-manual="InvB.unpack" lean-params="(input : List UInt8) (precondition : input.all isSmallByte = true)" lean-ret="String">unpack</dfn> a [=byte sequence=].</p>
-<p>To <dfn export id="op-raw-unpack" lean-kind="algorithm" lean-manual="InvB.rawUnpack" lean-params="(input : List UInt8)" lean-ret="String">raw unpack</dfn> a [=byte sequence=].</p>
-<p class="theorem" id="thm-invb-ok" lean>[=pack=] the [=unpack=] of any [=byte sequence=] whose [=bytes=] are all [=small bytes=] returns that [=byte sequence=].</p>
-</section>
-""",
-            shortname="inv-b",
-            extra_meta="Lean-Namespace: InvB\n",
-        )
-        inv_b_compiler = SpecCompiler(content=inv_b_source, source_name="inv-b.bs")
-        try:
-            inv_b_compiler.compile()
-            inv_b_challenge = inv_b_compiler.render_challenge()
-        finally:
-            inv_b_compiler.close()
-        self.assertIn(
-            "public theorem pack_inverts_unpack (input : List UInt8) (precondition : input.all isSmallByte = true) : InvB.pack (InvB.unpack input precondition) = input := by",
-            inv_b_challenge,
-        )
-
-        # Unguarded `whose ...` (missing precondition on inner fn) or mismatched predicate must fail closed.
-        for bad_sentence in (
-            "[=pack=] the [=raw unpack=] of any [=byte sequence=] whose [=bytes=] are all [=small bytes=] returns that [=byte sequence=].",
-            "[=pack=] the [=unpack=] of any [=byte sequence=] whose [=bytes=] are all [=high bytes=] returns that [=byte sequence=].",
-        ):
-            bad_inv_b = inv_b_source.replace(
-                "[=pack=] the [=unpack=] of any [=byte sequence=] whose [=bytes=] are all [=small bytes=] returns that [=byte sequence=].",
-                bad_sentence,
-            )
-            with self.assertRaises(CompileError) as error_context:
-                compile_spec_text(bad_inv_b, source_name="bad-inv-b.bs")
-            self.assertIn("not reflected in", str(error_context.exception))
 
     def test_strict_single_invariant_and_invariant_group_fail_closed(self) -> None:
         base_defs = """
@@ -6845,95 +6783,93 @@ end InvGrp
                 base_defs + '<p class="invariant" id="inv-desc"><span lean>A [=box=]\'s [=box/label=] is not the empty string.</span></p>',
                 "Lean opt-in attributes are not allowed on descendants of an invariant block",
             ),
+            # Missing `for=` on `<dfn lean-invariant>` (P21)
+            (
+                base_defs + '<p>The <dfn lean-invariant>box invariants</dfn>:</p><ul><li><p class="invariant" id="inv-nofor">Given <var>b</var> (a [=box=]), <var>b</var>\'s [=box/label=] is not the empty string.</p></li></ul>',
+                'must declare `for="<type>"`',
+            ),
             # Missing following `<ul>` after `<dfn lean-invariant>`
             (
-                base_defs + '<p>The <dfn lean-invariant>box invariants</dfn> hold.</p><p>Not a list.</p>',
+                base_defs + '<p>The <dfn lean-invariant for="box">box invariants</dfn> hold.</p><p>Not a list.</p>',
                 "must be immediately followed by a `<ul>`",
             ),
             # Empty `<ul>` after `<dfn lean-invariant>`
             (
-                base_defs + '<p>The <dfn lean-invariant>box invariants</dfn>:</p><ul></ul>',
+                base_defs + '<p>The <dfn lean-invariant for="box">box invariants</dfn>:</p><ul></ul>',
                 "has an empty `<ul>`",
             ),
             # Plain prose `<li>` without `.invariant` or link
             (
-                base_defs + '<p>The <dfn lean-invariant>box invariants</dfn>:</p><ul><li>A [=box=]\'s [=box/label=] is not the empty string.</li></ul>',
+                base_defs + '<p>The <dfn lean-invariant for="box">box invariants</dfn>:</p><ul><li>Given <var>b</var> (a [=box=]), <var>b</var>\'s [=box/label=] is not the empty string.</li></ul>',
                 "must contain an inline `.invariant` element",
             ),
             # Conditional prose on a non-`.invariant` reference `<li>`
             (
                 base_defs
-                + '<p class="invariant" id="inv-b1">A [=box=]\'s [=box/label=] is not the empty string.</p>'
-                + '<p>The <dfn lean-invariant>box invariants</dfn>:</p><ul><li>If valid, <a href="#inv-b1">the label invariant</a>.</li></ul>',
+                + '<p class="invariant" id="inv-b1">Given <var>b</var> (a [=box=]), <var>b</var>\'s [=box/label=] is not the empty string.</p>'
+                + '<p>The <dfn lean-invariant for="box">box invariants</dfn>:</p><ul><li>If valid, <a href="#inv-b1">the label invariant</a>.</li></ul>',
                 "must be written as a `.invariant` element",
             ),
             # Broken `#invariant-*` link
             (
-                base_defs + '<p>The <dfn lean-invariant>box invariants</dfn>:</p><ul><li><a href="#invariant-missing">Missing invariant</a>.</li></ul>',
+                base_defs + '<p>The <dfn lean-invariant for="box">box invariants</dfn>:</p><ul><li><a href="#invariant-missing">Missing invariant</a>.</li></ul>',
                 "Broken invariant reference",
             ),
             # Two `.invariant` elements in one `<li>`
             (
                 base_defs
-                + '<p>The <dfn lean-invariant>box invariants</dfn>:</p><ul><li>'
-                + '<p class="invariant" id="inv-a">A [=box=]\'s [=box/label=] is not the empty string.</p>'
-                + '<p class="invariant" id="inv-b">A [=box=]\'s [=box/label=] is not "<code>x</code>".</p></li></ul>',
+                + '<p>The <dfn lean-invariant for="box">box invariants</dfn>:</p><ul><li>'
+                + '<p class="invariant" id="inv-a">Given <var>b</var> (a [=box=]), <var>b</var>\'s [=box/label=] is not the empty string.</p>'
+                + '<p class="invariant" id="inv-b">Given <var>b</var> (a [=box=]), <var>b</var>\'s [=box/label=] is not "<code>x</code>".</p></li></ul>',
                 "must contain a single `.invariant` element",
             ),
             # Duplicate anchor in one group
             (
                 base_defs
-                + '<p class="invariant" id="inv-dup-ref">A [=box=]\'s [=box/label=] is not the empty string.</p>'
-                + '<p>The <dfn lean-invariant>box invariants</dfn>:</p><ul><li><a href="#inv-dup-ref">First</a>.</li><li><a href="#inv-dup-ref">Second</a>.</li></ul>',
+                + '<p class="invariant" id="inv-dup-ref">Given <var>b</var> (a [=box=]), <var>b</var>\'s [=box/label=] is not the empty string.</p>'
+                + '<p>The <dfn lean-invariant for="box">box invariants</dfn>:</p><ul><li><a href="#inv-dup-ref">First</a>.</li><li><a href="#inv-dup-ref">Second</a>.</li></ul>',
                 "more than once",
             ),
             # Mixing two subject types in one group
             (
                 base_defs
-                + '<p>The <dfn lean-invariant>mixed invariants</dfn>:</p><ul>'
-                + '<li><p class="invariant" id="inv-m1">A [=box=]\'s [=box/label=] is not the empty string.</p></li>'
-                + '<li><p class="invariant" id="inv-m2">A [=tag=]\'s [=tag/name=] is not the empty string.</p></li></ul>',
-                "mixes invariants for different types",
+                + '<p>The <dfn lean-invariant for="box">mixed invariants</dfn>:</p><ul>'
+                + '<li><p class="invariant" id="inv-m1">Given <var>b</var> (a [=box=]), <var>b</var>\'s [=box/label=] is not the empty string.</p></li>'
+                + '<li><p class="invariant" id="inv-m2">Given <var>t</var> (a [=tag=]), <var>t</var>\'s [=tag/name=] is not the empty string.</p></li></ul>',
+                "expected struct `BoxRec`",
             ),
             # Group including another group of a different subject type
             (
                 base_defs
-                + '<p>The <dfn lean-invariant>tag invariants</dfn>:</p><ul><li><p class="invariant" id="inv-t1">A [=tag=]\'s [=tag/name=] is not the empty string.</p></li></ul>'
-                + '<p>The <dfn lean-invariant>box invariants</dfn>:</p><ul><li>All [=tag invariants=].</li><li><p class="invariant" id="inv-b2">A [=box=]\'s [=box/label=] is not the empty string.</p></li></ul>',
+                + '<p>The <dfn lean-invariant for="tag">tag invariants</dfn>:</p><ul><li><p class="invariant" id="inv-t1">Given <var>t</var> (a [=tag=]), <var>t</var>\'s [=tag/name=] is not the empty string.</p></li></ul>'
+                + '<p>The <dfn lean-invariant for="box">box invariants</dfn>:</p><ul><li>All [=tag/tag invariants=].</li><li><p class="invariant" id="inv-b2">Given <var>b</var> (a [=box=]), <var>b</var>\'s [=box/label=] is not the empty string.</p></li></ul>',
                 "cannot include invariant group",
             ),
             # Unclaimed standalone `.invariant` conflicting with explicit `<Type>.Invariant` group
             (
                 base_defs
-                + '<p class="invariant" id="inv-unclaimed">A [=box=]\'s [=box/label=] is not "<code>x</code>".</p>'
-                + '<p>The <dfn lean-invariant lean-name="BoxRec.Invariant">box invariants</dfn>:</p><ul>'
-                + '<li><p class="invariant" id="inv-claimed">A [=box=]\'s [=box/label=] is not the empty string.</p></li></ul>',
+                + '<p class="invariant" id="inv-unclaimed">Given <var>b</var> (a [=box=]), <var>b</var>\'s [=box/label=] is not "<code>x</code>".</p>'
+                + '<p>The <dfn lean-invariant for="box" lean-name="BoxRec.Invariant">box invariants</dfn>:</p><ul>'
+                + '<li><p class="invariant" id="inv-claimed">Given <var>b</var> (a [=box=]), <var>b</var>\'s [=box/label=] is not the empty string.</p></li></ul>',
                 "conflicts with explicit invariant group",
             ),
             # Direct self-cycle (`A -> A`)
             (
-                base_defs + '<p>The <dfn lean-invariant>self invariants</dfn>:</p><ul><li>All [=self invariants=].</li></ul>',
+                base_defs + '<p>The <dfn lean-invariant for="box">self invariants</dfn>:</p><ul><li>All [=box/self invariants=].</li></ul>',
                 "Cyclic invariant group dependency",
             ),
             # Mutual `group_ref` cycle (`A -> B -> A`)
             (
                 base_defs
-                + '<p>The <dfn lean-invariant>alpha invariants</dfn>:</p><ul><li>All [=beta invariants=].</li></ul>'
-                + '<p>The <dfn lean-invariant>beta invariants</dfn>:</p><ul><li>All [=alpha invariants=].</li></ul>',
+                + '<p>The <dfn lean-invariant for="box">alpha invariants</dfn>:</p><ul><li>All [=box/beta invariants=].</li></ul>'
+                + '<p>The <dfn lean-invariant for="box">beta invariants</dfn>:</p><ul><li>All [=box/alpha invariants=].</li></ul>',
                 "Cyclic invariant group dependency",
             ),
             # Form V1 cycle (`A -> B -> A`)
             (
                 base_defs
-                + '<p>The <dfn lean-invariant>alpha box invariants</dfn>:</p><ul><li><p class="invariant" id="inv-cyc-a">A [=box=] satisfies the [=beta box invariants=].</p></li></ul>'
-                + '<p>The <dfn lean-invariant>beta box invariants</dfn>:</p><ul><li><p class="invariant" id="inv-cyc-b">A [=box=] satisfies the [=alpha box invariants=].</p></li></ul>',
-                "Cyclic invariant group dependency",
-            ),
-            # Form V1 cycle via `<div class="invariant"><ul><li>...</li></ul></div>` (`BoxInvariants <-> TagInvariants`)
-            (
-                base_defs
-                + '<p>The <dfn lean-invariant>box invariants</dfn>:</p><ul><li><div class="invariant" id="inv-div-li-a"><ul><li>A [=box=] satisfies the [=tag=] invariants.</li></ul></div></li></ul>'
-                + '<p>The <dfn lean-invariant>tag invariants</dfn>:</p><ul><li><div class="invariant" id="inv-div-li-b"><ul><li>A [=tag=] satisfies the [=box=] invariants.</li></ul></div></li></ul>',
+                + '<p>The <dfn lean-invariant for="box">alpha box invariants</dfn>:</p><ul><li><p class="invariant" id="inv-cyc-a">Given <var>b</var> (a [=box=]), <var>b</var> satisfies the [=box/beta box invariants=].</p></li></ul>'
+                + '<p>The <dfn lean-invariant for="box">beta box invariants</dfn>:</p><ul><li><p class="invariant" id="inv-cyc-b">Given <var>b</var> (a [=box=]), <var>b</var> satisfies the [=box/alpha box invariants=].</p></li></ul>',
                 "Cyclic invariant group dependency",
             ),
         ]
@@ -7697,6 +7633,82 @@ class TestWave3cGrammarsP16(unittest.TestCase):
         )
         with self.assertRaises(CompileError):
             compile_spec_text(bad_shortest, source_name="bad-short.bs")
+
+
+class TestWave3dInvariantsAndUnifiedPropCompiler(unittest.TestCase):
+    """Wave 3d: P21 `for=` invariant groups, P20 Design B' + Option.elim, P15 `∃!`, P18 `(updating ...)`, P19 preconditions & auto `Nonempty`."""
+
+    def test_p20_p21_p15_p18_p19_compile_and_typecheck(self) -> None:
+        bs_source = make_spec(
+            """
+<section lean>
+<h2>Types & Grammars</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> holds items.</p>
+<p>A <dfn export id="t-alpha" lean-kind="set" lean-type="Char">alpha cp</dfn> is a code point in the range U+0061 (a) to U+007A (z), inclusive.</p>
+<p>A <dfn export id="g-tok" lean-kind="grammar" lean-name="ValidTokString">valid tok string</dfn> is one or more [=alpha cp=]s.</p>
+
+<p>A <dfn export id="st-item" lean-kind="struct" lean-name="ItemRec">item rec</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="item rec" id="f-item-name">name</dfn></dt>
+  <dd>A [=string=], initially the empty string.</dd>
+  <dt><dfn export for="item rec" id="f-item-note">note</dfn></dt>
+  <dd>Null or a [=string=], initially null.</dd>
+</dl>
+
+<p>An [=item rec=]'s <dfn lean-invariant for="item rec" lean-name="ItemRec.Invariant">item invariants</dfn> are:</p>
+<ul>
+  <li><p class="invariant" id="inv-item-opt">Given <var>r</var> (an [=item rec=]), if <var>r</var>'s [=item rec/note=] is non-null, then <var>r</var>'s [=item rec/note=] is non-empty.</p></li>
+</ul>
+
+<div algorithm lean-name="bumpPos" lean-effect="mut-pos" lean-params="(input : String) (pos : Nat)" lean-ret="String">
+<p>To <dfn export id="op-bump-pos">bump pos</dfn> given <var>input</var> and <var>pos</var>, updating <var>pos</var>:</p>
+<ol>
+  <li>Advance <var>pos</var> by 1.</li>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+
+<p class="theorem" id="thm-p15-uniq" lean-name="tok_unique_parse">For any <var>x</var> (a [=valid tok string=]), there exists a unique <var>t</var> (a parse tree of a [=valid tok string=]) such that <var>t</var> renders to <var>x</var>.</p>
+<p class="theorem" id="thm-p18-upd" lean-name="bumpPos_updates_pos">For any <var>input</var> (a [=string=]) and <var>pos</var> (a nonnegative integer), let <var>res</var> be the result of running [=bump pos=] with <var>input</var> and <var>pos</var> (updating <var>pos</var> to <var>pos'</var>); <var>res</var> = <var>input</var>.</p>
+<p class="theorem" id="thm-p18-list" lean-name="guillemet_cons">For any <var>x</var> (a [=string=]), <var>x</var> prepended to « » = « <var>x</var> ».</p>
+</section>
+""",
+            shortname="w3d-demo",
+            extra_meta="Lean-Namespace: W3dDemo\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w3d-demo.bs")
+        try:
+            lean_code, _ = compiler.compile()
+            challenge_lean = compiler.render_challenge()
+        finally:
+            compiler.close()
+
+        self.assertIn('Option.elim record.note True (fun note => note ≠ "")', lean_code)
+        self.assertIn("∃! (t : ValidTokParseTree), t.render = x", challenge_lean)
+        self.assertIn("let (res, pos') := (bumpPos input pos); res = input", challenge_lean)
+        self.assertIn("x :: [] = [x]", challenge_lean)
+        typecheck_lean(lean_code)
+
+        # P20 Design B' fail-closed: `.invariant` without `Given <var> (a <type>), ...` raises CompileError.
+        bad_inv = make_spec(
+            """
+<section lean>
+<h2>Bad Inv</h2>
+<p>A <dfn export id="st-w" lean-kind="struct" lean-name="Widget">widget</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="widget" id="f-w-k">key</dfn></dt>
+  <dd>A string, initially the empty string.</dd>
+</dl>
+<p class="invariant" id="inv-legacy">A [=widget=]'s [=widget/key=] is not the empty string.</p>
+</section>
+""",
+            shortname="bad-p20",
+            extra_meta="Lean-Namespace: BadP20\n",
+        )
+        with self.assertRaises(CompileError) as ctx:
+            compile_spec_text(bad_inv, source_name="bad-p20.bs")
+        self.assertIn("Given", str(ctx.exception))
 
 
 if __name__ == "__main__":

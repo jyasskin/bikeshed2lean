@@ -1917,10 +1917,64 @@ class ExprCompiler:
                 return "StringLike.empty" if is_string_like_type(env.get("_ret_ty", ""), env) else '""'
             if text in ("« »", "«»", "empty list", "empty set", "empty ordered set", "empty map", "empty ordered map"):
                 return "[]"
+            if text in ("not passed", "not given", "omitted"):
+                return "none"
             if re.match(r"^-?(?:0x[0-9a-fA-F]+|\d+)$", text):
                 return text
             if text in env:
                 return env[text]
+
+        # Non-empty guillemet list literals (`« e1, e2, ... »` -> `[e1, e2, ...]`, P18)
+        if (
+            tokens[0].kind == "text"
+            and tokens[0].val.lstrip().startswith("«")
+            and tokens[-1].kind == "text"
+            and tokens[-1].val.rstrip().endswith("»")
+        ):
+            inner = [Tok(token.kind, token.val, dict(token.meta)) for token in tokens]
+            inner[0].val = inner[0].val.lstrip()[1:].strip()
+            inner[-1].val = inner[-1].val.rstrip()[:-1].strip()
+            inner = [token for token in inner if token.kind != "text" or token.val]
+            if not inner:
+                return "[]"
+            parts: list[list[Tok]] = []
+            cur_part: list[Tok] = []
+            depth = 0
+            for token in inner:
+                if token.kind != "text":
+                    cur_part.append(token)
+                    continue
+                buf: list[str] = []
+                for ch in token.val:
+                    if ch in ("(", "«"):
+                        depth += 1
+                        buf.append(ch)
+                    elif ch in (")", "»"):
+                        depth = max(0, depth - 1)
+                        buf.append(ch)
+                    elif ch == "," and depth == 0:
+                        s_part = "".join(buf).strip()
+                        if s_part:
+                            cur_part.append(Tok("text", s_part))
+                        if cur_part:
+                            parts.append(cur_part)
+                            cur_part = []
+                        buf = []
+                    else:
+                        buf.append(ch)
+                s_part = "".join(buf).strip()
+                if s_part:
+                    cur_part.append(Tok("text", s_part))
+            if cur_part:
+                parts.append(cur_part)
+            return "[" + ", ".join(self.compile_expr(part, env, line) for part in parts) + "]"
+
+        # List cons (`<elem> prepended to <list>` -> `(<elem> :: <list>)`, P18)
+        if re.search(r"\bprepended\s+to\b", text):
+            lhs_cons = self._tokens_before_regex(tokens, r"\bprepended\s+to\b")
+            rhs_cons = self._tokens_after_regex(tokens, r"\bprepended\s+to\b")
+            if lhs_cons and rhs_cons:
+                return f"({self.compile_expr(lhs_cons, env, line)} :: {self.compile_expr(rhs_cons, env, line)})"
 
         # Consecutive byte literals: e.g. `0xEF 0xBB 0xBF` or `0x26 (&), 0x23 (#)` -> `[(0xEF : UInt8), ...]`
         if self._is_byte_literal_seq(tokens):
@@ -2607,6 +2661,12 @@ class ExprCompiler:
         """Compile single or chained possessives (`a's b`, `a's b's c`, `a's b[0]`)."""
         obj_expr = self._var_expr(tokens[0].val, env)
         obj_type = self._var_type(tokens[0].val, env)
+        sm_field = env.get(f"_sm_env_field_{tokens[0].val}")
+        if sm_field and len(tokens) >= 2:
+            head_prop = re.sub(r"^'s\s*", "", tokens[1].val).strip().lower() if tokens[1].kind == "text" else ""
+            if head_prop not in ("errors", "result", "env", "parse outcome"):
+                obj_expr = f"{obj_expr}.env.{sm_field}"
+                obj_type = env.get(f"_sm_env_type_{tokens[0].val}", obj_type)
         return self._compile_possessive_from(obj_expr, obj_type, tokens[1:], env, line)
 
     def _compile_possessive_from(

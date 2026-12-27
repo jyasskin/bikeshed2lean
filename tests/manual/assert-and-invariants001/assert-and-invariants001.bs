@@ -56,7 +56,7 @@ Lean-Aliasing: no-aliasing
 <p>An [=item rec=] <dfn export id="item-is-tagged" lean-kind="predicate" lean-name="ItemRec.isTagged">is tagged</dfn> if its [=item rec/tag=] is "<code>list</code>".</p>
 <p>An [=item rec=] has a <dfn export for="item rec" id="item-has-raw" lean-kind="predicate" lean-name="ItemRec.hasRaw">raw payload</dfn> if its [=item rec/payload=] is a [=item payload/raw payload=].</p>
 
-<p class="invariant">A [=is tagged|tagged=] [=item rec=]'s [=item rec/payload=] is always a list, i.e., it is never raw.</p>
+<p class="invariant" id="inv-tagged-list">Given <var>rec</var> (an [=item rec=]), if <var>rec</var> [=is tagged=], then <var>rec</var>'s [=item rec/payload=] is a list.</p>
 
 <div algorithm lean-name="ItemRec.trimPayload" lean-effect="mut-self" lean-params="(rec : ItemRec)">
 <p>To <dfn export id="item-trim">trim payload</dfn> of an [=item rec=] <var>rec</var>:</p>
