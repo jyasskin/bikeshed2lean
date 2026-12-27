@@ -8494,6 +8494,81 @@ end W3fDemo
             compiler.close()
         self.assertIn("isActive res.env.widget = true", challenge_lean)
 
+    def test_wave4c_regression_fixes(self) -> None:
+        """Regression tests for Wave 4c compiler fixes:
+        1. Refined-type string literal (`<refined-ref> "<lit>"`).
+        2. Conditional `<div class=invariant>` with `<ul class=brief>` bullets.
+        3. `if <cond>, then <prop>` when `<cond>` itself contains commas.
+        4. Grammar `must be one of the following, optionally followed by ...:` lead-in suffix.
+        """
+        bs_source = make_spec(
+            """
+<section lean>
+<p>A <dfn export id="type-badge" lean-refined-type="Badge">badge</dfn> is a non-empty string.</p>
+
+<p>To <dfn export id="op-is-default">check default badge</dfn>, given a [=badge=] <var>b</var>:
+return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</p>
+
+<p>A <dfn export id="struct-gadget" lean-kind="struct">gadget</dfn> is a struct with the following items:</p>
+<dl>
+ <dt><dfn export for="gadget" id="g-tag">tag</dfn></dt>
+ <dd>A string. Initially the empty string.</dd>
+ <dt><dfn export for="gadget" id="g-note">note</dfn></dt>
+ <dd>Null or a string. Initially null.</dd>
+</dl>
+
+<p>A [=gadget=] <dfn export id="pred-g-active">is active</dfn> if its [=gadget/tag=] is not the empty string.</p>
+
+<div class=invariant id="inv-gadget-cond">
+<p>Given <var>g</var> (a [=gadget=]), if <var>g</var> [=is active=], then:</p>
+<ul class=brief>
+ <li><var>g</var>'s [=gadget/tag=] is not the empty string.</li>
+ <li><var>g</var>'s [=gadget/note=] is non-null.</li>
+</ul>
+</div>
+
+<p>To <dfn export id="op-build-gadget">build gadget</dfn>, given a string <var>tag</var> and an optional null or string <var>note</var> (with default null), run these steps. They return a [=gadget=].</p>
+<ol>
+ <li>Let <var>g</var> be a new [=gadget=].</li>
+ <li>Set <var>g</var>'s [=gadget/tag=] to <var>tag</var>.</li>
+ <li>Set <var>g</var>'s [=gadget/note=] to <var>note</var>.</li>
+ <li>Return <var>g</var>.</li>
+</ol>
+
+<p class=theorem id="thm-if-then-commas" lean-name="buildGadget_if_then">For any <var>tag</var> (a string) and <var>note</var> (null or a string), if running [=build gadget=] with <var>tag</var>, <var>note</var> [=is active=], then <var>tag</var> is not the empty string.</p>
+
+<p>A <dfn export id="g-token" lean-kind="grammar">valid token string</dfn> must be one of the following, optionally followed by U+0021 (!):</p>
+<ul>
+ <li>"<code>alpha</code>"</li>
+ <li>"<code>beta</code>"</li>
+</ul>
+</section>
+""",
+            shortname="w4c-reg",
+            extra_meta="Lean-Namespace: W4cReg\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w4c-reg.bs")
+        try:
+            generated_lean, _ = compiler.compile()
+            challenge_lean = compiler.render_challenge()
+        finally:
+            compiler.close()
+
+        # 1. Refined-type string literal
+        self.assertIn('(Badge.mk "core" (by decide))', generated_lean)
+        # 2. Conditional `<div class=invariant>` wraps `<ul class=brief>` conjunction in `(cond → ...)`
+        self.assertIn("(isActive record = true → (record.tag ≠ \"\") ∧ (record.note ≠ none))", generated_lean)
+        # 3. `if ..., then` with commas inside cond
+        self.assertIn("theorem buildGadget_if_then", challenge_lean)
+        # 4. Grammar lead-in `optionally followed by` suffix applied to `<ul>` alternatives
+        self.assertIn("def ValidTokenString", generated_lean)
+
+        checks_code = challenge_lean.split("public section\n", 1)[1].rsplit("end\n\nend W4cReg", 1)[0]
+        typecheck_lean(
+            generated_lean,
+            checks="open W4cReg\nset_option warn.sorry false\n" + checks_code.replace("public theorem ", "theorem "),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

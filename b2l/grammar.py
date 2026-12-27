@@ -352,6 +352,12 @@ class GrammarCompiler:
                 pre_tokens = self._tokens_before_phrase(rhs_tokens, r",?\s*optionally\s+followed\s+by\s+one\s+of\s+the\s+following")
                 base_expr = self._parse_inline(entry, pre_tokens, line)
                 core = GExpr("seq", {"items": [base_expr, GExpr("opt", {"body": alt})]})
+            elif "optionally followed by" in rhs_text and (
+                "must be one of" in full_text or "one of the following" in full_text
+            ):
+                suffix_tokens = ExprCompiler._tokens_after_regex(rhs_tokens, r",?\s*optionally\s+followed\s+by\b")
+                suffix_expr = self._parse_inline(entry, suffix_tokens, line)
+                core = GExpr("seq", {"items": [alt, GExpr("opt", {"body": suffix_expr})]})
             elif (
                 "must be one of" in full_text
                 or "one of the following" in rhs_text

@@ -1753,6 +1753,31 @@ def _parse_given_invariant_el(
     return invariant_id, parts[0], [parts[1]]
 
 
+def _extract_invariant_lead_cond(
+    head_stripped: list[Tok],
+    prop_comp: Any,
+    env: dict[str, str],
+    line: int,
+) -> tuple[list[Tok], str | None]:
+    """Split optional `, if <cond>, [then]:` antecedent off a `<div class=invariant>` `<p>` header."""
+    from .theorems import _split_top_level_regex, _strip_outer_punctuation
+
+    parts = _split_top_level_regex(head_stripped, re.compile(r",\s*"), maxsplit=1)
+    if len(parts) != 2 or not parts[1]:
+        return head_stripped, None
+    binder_toks, tail_toks = parts[0], parts[1]
+    tail_plain = " ".join(t.val.lower() for t in tail_toks if t.kind == "text").strip(" :.")
+    if re.match(r"^if\b", tail_plain):
+        cond_toks = list(tail_toks)
+        cond_toks[0] = Tok("text", re.sub(r"^if\b\s*", "", cond_toks[0].val, flags=re.I))
+        if cond_toks and cond_toks[-1].kind == "text":
+            cond_toks[-1] = Tok("text", re.sub(r",?\s*\bthen\s*:?\s*$", "", cond_toks[-1].val, flags=re.I))
+        cond_toks = _strip_outer_punctuation(cond_toks)
+        if cond_toks:
+            return binder_toks, prop_comp.compile_prop(cond_toks, env, line)
+    return binder_toks, None
+
+
 def _compile_p20_struct_invariant_el(
     invariant_el: Element,
     struct_symbol: Symbol,
@@ -1780,8 +1805,12 @@ def _compile_p20_struct_invariant_el(
         "record": "record",
         "_ty_record": struct_symbol.local_name,
     }
+    _, lead_cond = _extract_invariant_lead_cond(head_stripped, prop_comp, env, line)
     compiled = [prop_comp.compile_prop(ptoks, env, line) for ptoks in prop_lists]
-    return invariant_id, " ∧ ".join(compiled)
+    body = compiled[0] if len(compiled) == 1 else " ∧ ".join(f"({c})" for c in compiled)
+    if lead_cond is not None:
+        return invariant_id, f"({lead_cond} → {body})"
+    return invariant_id, body
 
 
 def _compile_p20_sum_invariant_el(

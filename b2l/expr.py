@@ -297,11 +297,14 @@ class ExprCompiler:
             variant_symbol = self.registry.resolve_token(clean[0], line, required=False)
             if variant_symbol is not None and variant_symbol.kind == "sum" and variant_symbol.member_of:
                 return variant_symbol.member_of
-        # Wrapper literal: `<wrapper-ref> "<lit>"`
+        # Wrapper / refined-type literal: `<ref> "<lit>"`
         if len(clean) == 2 and clean[0].kind == "ref" and clean[1].kind == "code":
             wrapper_symbol = self.registry.resolve_token(clean[0], line, required=False)
-            if wrapper_symbol is not None and self.registry.find_wrapper_type(self.registry.ref_for_lean(wrapper_symbol)) is not None:
-                return self.registry.ref_for_lean(wrapper_symbol)
+            if wrapper_symbol is not None:
+                if wrapper_symbol.refined_type is not None:
+                    return self.registry.ref_for_lean_refined(wrapper_symbol)
+                if self.registry.find_wrapper_type(self.registry.ref_for_lean(wrapper_symbol)) is not None:
+                    return self.registry.ref_for_lean(wrapper_symbol)
         # `<expr> as a(n) <wrapper-or-refined-or-variant-ref>`
         if len(clean) >= 3 and clean[-1].kind == "ref" and clean[-2].kind == "text" and re.search(r"\bas\s+an?\s*$", clean[-2].val, flags=re.I):
             target_symbol = self.registry.resolve_token(clean[-1], line, required=False)
@@ -2028,15 +2031,20 @@ class ExprCompiler:
                         inner_expr = f"⟨{inner_expr}, rfl⟩"
                 return f"({variant_symbol.member_of}.{variant_symbol.ctor} ({inner_expr}))"
 
-        # 0i. Wrapper type literal: `<wrapper-ref> "<lit>"` (e.g. `domain "localhost"`)
+        # 0i. Wrapper / refined-type literal: `<ref> "<lit>"`
         if len(tokens) == 2 and tokens[0].kind == "ref" and tokens[1].kind == "code":
             wrapper_symbol = self.registry.resolve_token(tokens[0], line, required=False)
-            if wrapper_symbol is not None and self.registry.find_wrapper_type(self.registry.ref_for_lean(wrapper_symbol)) is not None:
-                wname = self.registry.ref_for_lean(wrapper_symbol)
-                lit = lean_str(tokens[1].val)
-                if wrapper_symbol.refined_base and self.registry.find_refined_type(wrapper_symbol.refined_base) is not None:
-                    return f"({wname}.mk ⟨{lit}, rfl⟩ (by decide))"
-                return f"({wname}.mk {lit} (by decide))"
+            if wrapper_symbol is not None:
+                wname: str | None = None
+                if wrapper_symbol.refined_type is not None:
+                    wname = self.registry.ref_for_lean_refined(wrapper_symbol)
+                elif self.registry.find_wrapper_type(self.registry.ref_for_lean(wrapper_symbol)) is not None:
+                    wname = self.registry.ref_for_lean(wrapper_symbol)
+                if wname is not None:
+                    lit = lean_str(tokens[1].val)
+                    if wrapper_symbol.refined_base and self.registry.find_refined_type(wrapper_symbol.refined_base) is not None:
+                        return f"({wname}.mk ⟨{lit}, rfl⟩ (by decide))"
+                    return f"({wname}.mk {lit} (by decide))"
 
         # 0j. Explicit wrapper, refined-type, or sum-variant cast: `<expr> as a(n) <ref>`
         if (
@@ -3801,16 +3809,18 @@ class ExprCompiler:
                         for struct_symbol in self.registry.local_symbols.values()
                     ):
                         sum_markers.append(local_symbol.local_name)
+            goal_deps = self.registry.collect_focused_invariant_deps([invariant_fn_name], list(simp_defs)) if simp_defs else []
             sum_deps = self.registry.collect_focused_invariant_deps([invariant_fn_name], sum_markers) if sum_markers else []
             focused_deps = self.registry.collect_focused_invariant_deps([invariant_fn_name], sum_markers + list(simp_defs))
             invariant_deps = self.registry.collect_transitive_pred_deps([invariant_fn_name])
             dep_tiers: list[list[str]] = []
-            for cand_deps in (sum_deps, focused_deps, invariant_deps):
+            for cand_deps in (goal_deps, sum_deps, focused_deps, invariant_deps):
                 if not cand_deps:
                     continue
                 merged = list(simp_defs) + [dep for dep in cand_deps if dep not in simp_defs]
                 if merged and merged not in dep_tiers:
                     dep_tiers.append(merged)
+            dep_tiers.sort(key=len)
             for tier in dep_tiers:
                 all_s = ", ".join(tier)
                 for override_expr in opt_ro_vars:

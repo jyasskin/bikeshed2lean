@@ -876,7 +876,9 @@ class PropCompiler:
 
         # 4. Implication: `if <cond>, [then] <prop>` (with `P20` Design B' single-binder `Option.elim`!)
         if re.match(r"^if\b", plain):
-            then_parts = _split_top_level_regex(clean, re.compile(r",\s*(?:then\b)?", re.I), maxsplit=1)
+            then_parts = _split_top_level_regex(clean, re.compile(r",\s*then\b", re.I), maxsplit=1)
+            if len(then_parts) != 2:
+                then_parts = _split_top_level_regex(clean, re.compile(r",\s*", re.I), maxsplit=1)
             if len(then_parts) == 2 and then_parts[0] and then_parts[1]:
                 cond_toks = _strip_outer_punctuation(
                     [Tok("text", re.sub(r"^if\b\s*", "", then_parts[0][0].val, flags=re.I))] + then_parts[0][1:]
