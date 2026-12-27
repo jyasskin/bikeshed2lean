@@ -214,9 +214,10 @@ so you can formalize one section or definition at a time without touching surrou
 - **Rely on inference and default naming first:**
   Author input attributes are optional unless noted, and explicit values always override inference.
   When `lean-name` is omitted, Bikeshed derives deterministic local names from the `<dfn>` text (by construct kind from [Section 2](#2-authoring-guide-for-all-lean-kinds)):
-  - `set` → `is` + PascalCase (e.g., `digit rune` → `isDigitRune`; preserves an existing leading `is`, e.g., `is empty` → `isEmpty`).
-  - `type`, `struct`, `enum`, `sum`, `set-family`, `grammar` → PascalCase (e.g., `widget record` → `WidgetRecord`).
-  - `const`, `predicate`, `algorithm`, `state-machine`, `unit`, `lookup-table`, `alias`, struct fields, and enum/sum/state constructors → lowerCamelCase (e.g., `max retries` → `maxRetries`).
+  - `set` and `predicate` → `is` + PascalCase (e.g., `digit rune` → `isDigitRune`; preserves an existing leading predicate verb such as `is`, `are`, `has`, `have`, `starts`, `ends`, `includes`, `contains`, `can`, `cannot`, `does`, or `do`).
+  - `type`, `struct`, `enum`, `sum`, `set-family`, `grammar`, `invariant` → PascalCase (e.g., `widget record` → `WidgetRecord`).
+  - `const`, `algorithm`, `state-machine`, `unit`, `lookup-table`, `alias`, struct fields, and enum/sum/state constructors → lowerCamelCase (e.g., `max retries` → `maxRetries`), with acronym-aware lowercasing (e.g., `XML token` → `xmlToken`), set-family suffix stripping, and Lean keyword escaping (`continue` → `continue_`).
+  - For non-type definitions carrying `for="scope"` (such as `algorithm`, `predicate`, `const`, `set`, or `alias`), Bikeshed automatically prefixes the derived local name with the `for=` scope (e.g., `<dfn for="string">encode</dfn>` → `stringEncode`; struct-scoped `predicate`/`alias` definitions qualify as `<Struct>.<name>`).
 - **Skipped automatically (no `lean-ignore` needed):**
   explanatory `<p>` paragraphs without `<dfn>` (unless consumed by a grammar rule or lookup table),
   `<dfn><var>...</var></dfn>` parameter-definition wrappers,
@@ -349,8 +350,8 @@ When a build fails, the failing stage tells you who acts and which escape hatch 
 
 All generated declarations go to `Generated.lean`.
 Every opted-in definition belongs to one of the `lean-kind` values below.
-Except where noted (`type` with `lean-manual`, `grammar`, and pure-union `set`s without literals),
-you can omit `lean-kind` and let Bikeshed and `bikeshed2lean` infer it from standard Bikeshed markup and prose.
+Except where noted (`grammar` and pure-union `set`s without literals),
+you can omit `lean-kind` and let Bikeshed and `bikeshed2lean` infer it from standard Bikeshed markup, prose, and `lean-manual` target casing.
 The tables below list only kind-specific attributes (see [Section 1.3](#13-opting-in-naming-defaults-and-writing-for-human-readers) for default `lean-name` derivation and [Section 4](#4-attribute-and-metadata-reference-summary) for the full reference);
 rows marked *(Proof engineer)* are optional Lean-level tuning that spec editors can skip.
 
@@ -368,7 +369,8 @@ rows marked *(Proof engineer)* are optional Lean-level tuning that spec editors 
 Declares a primitive, external, or hand-written Lean type (almost always paired with `lean-manual`).
 
 **How to structure prose/DOM:**
-Write a normal `<dfn>` sentence and supply both `lean-kind="type"` and `lean-manual="<LeanType>"`.
+Write a normal `<dfn>` sentence and supply `lean-manual="<LeanType>"`.
+When the last segment of `lean-manual` starts with an uppercase letter (such as `String`, `Char`, `List`, or `Widget.StepOut`) and no callable attributes or `<ol>` steps are present, Bikeshed infers `lean-kind="type"` automatically.
 
 - For list-backed container type aliases (such as a stream buffer backed by `List`),
   add `lean-type="List"` so `bikeshed2lean` enables `String ↔ List Char` conversions and list operations on values of that type.
@@ -376,23 +378,23 @@ Write a normal `<dfn>` sentence and supply both `lean-kind="type"` and `lean-man
   write `is a [non-empty] [=refined-type=]` in the `<dfn>` sentence;
   `bikeshed2lean` automatically records `"refined_base"` in the JSON symbol manifest (see [ADR 0003](decisions/0003-cross-spec-symbol-manifest-and-resolution.md) for the manifest schema).
 - For manual sum/inductive constructors,
-  write `lean-kind="const"`, `lean-manual="<Ns>.<Type>.<ctor>"`, and `lean-ctor="<ctor>"`;
-  Bikeshed derives `data-lean-member-of="<Type>"`,
+  write `lean-manual="<Ns>.<Type>.<ctor>"`;
+  Bikeshed infers `lean-kind="const"`, `data-lean-member-of="<Type>"`, and `data-lean-ctor="<ctor>"` automatically from the 3-segment qualified target (use `lean-ctor` only to override the derived constructor name),
   and if the prose says `optionally with a(n) [=payload-type=]`,
   `bikeshed2lean` infers `value_type` as `Option <PayloadType>`.
 
 **Example `.bs`:**
 
 ```html
-<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
-<p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">rune</dfn> is a scalar character.</p>
-<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> holds ordered elements.
-A [=list=] <var>list</var> <dfn export for="list" id="op-list-contains" lean-kind="algorithm" lean-manual="List.contains" lean-params="{α : Type} [BEq α] (list : List α) (item : α)" lean-ret="Bool">contains</dfn> <var>item</var> if <var>item</var> is an element of <var>list</var>.</p>
-<p>A <dfn export id="t-range-err" lean-kind="type" lean-manual="String">RangeError</dfn> is an error type.</p>
-<p>A <dfn export id="t-nonempty-tok" lean-kind="type" lean-manual="Widget.NonEmptyToken">non-empty token</dfn> is a non-empty [=token text=].</p>
+<p>A <dfn export id="t-str" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="t-cp" lean-manual="Char">rune</dfn> is a scalar character.</p>
+<p>A <dfn export id="t-list" lean-manual="List">list</dfn> holds ordered elements.
+A [=list=] of <var>Elem</var> <var>list</var> <dfn export for="list" id="op-list-contains" lean-manual="List.contains" lean-needs-equality="Elem">contains</dfn> <var>item</var> (a value of type <var>Elem</var>) if <var>item</var> is an element of <var>list</var>. They return a boolean.</p>
+<p>A <dfn export id="t-range-err" lean-manual="String">RangeError</dfn> is an error type.</p>
+<p>A <dfn export id="t-nonempty-tok" lean-manual="Widget.NonEmptyToken">non-empty token</dfn> is a non-empty [=token text=].</p>
 
-<p>A <dfn export id="t-step-res" lean-kind="type" lean-manual="Widget.StepOut">step result</dfn> is one of:</p>
-<p>An <dfn export id="t-step-err" lean-kind="const" lean-manual="Widget.StepOut.err" lean-ctor="err">error</dfn> optionally with a [=rune=].</p>
+<p>A <dfn export id="t-step-res" lean-manual="Widget.StepOut">step result</dfn> is one of:</p>
+<p>An <dfn export id="t-step-err" lean-manual="Widget.StepOut.err">error</dfn> optionally with a [=rune=].</p>
 ```
 
 **Effect on Lean / manifest:**
@@ -407,7 +409,7 @@ and `#t-step-err` records `"member_of": "StepOut"`, `"ctor": "err"`, and `"value
 | `lean-manual` | Binds verbatim to a Lean stdlib or `<Namespace>.Prelude` type. | **Explicit** for manual types. |
 | `lean-type="List"` | Marks a manual type alias as list-backed for sequence operations. | **Explicit** when wrapping `List`. |
 | `lean-value-type` | Overrides the type expression used when referenced in type position (e.g. `Option Char` on a constructor). | Inferred from `optionally with a(n) [=T=]` on `lean-ctor` constructors; optional override otherwise. |
-| `lean-ctor` | Declares constructor name on a manual sum variant (derives `data-lean-member-of` from `Ns.Parent.ctor`). | **Explicit** on manual constructors. |
+| `lean-ctor` | Overrides derived constructor name on a manual sum variant (3-segment `Ns.Parent.ctor` targets infer `data-lean-member-of` and `data-lean-ctor` automatically). | Optional override on manual constructors. |
 
 ---
 
@@ -568,15 +570,15 @@ def EscapeMask.contains : EscapeMask → Char → Bool
 Compiles a `Bool`-returning predicate over strings, lists, structs, or other values from a declarative sentence, a `<ul>` conjunction/disjunction (`if all/any of the following are true:`), or an `<ol>`.
 
 **How to structure prose/DOM:**
-- Parameter types are inferred from `<type-ref> <var>`, `<var> (<type>)`, pre-`<dfn>` subjects (`A [=gadget=] <dfn>is reserved</dfn> if ...`), post-`<dfn>` subjects (`A <dfn>token text</dfn> is a [=string=] whose ...` or `To <dfn>...</dfn> <var>input</var> (a [=string=]), ...`), or typed constants in disjunctive predicates (`is [=A=] or [=B=]`).
+- Parameter types are inferred from canonical post-variable `<var>x</var> (a [=type=])` clauses (including sentence-leading predicates like `<var>s</var> (a [=string=]) <dfn>is a valid code</dfn> if ...`), post-`<dfn>` subjects (`A <dfn>token text</dfn> is a [=string=] whose ...`), or typed constants in disjunctive predicates (`is [=A=] or [=B=]`).
 - Adding `lean-refined-type="<StructName>"` emits a proof-carrying refinement `structure` alongside the predicate and automatically defaults `data-lean-value-type` to `<Namespace>.<StructName>` so downstream parameters and struct fields referencing this `<dfn>` use the refined type.
 
 **Example `.bs`:**
 
 ```html
-<p>A <dfn export id="p-token" lean-name="isTokenText" lean-refined-type="TokenText">token text</dfn> is a [=string=] whose code points are all [=digit rune=]s.</p>
+<p>A <dfn export id="p-token" lean-refined-type="TokenText">token text</dfn> is a [=string=] whose code points are all [=digit rune=]s.</p>
 
-<p>A [=string=] <var>s</var> <dfn export id="p-valid-code" lean-name="isValidCode" lean-list-helper="isValidCodeList">is a valid code</dfn> if all of the following are true:</p>
+<p><var>s</var> (a [=string=]) <dfn export id="p-valid-code">is a valid code</dfn> if all of the following are true:</p>
 <ul>
   <li>Its length is 2.</li>
   <li><var>s</var> starts with "<code>w</code>".</li>
@@ -599,32 +601,36 @@ structure TokenText where
 /-- Compiled from `widget.bs` (`#p-valid-code`). -/
 def isValidCode (s : String) : Bool :=
   (((s.toList.length) == 2)) && ((s.startsWith "w"))
-
-def isValidCodeList (chars : List Char) : Bool :=
-  isValidCode (String.ofList chars)
 ```
 
 **Relevant attributes:**
 
 | Attribute | Effect on `predicate` | Explicit vs. inferred |
 | --- | --- | --- |
-| `lean-params` *(Proof engineer)* | Explicit parameter binders (only needed for optional polymorphic `{S C : Type} [StringLike S C] [CharLike C]` binders or type overrides). | Inferred for concrete subjects, `<type-ref> <var>`, and `<var> (<type>)`. |
+| `lean-params` *(Proof engineer)* | Explicit parameter binders (only needed for optional polymorphic `{S C : Type} [StringLike S C] [CharLike C]` binders or type overrides). | Inferred for concrete subjects, prose type variables, and `<var> (a <type>)`. |
+| `lean-needs-equality` | Adds `[BEq <Var>]` constraints for prose type variables declared in the predicate header (inheritable from enclosing headings/sections). | **Explicit** when comparing generic elements with `==`. |
+| `lean-needs-inhabited` | Adds `[Inhabited <Var>]` constraints for prose type variables declared in the predicate header (inheritable from enclosing headings/sections). | **Explicit** when a generic element needs `default`. |
 | `lean-refined-type` *(Proof engineer)* | Emits proof-carrying `structure <Ident>` + standard coercion/extensionality helpers. | **Explicit** when generating a refinement type. |
 | `lean-value-type` | Lean type used when the predicate `<dfn>` is referenced as a type noun. | Defaults to `<Namespace>.<RefinedType>` when `lean-refined-type` is set; optional override (e.g. `String`). |
-| `lean-list-helper` *(Proof engineer)* | Also emits `def <name> (chars : List Char) : Bool` on `<ul>`-based `String` predicates. | **Explicit** when a `List Char` wrapper is desired. |
 | `lean-context-params` | Ambient context parameters threaded to callers. | Propagated transitively from callees; optional override. |
 
 ---
 
 ### 2.6 `enum`
 
-Compiles a finite enumeration (`inductive`) from a `<table>`, `<dl>`, or `<ul>` containing constructor `<dfn>`s (as well as state-machine `<dt><dfn>` states, covered in [Section 2.13](#213-state-machine)).
+Compiles a finite enumeration (`inductive`) from a `<table>`, `<dl>`, or `<ul>` containing constructor `<dfn>`s,
+an inline `<dfn lean-kind="enum">` paragraph with sibling `<dfn for="...">` members,
+or state-machine `<dt><dfn>` states (covered in [Section 2.13](#213-state-machine)).
 
 **How to structure prose/DOM:**
-Place `lean-name="<EnumName>"` on a `<table>`, `<dl>`, or `<ul>` whose entries contain `<dfn>` constructors.
-Bikeshed infers `lean-kind="enum"` automatically (as long as a `<table>` does not have `<th><a>` lookup-table header links and a `<dl>` does not have `initially` struct-field prose),
-propagates `data-lean-member-of="<EnumName>"` to every inner `<dfn>`,
-and derives `lowerCamelCase` `data-lean-ctor` names (e.g. `empty-widget` → `emptyWidget`).
+- **Container form:**
+  Place `lean-name="<EnumName>"` on a `<table>`, `<dl>`, or `<ul>` whose entries contain `<dfn>` constructors.
+  Bikeshed infers `lean-kind="enum"` automatically (as long as a `<table>` does not have `<th><a>` lookup-table header links and a `<dl>` does not have `initially` struct-field prose),
+  propagates `data-lean-member-of="<EnumName>"` to every inner `<dfn>`,
+  and derives `lowerCamelCase` `data-lean-ctor` names (e.g. `empty-widget` → `emptyWidget`).
+- **Inline prose form:**
+  Write `<dfn lean-kind="enum">widget mode</dfn>` in a `<p>` alongside sibling `<dfn for="widget mode"><code>strict</code></dfn>` and `<dfn for="widget mode"><code>lenient</code></dfn>` members (linking any repeated mention in the same paragraph with `<a>` rather than a duplicate `<dfn>`).
+  Bikeshed propagates `data-lean-member-of="WidgetMode"` and `data-lean-ctor` automatically to the sibling members, and call/switch sites reference them via `<a for="widget mode"><code>strict</code></a>`.
 
 **Example `.bs`:**
 
@@ -662,19 +668,27 @@ def ParseErr.specName : ParseErr → String
 
 ### 2.7 `sum`
 
-Compiles a prose tagged-union definition into a Lean `inductive`, `Inhabited` instance, and per-variant `is<Ctor>` discriminators
+Compiles a prose tagged-union definition into a Lean `inductive`, `Inhabited` instance, per-variant `is<Ctor>` discriminators, and automatic `Coe` instances for unambiguous single-payload variants
 (proof engineers: see [ADR 0009](decisions/0009-prose-sum-types-invariants-and-assert-proofs.md) for the automatically generated helper lemmas).
 
-**How to structure prose/DOM:**
-Write `A <dfn>parent name</dfn> is either ... or ...` in a single `<p>` using sibling `<dfn for="parent name">` variant definitions (two or more named variants are supported, or a named variant paired with an unnamed `a list of [zero or more] <elem type>s` alternative, which defaults to constructor `.list`).
-Bikeshed detects `is either` together with a sibling `<dfn for="parent name">` and automatically infers `lean-kind="sum"` on both the parent and variants,
+**How to structure prose/DOM (two supported styles):**
+1. **Bullet-list (`<ul>`) sum container (canonical):**
+   Write `A <dfn>parent name</dfn> is one of the following:` (or `is either:`) followed by a `<ul>` whose `<li>` items each define a variant — either by linking to an existing type (`<li>a [=token text=]</li>`, which derives the constructor name from the linked type) or by defining a sibling `<dfn for="parent name">` variant (with an optional parenthetical payload type or an unnamed `a list of [zero or more] <elem type>s` alternative, which defaults to `.list`).
+   Zero-payload unit variants (such as an empty-sentinel variant) compile to nullary constructors.
+2. **Single-paragraph (`is either ... or ...`) form:**
+   Write `A <dfn>parent name</dfn> is either ... or ...` in a single `<p>` using sibling `<dfn for="parent name">` variant definitions (two or more named variants, or a named variant paired with `a list of [zero or more] <elem type>s`).
+
+In both styles, Bikeshed automatically infers `lean-kind="sum"` on the parent and variants,
 deriving `data-lean-member-of` and `data-lean-ctor` (stripping trailing words shared with the parent name, so `raw payload` for `widget payload` becomes `.raw`).
 
 **Example `.bs`:**
 
 ```html
-<p>A <dfn export id="sum-payload" lean-name="Payload">widget payload</dfn> is either a
-<dfn export for="widget payload" id="sum-payload-raw">raw payload</dfn> (a [=string=]) or a list of zero or more [=string=]s.</p>
+<p>A <dfn export id="sum-payload" lean-name="Payload">widget payload</dfn> is one of the following:</p>
+<ul>
+  <li>a <dfn export for="widget payload" id="sum-payload-raw">raw payload</dfn> (a [=string=])</li>
+  <li>a list of zero or more [=string=]s</li>
+</ul>
 ```
 
 **Generated Lean 4 (key declarations):**
@@ -761,13 +775,14 @@ Compiles a specification record into a Lean `structure` with typed fields, infer
 
 **How to structure prose/DOM (two supported styles):**
 
-1. **Paragraph-style fields:**
-   Write `A <dfn>gadget</dfn> is a struct.` (Bikeshed infers `lean-kind="struct"`).
-   Then declare each field in possessive or `has a(n) [associated]` prose using `<dfn for="gadget">field</dfn>` with `It is initially ...` or `, initially ...` for its default.
-   Bikeshed automatically opts in each field `<dfn>` with derived `data-lean-field` and `data-lean-member-of` (while ensuring predicates like `has a <dfn for="gadget">raw payload</dfn> if ...` are not misclassified as fields).
-2. **`<dl>`-style state structs:**
-   Write `<dl lean-name="CounterState">` containing `<dt><dfn>field</dfn></dt>` and `<dd>... initially ...</dd>` (multiple `<dt>`s may share one `<dd>`).
+1. **`<dl>`-style structs (canonical):**
+   Either place a lead-in `<p>` (`A <dfn>gadget</dfn> is a struct:` or `Each counter maintains an associated:`) immediately before a `<dl>` containing `<dt><dfn for="gadget">field</dfn></dt>` and `<dd><p>... initially ...</p></dd>` (reading the field type and initial value from the first `<p>` child of `<dd>`, or inline `<dd>` text),
+   or write a standalone `<dl lean-name="CounterState">` (multiple `<dt>`s may share one `<dd>`).
    Bikeshed infers `lean-kind="struct"` on the `<dl>` from `initially` in `<dd>` and derives `data-lean-field` and `data-lean-member-of` on each `<dt><dfn>`.
+2. **Paragraph-style fields:**
+   Write `A <dfn>gadget</dfn> is a struct.` (Bikeshed infers `lean-kind="struct"`),
+   then declare each field in possessive or `has a(n) [associated]` prose using `<dfn for="gadget">field</dfn>` with `It is initially ...` or `, initially ...` for its default.
+   Bikeshed automatically opts in each field `<dfn>` with derived `data-lean-field` and `data-lean-member-of` (while ensuring predicates like `has a <dfn for="gadget">raw payload</dfn> if ...` are not misclassified as fields).
 
 **Example `.bs` (paragraph style, plus helper predicates used in later examples):**
 
@@ -794,7 +809,7 @@ structure Gadget where
 ```html
 <dl lean-name="CounterState">
   <dt><dfn id="cs-total">total</dfn></dt>
-  <dd>A number, initially 0.</dd>
+  <dd>A nonnegative integer, initially 0.</dd>
 </dl>
 ```
 
@@ -858,22 +873,21 @@ def tokenUnit (excluded : Char → Bool) (chars : List Char) : Bool :=
 
 Compiles declarative writing-grammar rules into Lean 4 `Prop` definitions (`... (input : String) : Prop`),
 automatically ordered so rules can appear in any reading order in prose,
-with automatic `lean-context-params` propagation, optional `Option <Struct>` context discovery, and auto-detected piece-count measures.
+with automatic `lean-context-params` propagation and optional `Option <Struct>` context discovery.
 
 **How to structure prose/DOM:**
 Place `lean-kind="grammar"` on the grammar section heading (e.g. `<h3 lean-kind="grammar">`) or on individual grammar `<dfn>`s.
 (If an ordinary algorithm or predicate lives inside a `lean-kind="grammar"` heading scope, override it with `lean-kind="algorithm"` or `lean-kind="predicate"`.)
 
 Supported grammar prose includes:
-- sequences (`followed by`, `optionally followed by`),
+- sequences (`followed by`, `optionally followed by`; fold any shared suffix into the lead-in sentence before a `<ul>` rather than putting a dangling post-list suffix paragraph after `</ul>`),
 - repetitions (`zero or more`, `one or more`, `between M and N`, `separated from each other by U+XXXX`),
 - `<ul>` alternatives (`must be one of the following:`),
 - `<dl class="switch">` conditional branches,
-- negative lookaheads (`that does not start with ...`),
+- negative lookaheads (`that does not start with ...` or `, and [must] not start with ...`),
 - decimal ranges (`a decimal integer between 0 and 255, inclusive`),
 - predicate filters (`must be an [=oracle-accepted tag=]`, defined below using `accept tag` from [Section 3.4](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout)),
-- optional context preconditions (`requires a non-null [=base gadget=]`, `when a non-null [=base gadget=] is given`, `switching on [=base gadget=]`, `if [=base gadget=] has ...`, where `base gadget` is an optional [=gadget=] from [Section 2.9](#29-struct)) — which automatically synthesize `(base : Option Gadget)` and propagate it to dependent rules without writing `lean-context-params`,
-- piece-count measure paragraphs (`The <dfn>piece count</dfn> of a [=valid chunk list=] is the number of [=valid chunk=]s it contains[, plus 2].`), which automatically synthesize `(measure : Nat)` on subject rules.
+- optional context preconditions (`requires a non-null [=base gadget=]`, `when a non-null [=base gadget=] is given`, `switching on [=base gadget=]`, `if [=base gadget=] has ...`, where `base gadget` is an optional [=gadget=] from [Section 2.9](#29-struct)) — which automatically synthesize `(base : Option Gadget)` and propagate it to dependent rules without writing `lean-context-params`.
 
 **Example `.bs`:**
 
@@ -932,39 +946,45 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
 
 **How to structure prose/DOM:**
 - **`lean-kind="algorithm"`** is inferred automatically on `<div algorithm>` (without a state-machine `<dl>`), `<hN dfn algorithm>`, `<ol>`-backed `<p>`s, `To <dfn>...</dfn>` paragraphs, and value-returning declarative `<p>`s (`is the result of ...`, `<obj>'s <dfn>...</dfn> is the ...`).
-- **`lean-params`** is inferred from `<type-ref> <var>`, `<Container> of <Elem> <var>`, plain-text type phrases, `<var>` nested inside `<dfn>`, `<var>` names matching registered concrete types, Web IDL setter slots (`[=this=]'s [=gadget=]` + `the given value`), and parameter-before-type headers:
+- **`lean-params`** is inferred from canonical post-variable parameter headers:
   `given <var>x</var> (a [=string=])`,
   `<var>cursor</var> (a [=cursor=] for <var>input</var>)` (ignoring nested `<var>` references inside the parenthetical type clause),
   `an optional <var>mode</var> (a [=mode=])`,
   and nullable/defaulted forms such as `<var>base</var> (null or a [=gadget=]) with default null`,
   `<var>flag</var> (a boolean) with default false`,
-  `<var>mode</var> (a [=mode=]) with default [=default mode=]` (alongside legacy `(default ...)` syntax; unrecognized `with default` values or unbalanced parentheses fail closed with `CompileError`).
-  Supply explicit `lean-params` when you need polymorphic `{α : Type}` / `[StringLike S C]` binders, custom parameter types overriding the prose noun, or `<var ignore>` / handler-state conventions.
+  `<var>mode</var> (a [=mode=]) with default [=default mode=]` (unrecognized `with default` values, legacy `(default ...)`, or unbalanced parentheses fail closed with `CompileError`).
+  Only `nonnegative integer` (or `non-negative integer`) maps automatically to `Nat`; bare `number` and bare `integer` fail closed unless explicitly typed or annotated.
+  For generic collection operations, write prose type variables (`of <var>Elem</var>`, `from <var>Key</var> to <var>Value</var>`, `[a value] of type <var>Elem</var>`, omitting single-use `of <var>Elem</var>` when the element type is unused elsewhere in the signature) and declare local typeclass bounds with section-scopable `lean-needs-equality` and `lean-needs-inhabited`.
+  Supply explicit `lean-params` only when you need custom polymorphic binders (such as `[StringLike S C]`), custom parameter types overriding the prose noun, or handler-state conventions.
 - **`lean-effect`** is inferred automatically across callers and callees:
   1. `except`: throws an exception (`throw a [=RangeError=]`), inferring the error type from the thrown `<type-ref>`.
   2. `parse`: records an error enum constructor or transitively calls a `parse` algorithm, inferring the error enum type automatically.
   3. `option`: returns `failure` (without error constructors) or transitively calls an `option` algorithm.
-  4. `mut-pos`: advances its last `Nat` parameter (or calls a `mut-pos` helper passing an unshadowed `Nat` parameter), returning `α × Nat` (or `Nat` if void).
-  5. `mut-self`: mutates its first parameter without returning a separate value (or calls a `mut-self` helper on it), returning the updated first parameter.
+  4. `mut-pos`: advances its last `Nat` parameter (or calls a `mut-pos` helper passing an unshadowed `Nat` parameter), returning `α × Nat` (or `Nat` if void); can also be stated explicitly with `updating <var>position</var>` in the header.
+  5. `mut-self`: mutates its first parameter in place — declared either via `lean-effect="mut-self"` or naturally in header prose via `, in place,` / `in place` / `updating <var>`.
+     Undeclared in-place mutation fails closed with `CompileError` across all specifications.
   6. `pure`: default when none of the above apply.
   7. `mut-queue` *(explicit only)*: a queue-processing handler loop that drains an input queue and returns `(optionalError, outputQueue, remainingInputQueue)`.
   8. `state-machine`: inferred on state-machine algorithms (see [Section 2.13](#213-state-machine)).
-- **`lean-ret`** is inferred from header prose (`They return [failure|null or] <T>`, `a tuple of <T1> and <T2>`, disjunctive variants sharing a `sum` or dotted-`const` parent type, `if these steps return true`, `To check if ...`, `into a(n) <T>`, single-sentence delegation), state-machine callers (`<Struct> × List <Err>`), uniform `<ol>` `Return` statements, and `mut-self` / `mut-pos` / mutating-`except` defaults.
+- **`lean-ret`** is inferred from explicit header return clauses (`They return [failure|null|nothing or] <T>.`, `which return <T>:`, `a tuple of <T1> and <T2>`, disjunctive variants sharing a `sum` or dotted-`const` parent type, `if these steps return true`, `To check if ...`, `into a(n) <T>`, single-sentence delegation), state-machine callers (`<Struct> × List <Err>`), and `mut-self` / `mut-pos` / mutating-`except` defaults.
+  Bare untyped container returns (such as `a [=list=]` without `of <var>Elem</var>`) fail closed rather than guessing an element type.
   Supply explicit `lean-ret` for refined return-type upgrades (such as upgrading `String` to a generated refinement type like `TokenText`), polymorphic return types, or dependent return types.
+- **Canonical imperative body prose:**
+  - **Conditions:** use `is` / `is not` / `is neither A nor B` for identity and linked `<a for=/>equals</a>` / `does not <a for=/>equal</a>` for equality; unlinked bare `equals` and factored or elided comparison subjects fail closed.
+  - **Inline control flow:** require `, then` on inline `If` / `Otherwise, if` steps (`If <cond>, then <action>.`), cap inline `and`-joined actions at `2` (unpacking 3+ actions into nested `<ol>` steps), use nested `<ol>` for `For each` loops inside `<ol>` algorithms, and avoid reversed `Return ... if ...` or `Append to <var> <val>` wording.
+  - **Sum-type dispatch:** use `<dl class="switch">` for payload-destructuring dispatches on a `sum` type (omitted constructors automatically compile to a no-op `pure ()`, so empty `"Do nothing."` arms are unnecessary).
 - **`lean-state-type`** (on non-state-machine algorithms) is inferred from a local `<dl>` struct placed between a heading-hosted `<hN dfn algorithm>` and its `<ol>`, or from bare (non-possessive) references to fields of a unique local struct inside the `<ol>`.
 - **`lean-context-params`** propagates transitively across every caller (algorithms, setters, state machines, and grammar rules) from a single root declaration.
-- **`lean-injectable`** is optional and mainly useful for proof engineers:
-  put it on an algorithm that calls a helper (`#target-id`) when proofs or callers need to substitute a different implementation of that helper without rewriting the algorithm.
 
-**Example `.bs` (covering `lean-elem-fn`, `mut-pos`, `mut-self` + leading `Assert:`, `parse` + `lean-injectable` + propagated `oracle`, `except`, and heading-hosted `<h4 dfn algorithm>` + `<dl>` struct):**
+**Example `.bs` (covering `lean-elem-fn`, `mut-pos`, `mut-self` + leading `Assert:`, `parse` + propagated `oracle`, `except`, and heading-hosted `<h4 dfn algorithm>` + `<dl>` struct):**
 
 ```html
 <!-- Single-sentence range-shift with lean-elem-fn -->
-<p>To <dfn export id="op-lower" lean-name="lowercaseString" lean-elem-fn="lowerRune">lowercase</dfn> a [=string=], replace all [=upper rune=]s in the string with their corresponding [=lower rune=]s.</p>
+<p>To <dfn export id="op-lower" lean-name="lowercaseString" lean-elem-fn="lowerRune">lowercase</dfn> <var>input</var> (a [=string=]), replace all [=upper rune=]s in <var>input</var> with their corresponding [=lower rune=]s.</p>
 
 <!-- Inferred mut-pos -->
 <div algorithm>
-<p>To <dfn export id="op-collect-digits">collect digits</dfn> from a [=string=] <var>input</var> given a position variable <var>position</var>:</p>
+<p>To <dfn export id="op-collect-digits">collect digits</dfn> from <var>input</var> (a [=string=]), updating <var>position</var> (a position variable):</p>
 <ol>
   <li>Let <var>result</var> be the empty string.</li>
   <li>
@@ -981,9 +1001,9 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
 </ol>
 </div>
 
-<!-- Inferred mut-self with leading Assert: proof parameter -->
+<!-- Explicit mut-self with leading Assert: proof parameter -->
 <div algorithm>
-<p>To <dfn export id="op-shorten" lean-name="Gadget.shorten">shorten</dfn> a [=gadget=] <var>g</var>:</p>
+<p>To <dfn export id="op-shorten" lean-name="Gadget.shorten">shorten</dfn> <var>g</var> (a [=gadget=]), in place:</p>
 <ol>
   <li>Assert: <var>g</var> does not [=gadget/has a raw payload|have a raw payload=].</li>
   <li>Let <var>items</var> be <var>g</var>'s [=gadget/payload=].</li>
@@ -991,9 +1011,9 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
 </ol>
 </div>
 
-<!-- Inferred parse + error type + propagated context param + lean-injectable -->
+<!-- Inferred parse + error type + propagated context param -->
 <div algorithm>
-<p>To <dfn export id="op-parse-tag">parse tag</dfn> given a [=string=] <var>input</var>:</p>
+<p>To <dfn export id="op-parse-tag">parse tag</dfn> given <var>input</var> (a [=string=]):</p>
 <ol>
   <li>If <var>input</var> is the empty string, then record an [=empty-widget=] error and return failure.</li>
   <li>If the result of running [=accept tag=] on <var>input</var> is false, then record a [=bad-rune=] error and return failure.</li>
@@ -1001,16 +1021,9 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
 </ol>
 </div>
 
-<div algorithm lean-injectable="#op-parse-tag:tagFn:TagOracle → String → Bikeshed2Lean.ParseOutcome ParseErr String">
-<p>To <dfn export id="op-parse-labeled">parse labeled</dfn> given a [=string=] <var>input</var>:</p>
-<ol>
-  <li>Return the result of running [=parse tag=] on <var>input</var>.</li>
-</ol>
-</div>
-
 <!-- Inferred except -->
 <div algorithm>
-<p>To <dfn export id="op-require-nonempty">require non-empty</dfn> given a [=string=] <var>input</var>:</p>
+<p>To <dfn export id="op-require-nonempty">require non-empty</dfn> given <var>input</var> (a [=string=]):</p>
 <ol>
   <li>If <var>input</var> is the empty string, then throw a [=RangeError=].</li>
   <li>Return <var>input</var>.</li>
@@ -1022,7 +1035,7 @@ Compiles imperative `<div algorithm>` blocks, heading-hosted `<hN dfn algorithm>
 <p>Each tracker maintains an associated:</p>
 <dl lean-name="StepTracker">
   <dt><dfn id="st-steps">steps</dfn></dt>
-  <dd>A number, initially 0.</dd>
+  <dd>A nonnegative integer, initially 0.</dd>
 </dl>
 <ol>
   <li>Set [=steps=] to [=steps=] + 1.</li>
@@ -1043,13 +1056,6 @@ def Gadget.shorten (g : Gadget) (_precondition : Gadget.hasRaw g = false) : Gadg
 
 def parseTag (oracle : TagOracle) (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String := ...
 
-def parseLabeledWith
-    (tagFn : TagOracle → String → Bikeshed2Lean.ParseOutcome ParseErr String)
-    (oracle : TagOracle) (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String := ...
-
-def parseLabeled (oracle : TagOracle) (input : String) : Bikeshed2Lean.ParseOutcome ParseErr String :=
-  parseLabeledWith parseTag oracle input
-
 def requireNonEmpty (input : String) : Except String String := ...
 
 def stepTracker (st : StepTracker) : Nat × StepTracker := ...
@@ -1061,15 +1067,15 @@ def stepTracker (st : StepTracker) : Nat × StepTracker := ...
 
 | Attribute | Effect on `algorithm` | Explicit vs. inferred |
 | --- | --- | --- |
-| `lean-params` *(Proof engineer for polymorphic binders)* | Explicit parameter binder list. | Inferred for concrete `<type-ref> <var>`, `<var> (<type>)` / `with default`, `<Container> of <Elem>`, setters, and subjects; **explicit** for polymorphic `{...}` binders or type overrides. |
-| `lean-ret` *(Proof engineer for refined/dependent returns)* | Return payload type (inside `Option`/`Except`/`ParseOutcome`/`× Nat` for effectful algorithms). | Inferred from header prose, `<ol>` returns, and effect defaults; **explicit** for refined return upgrades or polymorphic/dependent return types. |
-| `lean-effect` *(Proof engineer for `mut-queue`)* | Calling convention (`pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, `mut-queue`). | Inferred for all except `mut-queue`; optional override. |
+| `lean-params` *(Proof engineer for custom polymorphic binders)* | Explicit parameter binder list. | Inferred for concrete `<var> (a <type>)` / `with default`, prose type variables (`of <var>Elem</var>`), setters, and subjects; **explicit** for custom `{...}` binders or type overrides. |
+| `lean-needs-equality` | Adds `[BEq <Var>]` constraints for prose type variables declared in the header (inheritable from enclosing headings/sections). | **Explicit** when comparing generic elements with `==`. |
+| `lean-needs-inhabited` | Adds `[Inhabited <Var>]` constraints for prose type variables declared in the header (inheritable from enclosing headings/sections). | **Explicit** when a generic element needs `default`. |
+| `lean-ret` *(Proof engineer for refined/dependent returns)* | Return payload type (inside `Option`/`Except`/`ParseOutcome`/`× Nat` for effectful algorithms). | Inferred from `They return` / `which return` header prose and effect defaults; **explicit** for refined return upgrades or polymorphic/dependent return types. |
+| `lean-effect` *(Proof engineer for `mut-queue`)* | Calling convention (`pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, `mut-queue`). | Inferred for all except `mut-queue` and in-place mutations without `, in place,` / `updating <var>`; optional override. |
 | `lean-context-params` | Ambient parameters threaded into this function and all callers. | Propagated transitively; **explicit** only at the root declaration (usually a `lean-manual` oracle helper). |
 | `lean-state-type` | Local state struct name for bare field reads/writes. | Inferred from sibling `<dl>` struct or unique bare local struct field refs; optional override. |
 | `lean-type` *(on `<var>`)* | Overrides a local or parameter `<var>`'s type (e.g. `lean-type="Int"` for signed countdowns). | Optional override. |
 | `lean-elem-fn` *(Proof engineer)* | Also emits the element-level helper on range-shift sequence transforms. | **Explicit** when the helper is desired. |
-| `lean-list-helper` *(Proof engineer)* | Also emits a `List Char` helper on byte-hex formatting algorithms. | **Explicit** when the helper is desired. |
-| `lean-injectable` *(Proof engineer)* | Syntax `"#target-id:paramName:ParamType[:wrapperName]"`; emits `<wrapperName>` (default `<name>With`) taking `paramName` plus default `<name>`, letting callers or proofs swap out `#target-id`. | **Explicit** when dependency injection is desired. |
 | `lean-ignore` *(on `<li>`)* | Skips an individual step inside `<ol>`. | Optional opt-out. |
 
 ---
@@ -1162,9 +1168,8 @@ structure WidgetEnv where
 | Attribute | Effect on `state-machine` | Explicit vs. inferred |
 | --- | --- | --- |
 | `lean-state-type` | Names the generated state enum (propagated as `data-lean-member-of` to `<dt><dfn>` states) and derives the environment struct name (e.g., `WidgetState` → `WidgetEnv`). | Optional (defaults from algorithm name); **explicit** to choose a clean type pair like `WidgetState` / `WidgetEnv`. |
-| `lean-params` | Explicit driver parameter binders (including `(default ...)` optional args). | Inferred from header `<p>`; optional override. |
+| `lean-params` | Explicit driver parameter binders (including `with default ...` optional args). | Inferred from header `<p>`; optional override. |
 | `lean-context-params` | Ambient parameters threaded to step handlers and driver. | Propagated transitively from callees; optional override. |
-| `lean-injectable` *(Proof engineer)* | Emits an injectable `<name>With` variant replacing a called parser with a parameter. | **Explicit** when dependency injection is desired. |
 | `lean-ctor` *(on `<dt><dfn>`)* | Overrides derived state constructor name (which strips trailing `state`). | Optional override. |
 | `lean-ignore` *(on `<li>`)* | Skips an individual step. | Optional opt-out. |
 
@@ -1281,17 +1286,18 @@ Recognized `Termination:` forms:
 
 ### 3.2 Normative `Invariant:` Blocks and `Assert:` Steps
 
-#### Type Invariants (`Invariant:` / `.invariant`) and Named Invariant Groups (`<dfn lean-invariant>`)
+#### Type Invariants (`Invariant:` / `.invariant`) and Named Invariant Groups (`<dfn lean-invariant for=...>`)
 
 Patched Bikeshed adds a dedicated `.invariant` block (leaving `<assert>` and inline `Assert:` untouched) and a `<dfn lean-invariant>` definition type for named invariant groups.
-Plain Markdown `Invariant:` works **anywhere** in a specification—even outside an opted-in section—whenever its subject is an opted-in local `struct` or `sum` (including manual disjoint-union `type`s and intermediate unions, or when citing a variant directly):
+Plain Markdown `Invariant:` works **anywhere** in a specification—even outside an opted-in section—whenever its subject is an opted-in local `struct` or `sum`.
+Bind the invariant's subject explicitly with **`Given <var>x</var> (a [=type=]), ...`** (using `<div class="invariant">` with `<ul class="brief">` bullets for multi-clause invariants):
 
 ```markdown
-Invariant: A [=gadget/is reserved|reserved=] [=gadget=]'s [=gadget/payload=] is always a list, i.e., it is never a [=widget payload/raw payload=].
+Invariant: Given <var>g</var> (a [=gadget=]), if <var>g</var> [=gadget/is reserved=], then <var>g</var>'s [=gadget/payload=] is a [=list=] (never a [=widget payload/raw payload=]).
 ```
 
 - **Strict one invariant per block:**
-  Each non-ignored `.invariant` block must contain a single sentence (and `<div class="invariant">` must contain a single `<p>` or `<li>`).
+  Each non-ignored `.invariant` block must state a single invariant (a single `<p>` or a `<div class="invariant">` with a `Given ...` lead-in `<p>` and `<ul class="brief">` conjunct bullets).
   When a `.invariant` block omits an explicit `id`, Bikeshed automatically synthesizes a content-hashed `invariant-<8hex>` `id`;
   give the block an explicit `id` (non-empty and whitespace-free) if links to it should survive wording edits.
   Lean opt-in attributes are not allowed on strict descendants of `.invariant` blocks (except pure `<var lean-type="...">`).
@@ -1299,30 +1305,31 @@ Invariant: A [=gadget/is reserved|reserved=] [=gadget=]'s [=gadget/payload=] is 
 - Add `<p class="invariant" lean>` to make `bikeshed2lean` error when the block's subject does not resolve to an opted-in local type.
 - Add `lean-ignore` to an individual `.invariant` block (or an enclosing heading/section) to skip a prose-only invariant.
 
-**Named invariant groups (`<dfn lean-invariant>` + `<ul>`):**
-To give a group of invariants an explicit name, control clause order, or define extension invariants (such as a stricter invariant that builds on a base type invariant), declare `<dfn lean-invariant>` (see [Section 4.1](#41-valid-author-input-attributes) for defaults; override the generated name with `lean-name="..."` such as `lean-name="Gadget.Invariant"` or `lean-name="BaseGadgetInvariant"`) immediately followed by a `<ul>`:
+**Named invariant groups (`<dfn lean-invariant for="...">` + `<ul>`):**
+Use a possessive header with an explicit `for=` attribute naming the subject type (`A [=gadget=]'s <dfn lean-invariant for="gadget">invariants</dfn> are:`), immediately followed by a `<ul>`.
+Bikeshed resolves `for=` directly to the local `struct` or `sum` (deriving `<Struct>.Invariant` automatically when `lean-name` is omitted on a type's primary invariant group; supply `lean-name="BaseGadgetInvariant"` for extension groups), and `bikeshed2lean` fails closed on missing `for=` or unclaimed opted-in `.invariant` blocks once a type defines an explicit invariant group:
 
 ```html
-<p>A [=gadget=] satisfies the <dfn lean-invariant lean-name="Gadget.Invariant">gadget invariants</dfn> if:</p>
+<p>A [=gadget=]'s <dfn lean-invariant for="gadget">invariants</dfn> are:</p>
 <ul>
   <li><a href="#inv-gadget-reserved">The reserved-gadget payload invariant</a>.</li>
-  <li><p class="invariant" id="inv-gadget-label">A [=gadget=]'s [=gadget/label=] is not the empty string.</p></li>
+  <li><p class="invariant" id="inv-gadget-label">Given <var>g</var> (a [=gadget=]), <var>g</var>'s [=gadget/label=] is not the empty string.</p></li>
 </ul>
 
-<p>A [=gadget=] satisfies the <dfn lean-invariant lean-name="BaseGadgetInvariant">base gadget invariants</dfn> if:</p>
+<p>A [=base gadget=]'s <dfn lean-invariant for="base gadget" lean-name="BaseGadgetInvariant">invariants</dfn> are:</p>
 <ul>
-  <li>All [=gadget invariants=].</li>
-  <li><p class="invariant" id="inv-base-gadget-path">If a [=gadget=]'s [=gadget/kind=] is "<code>local</code>", its [=gadget/payload=] is a non-empty [=list=].</p></li>
+  <li>All of <a for="gadget">gadget invariants</a>.</li>
+  <li><p class="invariant" id="inv-base-gadget-path">Given <var>g</var> (a [=gadget=]), if <var>g</var>'s [=gadget/kind=] is "<code>local</code>", then <var>g</var>'s [=gadget/payload=] is a non-empty [=list=].</p></li>
 </ul>
 ```
 
 Each `<li>` in the group's `<ul>` may be:
 1. An inline `.invariant` block (`<li><p class="invariant">...</p></li>` or `<li class="invariant">...</li>`),
 2. A direct `#id` link (`<a href="#inv-...">`) to a standalone `.invariant` block defined elsewhere in the spec, or
-3. A link to another `<dfn lean-invariant>` group of the same subject type (`[=gadget invariants=]`).
+3. A link to another `<dfn lean-invariant>` group of the same subject type (`<a for="gadget">invariants</a>`).
 
-`bikeshed2lean` resolves the subject local `struct` or `sum` (including manual sum types defined by disjoint-union prose such as `A <dfn>T</dfn> is a <V1>, ..., or a <Vk>.`, with optional `lean-ctor` overrides, or intermediate union types forwarding to sub-variants), checks that invariant-group dependencies are acyclic (`CompileError` on cycles), orders groups topologically, and emits each group with provenance citing both `#<group-id>` and the contributing `#<invariant-id>` anchors.
-Standalone `.invariant` blocks not referenced by any `<dfn lean-invariant>` group continue to auto-aggregate into `<Type>.Invariant` (failing closed if an explicit `<dfn lean-invariant>` group already defines `<Type>.Invariant`).
+`bikeshed2lean` resolves `for=` directly to the subject local `struct` or `sum`, checks that invariant-group dependencies are acyclic (`CompileError` on cycles), orders groups topologically, and emits each group with provenance citing both `#<group-id>` and the contributing `#<invariant-id>` anchors.
+Atomic invariant clauses route through the same expression compiler as algorithm conditions (supporting possessive field access, `Option` nullability checks such as `if <var>g</var>'s [=gadget/parent=] is non-null, then <var>g</var>'s [=gadget/parent=]'s <a for="gadget">invariants</a> are satisfied`, sum-variant guards, predicate/grammar checks, and `<ul class="brief">` conjunctions).
 Extension groups (such as `BaseGadgetInvariant`) never overwrite the subject type's canonical `<Type>.Invariant` used by state machines and setters:
 
 ```lean
@@ -1334,21 +1341,6 @@ def Gadget.Invariant (record : Gadget) : Prop :=
 def BaseGadgetInvariant (record : Gadget) : Prop :=
   Gadget.Invariant record ∧ (record.kind = "local" → (∃ items, record.payload = .list items ∧ items ≠ []))
 ```
-
-Supported invariant prose shapes include:
-
-- **Sum-type variant clauses** (compiled into pattern-matching `def <Name> : <Sum> → Prop`, or `Base value ∧ (match value with ...)` when extending another sum invariant group):
-  negative/positive element membership (`does not contain any <pred>`, `contains only <pred>`),
-  exact list/string lengths (`has <N> <items>` / `'s size is <N>`),
-  non-empty checks, and predicate/grammar/normalizer checks.
-- **Struct clauses** (compiled into `def <Name> (record : <Struct>) : Prop`):
-  normalizer + grammar/predicate checks (`<field> is a <normalizer> <grammar>`),
-  `Option` propagation (`If a <S>'s <field> is non-null, it satisfies the <T> invariants` or `it satisfies the [=other invariants=]`),
-  conditionals with conjoined clauses (`If <cond>, <c1>, <c2>, and <c3>`),
-  compound possessive subjects (`its <f1> and <f2> are the empty string`),
-  variant guards (`is not a <v1> or a <v2>`, `is a <v> only when <cond>`, `is a non-empty [=list=]`),
-  predicate negations (`does not have a <pred>`, `does not satisfy <pred>`, `is not the case that ...`),
-  and function/table inequalities (`its <f1> is not the <fn> for its <f2>`).
 
 Type invariants describe completed, post-parse records:
 state-machine parsers assume the invariant on read-only base inputs and entry records,
@@ -1445,25 +1437,26 @@ split multiple theorems into separate `.theorem` blocks.
 When a `.theorem` block omits an explicit `id`, Bikeshed automatically synthesizes a content-hashed `theorem-<8hex>` `id` (like `.example`), which changes whenever the theorem's wording changes;
 give the theorem an explicit `id` (non-empty and whitespace-free) if links to it should survive wording edits:
 
-- **Prose compilation (primary path, 1 sentence per `.theorem` block):**
-  Each prose `<p class="theorem">` (or prose `<div class="theorem">`, which must contain a single `<p>` or `<li>`) must contain a single sentence compiling to one `public theorem ... := by sorry` obligation in `<NS>/Challenge.lean` with an auto-generated name (unless overridden with `lean-name`):
-  - **Subtype containment:** `Every <a>A</a> is a(n) <a>B</a>.` → `<lowerCamel(A)>_is_<lowerCamel(B)>` (e.g., `digitRune_is_alnumRune`).
-  - **Input-refinement preservation and predicate returns** (single function):
-    `Applying <a>f</a> to a(n) <a>A</a> returns a(n) <a>B</a>.` → `<f>_preserves_<lowerCamel(A)>` when `B = A` (or `<f>_returns_<lowerCamel(B)>` otherwise),
-    list-element preservation (`on any delimiter <a>D</a> returns a <a>list</a> of <a>B</a>s`) → `<f>_preserves_<lowerCamel(A)>` when `B = A` (or `<f>_returns_<lowerCamel(B)>s`),
-    and sequence-element returns (`returns a <a>S</a> whose <a>items</a> are all <a>P</a>`) → `<f>_returns_<lowerCamel(P)>s`.
-  - **Precondition-guarded and unconditional return preservation:**
-    `Whenever the precondition of <a>f</a> holds (...), the result is always a(n) <a>B</a>.`
-    and `The <a>f</a> [(for any/all ...)] always returns a(n) <a>B</a>.` → `<f>_returns_<lowerCamel(B)>`.
-  - **Left inverses** (one direction per `.theorem` block, automatically threading dependent proof witnesses emitted by earlier `.theorem` blocks):
-    `<a>f</a> is a left inverse of <a>g</a> ...`,
-    `<a>f</a> the <a>g</a> of any <a>X</a> [whose <elems> are all <a>P</a>] returns that <a>X</a>.`,
-    and `For any ... <var>x</var> (...), <a>f</a> applied to the result of <a>g</a> on <var>x</var> returns <var>x</var>.` → `<f>_inverts_<g>`.
-  - **Zero-error grammar equivalence:**
-    `For any <a>InputType</a>, [running] the <a>parser</a> [with <i>flag</i> set to false/true] succeeds with no <a>error-type</a> if and only if the input is [the empty string or] a <a>Grammar</a>.`
-    *(Note: unique-derivation clauses and grammars requiring extra context parameters cannot be compiled from prose alone and exit `1` with `CompileError`; split them into their own `.theorem` block with `lean-name` + `lean-signature`.)*
+- **Prose compilation (primary path, aiming for `0` `lean-signature` annotations):**
+  Each prose `.theorem` block compiles through a unified first-order-logic proposition compiler (sharing its `Prop` combinator core with `.invariant` blocks) into one `public theorem ... := by sorry` obligation in `<NS>/Challenge.lean` with an auto-generated name (unless overridden with `lean-name`).
+  A prose `<div class="theorem">` may use a lead-in `<p>` plus `<ul class="brief">` conjunct bullets for multi-part conclusions.
+  Supported prose forms include:
+  - **Universal quantifiers & post-var typing (`For any ...`):**
+    `For any <var>x</var> (a [=type=]), ...` (using `returns the same result as` for equational theorems, `let <var>r</var> be the result of running [=algo=] ...` for local bindings, and `(updating <var>p</var> to <var>p'</var> ...)` for tuple-out-parameter algorithms).
+  - **Subtype containment, return preservation, and left inverses:**
+    `Every [=A=] is a(n) [=B=].` → `<lowerCamel(A)>_is_<lowerCamel(B)>`;
+    `Applying [=f=] to a(n) [=A=] returns a(n) [=B=].` → `<f>_preserves_<lowerCamel(A)>` / `<f>_returns_<lowerCamel(B)>`;
+    `[=f=] is a left inverse of [=g=] ...` → `<f>_inverts_<g>`.
+  - **Precondition-guarded state-machine & parser theorems:**
+    `Whenever the preconditions of [=parser=] hold, let <var>result</var> be the result of running [=parser=]; ...`
+    (automatically threading the parser's state-machine preconditions and invariant witnesses without duplicating them in prose, and projecting state-machine results with `Bikeshed2Lean.StateMachineResult.toParseOutcome`).
+    For invariant-carrying state machines, `bikeshed2lean` automatically emits `public theorem <driver>_state_assertions_hold : Nonempty <driver>_Invariants := by sorry` in `<NS>/Challenge.lean` without requiring a prose `.theorem` block.
+  - **Unique parse trees (`∃!`):**
+    `For any <var>input</var> (a [=valid widget string=]), there exists a unique <var>tree</var> (a parse tree of a [=valid widget string=]) such that <var>tree</var> renders to <var>input</var>.`
+    Links directly to the grammar rule `<dfn>` (`ValidWidgetString` → `ValidWidgetParseTree` + `.render`) and compiles to `∃! tree : ValidWidgetParseTree, tree.render = input` using `Bikeshed2Lean.ExistsUnique`.
 - **Explicit signature escape hatch (`lean-name` + `lean-signature`):**
-  When a theorem references helpers or derivation types defined in `<NS>/Spec.lean`, or needs Lean-only plumbing (`Option.elim`, measure lambdas, tuple projections, witness bundles, dependent proof arguments),
+  Prefer prose compilation (`0` `lean-signature`s is the goal for normal specifications).
+  When a theorem truly requires Lean-only syntax that prose cannot express cleanly,
   annotate the `.theorem` element directly with **both** `lean-name="..."` (required whenever `lean-signature` is used) and `lean-signature="..."`.
   A `<div class="theorem" lean-name="..." lean-signature="...">` block may contain multiple explanatory `<p>` paragraphs describing that single theorem.
 - **Challenge & comparator invariants:**
@@ -1528,19 +1521,19 @@ public import Widget.Solution
 ```
 
 **`Prelude.lean` vs. `Spec.lean` rule of thumb:**
-Every `lean-manual` target is referenced directly inside `Generated.lean` and therefore **must exist before `Generated.lean`** (in Lean core, an upstream `Lean-Import`, or `<NS>/Prelude.lean`).
-By contrast, `Challenge.lean` imports `<NS>.Spec`, so `lean-signature` theorems can freely reference post-`Generated` definitions, derivation types, and serializers in `<NS>/Spec.lean`.
+Every `lean-manual` target referenced directly inside `Generated.lean` **must exist before `Generated.lean`** (in Lean core, an upstream `Lean-Import`, or `<NS>/Prelude.lean`).
+By contrast, `lean-manual` helpers that reference types compiled in `Generated.lean` (such as generated refinement structures) and are only used by `Spec.lean`, `Challenge.lean`, or downstream specs belong in `<NS>/Spec.lean` rather than `<NS>/Prelude.lean` — `Challenge.lean` imports `<NS>.Spec`, so compiled theorems and `Spec.lean` definitions can reference them cleanly without circular imports.
 
-**Why explicit signature attributes are required on `lean-manual` definitions:**
+**Inference vs. explicit attributes on `lean-manual` definitions:**
 `bikeshed2lean` compiles strictly from Bikeshed's in-memory DOM and imported JSON manifests — it **never parses `.lean` source files or invokes Lean's elaborator**.
-Therefore, whenever you add `lean-manual` to a definition, you must tell `bikeshed2lean` the Lean-level interface that callers depend on:
+However, Bikeshed and `bikeshed2lean` infer most `lean-manual` metadata automatically from target casing and prose headers:
 
-- **`lean-kind`** *(always required on `lean-manual`)*: `type`, `const`, `algorithm`, `predicate`, `set`, etc.
-- **`lean-params` and `lean-ret`** *(required on `lean-manual` functions/algorithms/predicates)*: exact Lean binders and return type so call sites pass arguments in the right order, insert coercions, and infer caller return types.
+- **`lean-kind`**: inferred automatically from the `lean-manual` target's casing/shape and callable attributes (`UpperCamelCase` last segment → `type`; `is<Upper>` or `lean-ret="Bool"` → `predicate`; callable attrs, `<ol>`, or `To ...` → `algorithm`; `lean-ctor`, 1-segment target, or 3-segment `Ns.Type.ctor` → `const`). Supply explicitly only to override inference.
+- **`lean-params` and `lean-ret`**: inferred from `<p>` header prose (`<var>x</var> (a <T>)`, `of <var>Elem</var>`, `They return <T>.`) just like compiled definitions. Supply explicitly only for custom polymorphic binders, refined return upgrades, or headers that do not spell out types.
 - **`lean-effect`** *(required when non-`pure`)*: e.g. `option`, `except`, `parse`, `mut-pos`, `mut-self`, or `mut-queue`.
 - **`lean-context-params`** *(required on root oracle helpers)*: declare once on the manual oracle helper (e.g. `lean-context-params="(oracle : TagOracle)"`) and let `bikeshed2lean` propagate it automatically to every caller and grammar rule.
 - **`lean-type`** *(when needed)*: e.g. `lean-type="List"` on list-backed type aliases, or an explicit type on a manual `const`.
-- **`lean-ctor`** *(on manual constructors; see [Section 2.1](#21-type))*.
+- **`lean-ctor`** *(optional override on manual constructors; 3-segment `Ns.Type.ctor` derives it automatically; see [Section 2.1](#21-type))*.
 
 **Example `Prelude.lean` + `.bs` pair:**
 
@@ -1565,8 +1558,8 @@ end
 
 ```html
 <!-- widget.bs -->
-<p>A <dfn export id="t-nonempty-tok" lean-kind="type" lean-manual="Widget.NonEmptyToken">non-empty token</dfn> is a non-empty [=token text=].</p>
-<p>To <dfn export id="op-oracle" lean-kind="algorithm" lean-manual="oracle.accepts" lean-context-params="(oracle : TagOracle)" lean-params="(s : String)" lean-ret="Bool">accept tag</dfn> given a [=string=] <var>s</var>, run the host's tag-acceptance oracle on <var>s</var>.</p>
+<p>A <dfn export id="t-nonempty-tok" lean-manual="Widget.NonEmptyToken">non-empty token</dfn> is a non-empty [=token text=].</p>
+<p>To <dfn export id="op-oracle" lean-manual="oracle.accepts" lean-context-params="(oracle : TagOracle)">accept tag</dfn> given <var>s</var> (a [=string=]), run the host's tag-acceptance oracle on <var>s</var>. They return a boolean.</p>
 ```
 
 ---
@@ -1580,8 +1573,8 @@ end
   Instances exist for value types (primitives, `Option` of value types, `CharLike` / `StringLike`, generated enums/state enums, and refinement structs over value types; see ADR 0012),
   and are intentionally omitted for `List`, `Prod`, plain structs, and sum types so accidental reference-identity checks fail Lean typechecking.
   *(Proof engineer)* Manual nominal sequence types (`A <dfn lean-kind="type" lean-manual="Ns.OctetSeq">octet sequence</dfn> is a sequence of [=octets=].`) should be wrapper `structure`s implementing `ValueIdentity` and `Bikeshed2Lean.SeqLike` (without `Coe` from `List`).
-- **Equality (`equals` / `is equal to` / `<A> and <B> are equal`):**
-  compiles to Lean `==` / `!=` (`BEq`).
+- **Equality (linked `<a for=/>equals</a>` / `does not <a for=/>equal</a>` / `is [not] equal to`):**
+  compiles to Lean `==` / `!=` (`BEq`); unlinked bare `equals` fails closed.
 - **Type `equality` definitions (`instance : BEq <Type>`):**
   Because structs omit `DecidableEq` by default, `equals` on a struct requires an opted-in `equality` definition in one of three forms (inside an opted-in section or marked `<p lean>` / `<div algorithm lean>`):
   1. **Itemwise:** `<p lean>A [=gadget=]'s [=equality=] is <a for=struct>itemwise equality</a>.</p>`
@@ -1596,8 +1589,8 @@ end
 Every compiled specification must declare `Lean-Aliasing` metadata (see [ADR 0012](decisions/0012-value-identity-equality-and-future-store-monad.md)):
 
 - `no-aliasing` requires at least one non-empty, normative (non-ignored) element marked with the boolean `lean-aliasing-note` attribute.
-- `explicit-in-place-algorithms` requires every algorithm that mutates a parameter in place to declare an explicit `lean-effect`,
-  and every `mut-self` algorithm to declare or inherit `lean-aliasing="both"` (only valid in this mode).
+- `explicit-in-place-algorithms` requires every `mut-self` algorithm to declare or inherit `lean-aliasing="both"` (only valid in this mode).
+  Across all `Lean-Aliasing` modes, in-place mutation of a parameter fails closed unless explicitly declared via `lean-effect="mut-self"` or header prose (`in place` / `updating <var>`).
 - `alias-via-store` is reserved and currently fails closed both at document level and on individual callables (`lean-aliasing="alias-via-store"`).
 - *(Proof engineer)* `mut-self` algorithms with a value return type other than the receiver type compile to return `<RetType> × <SelfType>`, threading the updated receiver in `.2`.
 
@@ -1663,7 +1656,7 @@ This section translates the Lean idioms that appear most frequently into web-spe
 
 - **Logical operators (in `Prop`, grammars, invariants, and theorems):**
   `∀` ("for all", including proof-carrying implications written `∀ h : P, Q` meaning "for every proof `h` of `P`, `Q` holds"),
-  `∃` ("there exists"), `∈` ("is an element of"), `→` ("implies", or function arrow in types), `↔` ("if and only if"), `∧` ("and"), `∨` ("or"), `¬` ("not"), `≠` ("not equal").
+  `∃` ("there exists"), `∃!` ("there exists a unique", from `Bikeshed2Lean.ExistsUnique`), `∈` ("is an element of"), `→` ("implies", or function arrow in types), `↔` ("if and only if"), `∧` ("and"), `∨` ("or"), `¬` ("not"), `≠` ("not equal").
 - **Functional shorthand:**
   `fun x => expr` is an anonymous function (lambda); `(·.field)` is shorthand for `fun item => item.field`; `x |> f` applies `f x` left-to-right.
 - **Bitwise operators (in byte/codec algorithms):**
@@ -1682,7 +1675,7 @@ This section translates the Lean idioms that appear most frequently into web-spe
 Standard `For each` loops in pure imperative algorithms and `ParseM` parsers compile directly to Lean 4's native `for item in items do` (or `for (key, value) in map do`) inside `do`-blocks,
 using `let mut` updates together with native `continue`, `break`, and early `return`.
 
-Where native `for` does not apply—skip-ahead `for each` loops (`forEachSkipLoop`), state-machine `StepM` loops (`forEachStepM`), `for` loops inside a `while` loop that mutate a `termination_by` variable (`forEachLoop` / `forEachLoopM`), and terminating `While` loops (`let rec loop ... termination_by ... decreasing_by ...`, since Lean's `do`-`while` is `partial` and rejected in verified specs)—`Bikeshed2Lean` models loop control flow with two small types (defined in `Bikeshed2Lean/Loop.lean`),
+Where native `for` does not apply—state-machine `StepM` loops (`forEachStepM`), `for` loops inside a `while` loop that mutate a `termination_by` variable (`forEachLoop` / `forEachLoopM`), and terminating `While` loops (`let rec loop ... termination_by ... decreasing_by ...`, since Lean's `do`-`while` is `partial` and rejected in verified specs)—`Bikeshed2Lean` models loop control flow with two small types (defined in `Bikeshed2Lean/Loop.lean`),
 both parameterized as `(State Ret : Type)`:
 
 - **`Bikeshed2Lean.LoopStep State Ret` (what one callback iteration returns):**
@@ -1692,11 +1685,8 @@ both parameterized as `(State Ret : Type)`:
 - **`Bikeshed2Lean.LoopOutcome State Ret` (what the whole loop returns):**
   - `.earlyReturn value` — an iteration returned early from the enclosing algorithm, so the caller immediately propagates `value` (inside a nested loop, `.earlyReturn value => ... LoopOutcome.earlyReturn value` forwards the early return out to the enclosing loop).
   - `.completed state` — the loop finished normally (reached the end of the sequence or hit `.stop`), so the steps after the loop resume with `state`.
-- **`Bikeshed2Lean.forEachSkipLoop`:**
-  Used when a loop can skip ahead (for spec steps like "skip the next two bytes"):
-  each iteration returns `.continue_ (nextState, skipCount)`, advancing past `skipCount` subsequent items.
 
-Even when a `forEachSkipLoop`, `forEachLoop`, `forEachLoopM`, or `While` (`let rec loop`) body never returns early,
+Even when a `forEachLoop`, `forEachLoopM`, or `While` (`let rec loop`) body never returns early,
 Lean requires `match` to handle every constructor of `LoopOutcome`,
 so the generated `match` still includes `| .earlyReturn value => return value` alongside `| .completed state => ...`.
 Simple `While true` loops with no `break` and no trailing steps after the loop bypass `LoopOutcome` and return their algorithm's result type directly (for example, `let rec loop (i : Nat) : Bool := Id.run do ...`).
@@ -1716,7 +1706,7 @@ Lean rejects any recursive function unless it can verify that recursion always f
   guaranteeing that the lexicographic pair `(state rank, remaining input)` strictly decreases.
   Two states may share the same rank whenever every transition between them advances the input pointer.
 
-#### Preconditions, Invariant Bundles, and `<name>With` / `<name>FullWith` Wrappers
+#### Preconditions, Invariant Bundles, and `<name>With` Wrappers
 
 - **`precondition` / `precondition1`, `precondition2`, ...:**
   Leading `Assert:` steps in an algorithm become proof parameters (prefixed with `_` whenever a parameter is unused by the body).
@@ -1732,9 +1722,10 @@ Lean rejects any recursive function unless it can verify that recursion always f
   Inside each generated `*_step_<state>` handler, `stateValid` carries the proof that `<fn>_inv` holds on entry to that state,
   allowing per-state `Assert:` checks and narrowed sum-type projections to typecheck without runtime fallbacks.
   On the driver, `<param>Valid` (such as `baseValid` or `gadgetValid`) carries the struct invariant for an optional or required struct input, and `entryStateValid` carries the entry `<fn>_stateAssert` proof when a state override is given.
-- **`<name>With` and `<name>FullWith` wrappers:**
-  When an algorithm or state machine takes a `<fn>_Invariants` bundle (or a `lean-injectable` helper callback),
-  `bikeshed2lean` emits `<name>With` (or `<name>FullWith` when the underlying state-machine driver name ends in `Full`) accepting that parameter explicitly.
+- **`<name>With` wrappers and `StateMachineResult.toParseOutcome`:**
+  When an algorithm or state machine takes a `<fn>_Invariants` bundle,
+  `bikeshed2lean` emits `<name>With` accepting that bundle explicitly;
+  `Bikeshed2Lean.StateMachineResult.toParseOutcome` projects a `StateMachineResult` and field extractor into `ParseOutcome Err α` for parser theorems.
   Once proof engineers construct the invariant witness in `<NS>/Proofs/`, `<NS>/Spec.lean` or `<NS>/Solution.lean` typically re-exports a plain `<name>` entry point with `invariants` already filled in.
 
 #### State-Machine Steps (`StepM`) and `Bikeshed2Lean.finish`
@@ -1777,18 +1768,19 @@ and computes three derived-only public HTML attributes automatically on opted-in
 | Input Attribute | Published HTML (`<dfn>`) | Valid Elements | Inferred When Omitted? | Purpose |
 | --- | --- | --- | --- | --- |
 | `lean-name` | `data-lean-name` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<table>`, `<dl>`, `<ul>`, `<p>`, and `.theorem` elements | Yes on `<dfn>`/`<div algorithm>`/prose theorems; **explicit** on enum/`<dl>`-struct containers and with `lean-signature` | Explicit Lean local or qualified declaration name. |
-| `lean-kind` | `data-lean-kind` | `<section>`, `<h2>`–`<h6>`, `<div>`, `<p>`, `<dfn>`, `<table>`, `<dl>`, `<ul>`, `<ol>` | Yes (except `grammar`, `lean-manual`, and literal-free union `set`s; `<dfn lean-invariant>` infers `invariant`) | Construct kind from [Section 2](#2-authoring-guide-for-all-lean-kinds). |
-| `lean-params` | `data-lean-params` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`; plus `<section>`, non-`<dfn>` `<h2>`–`<h6>`, non-algorithm `<div>` *(require an active `lean-kind`)* | Yes for concrete signatures (explicit for `{...}` polymorphism / `lean-manual`) | Explicit Lean parameter binder list. |
+| `lean-kind` | `data-lean-kind` | `<section>`, `<h2>`–`<h6>`, `<div>`, `<p>`, `<dfn>`, `<table>`, `<dl>`, `<ul>`, `<ol>` | Yes (except `grammar` and literal-free union `set`s; `lean-manual` infers from target casing/shape and `<dfn lean-invariant>` infers `invariant`) | Construct kind from [Section 2](#2-authoring-guide-for-all-lean-kinds). |
+| `lean-params` | `data-lean-params` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`; plus `<section>`, non-`<dfn>` `<h2>`–`<h6>`, non-algorithm `<div>` *(require an active `lean-kind`)* | Yes for concrete and prose-type-variable signatures (including `lean-manual` `<p>` defs); explicit for custom `{...}` polymorphism | Explicit Lean parameter binder list. |
 | `lean-context-params` | `data-lean-context-params` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` | Yes (propagated transitively + auto-discovered `Option <Struct>` grammar context) | Ambient oracle/context parameters. |
-| `lean-ret` | `data-lean-ret` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | Yes (explicit for refined upgrades, polymorphic/dependent returns, `lean-manual`) | Return payload type expression. |
-| `lean-effect` | `data-lean-effect` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` | Yes (except `mut-queue`, non-`pure` `lean-manual`, and in-place mutations under `Lean-Aliasing: explicit-in-place-algorithms`) | Calling convention: `pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, or `mut-queue`. |
+| `lean-ret` | `data-lean-ret` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | Yes from `They return` / `which return` prose (including `lean-manual` `<p>` defs); explicit for refined upgrades or polymorphic/dependent returns | Return payload type expression. |
+| `lean-effect` | `data-lean-effect` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` | Yes (except `mut-queue`, non-`pure` `lean-manual`, and in-place mutations without `, in place,` / `updating <var>`) | Calling convention: `pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, or `mut-queue`. |
 | `lean-aliasing` | `data-lean-aliasing` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` *(inherited onto callables only)* | Optional (required as `both` on `mut-self` algorithms under `Lean-Aliasing: explicit-in-place-algorithms`) | Callable aliasing contract: `no-aliasing`, `alias-via-store` *(fails closed)*, or `both`. |
 | `lean-type` | `data-lean-type` | `<dfn>`, `<hN dfn>`, `<var>`, `<p>`, `<td>`, `<th>`, `<table>`, `<dl>`, `<div algorithm>`; plus `<section>`, non-`<dfn>` `<h2>`–`<h6>`, non-algorithm `<div>` *(require an active `lean-kind`)* | Defaults from context/prose | Explicit element, field, constant, `<var>`, or `List`-backed alias type. |
 | `lean-value-type` | `data-lean-value-type` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | Yes (from `lean-refined-type` or `optionally with a <T>` constructor prose) | Lean value type when referenced in type position. |
 | `lean-refined-type` | `data-lean-refined-type` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | No (opt-in feature) | Generates a proof-carrying refinement `structure <Ident>` alongside a predicate/set. |
-| `lean-ctor` | `data-lean-ctor` | `<dfn>`, `<dt>` *(state-machine states)* | Yes (lowerCamelCase, stripping shared suffix on `sum` and `state` on state machines) | Explicit Lean constructor identifier. |
+| `lean-ctor` | `data-lean-ctor` | `<dfn>`, `<dt>` *(state-machine states)* | Yes (acronym/suffix-aware lowerCamelCase, 3-segment manual targets, stripping shared suffix on `sum` and `state` on state machines) | Explicit Lean constructor identifier. |
 | `lean-elem-fn` | `data-lean-elem-fn` | `<dfn>`, `<hN dfn>`, `<p>`, `<div algorithm>` | No (opt-in feature) | Emits an auxiliary element-level helper on range-shift sequence transforms. |
-| `lean-list-helper` | `data-lean-list-helper` | `<dfn>`, `<hN dfn>`, `<p>`, `<div algorithm>` | No (opt-in feature) | Emits an auxiliary `List Char` helper on `<ul>` string predicates or byte-hex formatters. |
+| `lean-needs-equality` | `data-lean-needs-equality` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` *(inherited onto callables/predicates/sets/grammars)* | No (explicit local `[BEq]` requirement) | Whitespace-separated prose type variable names requiring `[BEq <Var>]`. |
+| `lean-needs-inhabited` | `data-lean-needs-inhabited` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` *(inherited onto callables/predicates/sets/grammars)* | No (explicit local `[Inhabited]` requirement) | Whitespace-separated prose type variable names requiring `[Inhabited <Var>]`. |
 
 #### Internal-Only Input Attributes (Stripped from Published HTML)
 
@@ -1802,7 +1794,6 @@ and computes three derived-only public HTML attributes automatically on opted-in
 | `lean-deriving` | `<dfn>`, `<table>`, `<dl>` | Defaults to `Repr` (+ `Inhabited` on defaulted structs) on `struct`, and `DecidableEq, Repr` on `enum` / `sum` / `set-family` | Comma-separated Lean [`deriving`](https://lean-lang.org/doc/reference/latest/Type-Classes/Deriving-Instances/#deriving-instances) clause list. |
 | `lean-spec-name-fn` | `<table>`, `<dl>`, `<ul>` | No (opt-in feature) | Emits `<Enum>.<fn> : <Enum> → String` returning original `<dfn>` strings. |
 | `lean-state-type` | `<div algorithm>`, `<hN dfn algorithm>`, `<dl>`, `<ol>`, `<li>`, `<h2>`–`<h6>` | Yes for sibling `<dl>` / bare-field structs; defaults from algorithm name on state machines | Names a state machine's state enum (and derives its env struct, e.g., `WidgetState` → `WidgetEnv`) or an algorithm's local state struct. |
-| `lean-injectable` | `<div algorithm>`, `<dfn>` | No (opt-in feature) | Dependency-injection wrapper `#id:param:Type[:wrapperName]`. |
 | `lean-signature` | `.theorem` elements directly | No (explicit escape hatch; requires `lean-name`) | Explicit Lean theorem binder and proposition signature (must be non-empty, balanced, and contain neither `:=` nor `sorry`). |
 
 ### 4.2 Derived-Only Public HTML Attributes

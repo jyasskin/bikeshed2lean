@@ -1,6 +1,7 @@
 # 9. Prose sum types, `.invariant` blocks, and fail-closed `Assert:` proofs
 
 Date: 2026-12-04
+Updated: 2026-12-27
 
 ## Context
 
@@ -16,8 +17,12 @@ In earlier passes, manual sum types required `lean-pred` and `lean-ret-wrap` ann
   Repurposing it for type-level invariants would conflict with algorithm `Assert:` steps and alter existing Bikeshed behavior.
 - **Introduce `.invariant` blocks, prose `lean-kind="sum"`, fail-closed 3-context `Assert:` compilation, and state-indexed `StepM` (`InvWitness`)**:
   - Bikeshed adds a dedicated `.invariant` block (`Invariant Class` metadata, `Invariant:` markdown shorthand, and conditional `stylescript/invariant.css` injected only when `.invariant` appears), leaving `<assert>` / `Assert:` untouched.
-  - `lean-kind="sum"` compiles prose union definitions into Lean `inductive` types with `Inhabited`, per-variant `is<Ctor>` discriminators, `@[simp]` constructor-specific lemmas (`S.is<Ctor>_<ctor2>`), and 2-variant complement lemmas, normalizing sibling variant `<dfn for="...">` elements automatically and retiring `lean-pred` and `lean-ret-wrap`.
-  - `.invariant` paragraphs compile into `<Struct>.Invariant (u : <Struct>) : Prop`.
+  - `lean-kind="sum"` compiles prose union definitions (including `<ul>` bullet-list union containers as well as single-`<p>` `is either ... or ...` definitions) into Lean `inductive` types with `Inhabited`, per-variant `is<Ctor>` discriminators, single-payload `Coe` instances where unambiguous, `@[simp]` constructor-specific lemmas (`S.is<Ctor>_<ctor2>`), and 2-variant complement lemmas, normalizing sibling variant `<dfn for="...">` elements automatically and retiring `lean-pred` and `lean-ret-wrap`.
+    Payload-destructuring sum dispatches in algorithm bodies use `<dl class="switch">` (with omitted constructors defaulting to no-op).
+  - `.invariant` paragraphs use explicit-`<var>` Design B' phrasing (`Given <var>x</var> (a <T>), ...` with `<ul class="brief">` bullets for multi-clause invariants) routed through `ExprCompiler` and compile into `<Struct>.Invariant (record : <Struct>) : Prop`.
+    Named invariant groups use possessive `<dfn lean-invariant for="...">` headers whose `for=` target resolves directly to the local subject type, failing closed on missing `for=` or unclaimed opted-in `.invariant` blocks.
+  - Normative `.theorem` blocks compile through a unified first-order-logic `PropCompiler` sharing its `Prop` combinator core with `.invariant` compilation (replacing the legacy Pattern 1–5 theorem templates), supporting `For any <var>x</var> (a <T>), ...`, `Whenever the preconditions of <algo> hold, ...`, tuple-out `(updating <var>p</var> to <var>p'</var> ...)`, `StateMachineResult.toParseOutcome`, and unique parse-tree statements (`there exists a unique <var>tree</var> (a parse tree of a <G>) such that <var>tree</var> renders to <var>input</var>` → `∃!` via `Bikeshed2Lean.ExistsUnique` + `*ParseTree.render`).
+    For invariant-carrying state machines, `b2l` automatically emits the `Nonempty <driver>_Invariants` (`<driver>_state_assertions_hold`) challenge obligation without requiring a prose `.theorem` block.
   - Every `Assert:` inside an opted-in algorithm or state machine compiles fail-closed in all three contexts:
     1. Leading algorithm `Assert:` steps become Lean proof parameters (with automatic preservation lemmas on `mut-self` operations).
     2. Mid-algorithm `Assert:` steps become `have` proof obligations (including closed `set-family` inclusion over imported manifests via `"pred_deps"`).

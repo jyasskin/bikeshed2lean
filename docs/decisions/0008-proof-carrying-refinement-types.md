@@ -1,7 +1,7 @@
 # 8. Proof-carrying refinement structures and Assert preconditions
 
 Date: 2026-12-04
-Updated: 2026-12-05
+Updated: 2026-12-27
 
 ## Context
 
@@ -31,4 +31,6 @@ We add the spec-agnostic `lean-refined-type` attribute (inferring predicate base
 - `Infra/Prelude.lean` remains free of duplicated `.bs` predicates and algorithms, and `Infra/Generated.lean` is the single source of truth for `isASCIIString`, `isIsomorphicString`, `ASCIIString`, and `IsomorphicString`.
 - Exposing `@[simp] def <R>.toList` on `String`-based refinement structures keeps existing downstream expressions such as `(Infra.isomorphicDecode [b1, b2]).toList` compiling cleanly.
 - Call-site widening and refined append/drop/hex proofs in `Generated.lean` are checked mechanically by Lean's kernel and fail closed if a source refinement does not imply the target refinement.
-- Downstream specs such as `url.bs` use `Infra.ASCIIString` and non-empty wrapper structs directly in lookup tables, sum-type payloads, struct fields, and algorithms, calling polymorphic `Infra.*` operations directly without manual per-type wrapper functions or manifest overload tables.
+- Downstream specs compile non-empty refined wrappers over refined strings through the same `predicate` + `lean-refined-type` generator (`emit_refinement_struct`), and use `lean-needs-equality` / `lean-needs-inhabited` alongside prose type variables for local typeclass bounds on generic definitions.
+- Manual helpers that reference compiled `Generated` refined types (and are not called by `Generated.lean` itself) live in `<NS>/Spec.lean` rather than `<NS>/Prelude.lean` (see [ADR 0010](0010-lean-module-five-layer-package-layout.md)).
+- Downstream specs use generated refinement types and non-empty wrapper structs directly in lookup tables, sum-type payloads, struct fields, and algorithms, calling polymorphic string operations directly without manual per-type wrapper functions or manifest overload tables.

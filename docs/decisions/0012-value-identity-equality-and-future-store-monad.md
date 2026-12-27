@@ -1,7 +1,7 @@
 # 12. Value identity (`ValueIdentity`), structural equality (`BEq`), and future `Store` monad
 
 Date: 2026-12-06
-Updated: 2026-12-08
+Updated: 2026-12-27
 
 ## Context
 
@@ -49,7 +49,7 @@ That created three soundness hazards:
    - Specification sequence types that carry value identity (such as `Infra.ByteSequence` and `Infra.JSString`) are defined as nominal single-field `structure`s implementing `ValueIdentity` and `SeqLike`, with no `Coe` from `List`.
 3. **Distinct prose compilation for `is` vs. `equals`**:
    - Identity verbs (`is`, `is not`, `is identical to`, `are [not] identical [to each other]`, and linked forms such as `<a for=/>is</a>` or `<a for=/>identical to</a>`) compile to `Bikeshed2Lean.isIdentical` (except structural checks such as `is null`, inequalities, ranges, set predicates, and sum-type variant discriminant checks).
-   - Equality verbs (`equals`, `does not equal`, `is [not] equal to`, `are [not] equal`) compile to `==` / `!=` (`BEq`).
+   - Linked equality verbs (`<a for=/>equals</a>`, `does not <a for=/>equal</a>`, `is [not] equal to`, and type-specific `<a for=...>equals</a>`) compile to `==` / `!=` (`BEq`); unlinked bare `equals` / `does not equal` and symmetric plural `A and B are equal/identical` fail closed.
    - `Assert:` identity assertions emit `Bikeshed2Lean.isIdentical (a) (b) = true` (positive) or `Bikeshed2Lean.isIdentical (a) (b) = false` (negated) directly in function signatures, state-machine `stateAssert` predicates, and mid-body assertions,
      uniformly across value types and non-`LawfulBEq` types.
 4. **Drop `DecidableEq` from default struct `deriving` and compile type `equality` to `BEq`**:
@@ -64,8 +64,8 @@ That created three soundness hazards:
        and rejects imported manifests or symbols declaring `alias-via-store`.
      - `alias-via-store`: reserved for future `Store`-monad compilation and rejected fail-closed both at document level and on individual callables (`lean-aliasing="alias-via-store"`).
      - `explicit-in-place-algorithms`: intended for foundational data-structure specifications (such as Infra) shared by callers under different aliasing disciplines.
-       In-place mutations of a parameter must declare an explicit `lean-effect` rather than relying on effect inference,
-       and every `mut-self` algorithm must declare (or inherit from an enclosing scope) `lean-aliasing="both"`, which is rejected outside `explicit-in-place-algorithms`.
+       Every `mut-self` algorithm must declare (or inherit from an enclosing scope) `lean-aliasing="both"`, which is rejected outside `explicit-in-place-algorithms`.
+       Across all `Lean-Aliasing` modes, in-place mutation of a parameter fails closed unless explicitly declared via `lean-effect="mut-self"` or header prose (`in place` / `updating <var>`).
    - `lean-aliasing` is reflected publicly as `data-lean-aliasing` (and serialized as `"aliasing"` in manifests) on `algorithm`, `predicate`, `alias`, and `state-machine` definitions only—never on types, structs, or fields.
 6. **`inout` value-threading and calling resolved container algorithms**:
    - Under value-threading, `mut-self` models an in-place first parameter by returning its updated value.
