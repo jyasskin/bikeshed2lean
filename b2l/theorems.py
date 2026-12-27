@@ -385,6 +385,8 @@ def _split_top_level_regex(tokens: list[Tok], pat: re.Pattern[str], *, maxsplit:
 def _parse_tree_type_name(grammar_sym: Symbol, registry: SymbolRegistry) -> str:
     """Derive `<Base>ParseTree` from a grammar `<dfn>` (e.g. `ValidWidgetString` -> `ValidWidgetParseTree`)."""
     raw = registry.ref_for_lean(grammar_sym)
+    if registry.namespace and raw.startswith(f"{registry.namespace}."):
+        raw = raw[len(registry.namespace) + 1 :]
     parts = raw.rsplit(".", 1)
     prefix = (parts[0] + ".") if len(parts) == 2 else ""
     leaf = parts[-1]
@@ -874,11 +876,9 @@ class PropCompiler:
             rhs = self.compile_prop(iff_parts[1], env, line, hyp_env=hyps)
             return f"({lhs}) ↔ ({rhs})"
 
-        # 4. Implication: `if <cond>, [then] <prop>` (with `P20` Design B' single-binder `Option.elim`!)
+        # 4. Implication: `if <cond>, then <prop>` (with `P20` Design B' single-binder `Option.elim`!)
         if re.match(r"^if\b", plain):
             then_parts = _split_top_level_regex(clean, re.compile(r",\s*then\b", re.I), maxsplit=1)
-            if len(then_parts) != 2:
-                then_parts = _split_top_level_regex(clean, re.compile(r",\s*", re.I), maxsplit=1)
             if len(then_parts) == 2 and then_parts[0] and then_parts[1]:
                 cond_toks = _strip_outer_punctuation(
                     [Tok("text", re.sub(r"^if\b\s*", "", then_parts[0][0].val, flags=re.I))] + then_parts[0][1:]
@@ -2034,6 +2034,24 @@ def _extract_theorem_prose(block_el: Element, non_theorem_ignored: frozenset[str
                         parts.append(f"`` {raw} ``")
                     else:
                         parts.append(f"`{raw}`")
+            elif child.tag in ("ul", "ol"):
+                item_texts: list[str] = []
+                for li in child.children:
+                    if not isinstance(li, Element) or li.tag != "li":
+                        continue
+                    if el_has_attr(li, "data-lean-ignore") or is_ignored(li, non_theorem_ignored):
+                        continue
+                    li_text = clean_whitespace(render_inline(li))
+                    if li_text:
+                        item_texts.append(li_text)
+                if item_texts:
+                    joined_items = "; ".join(
+                        item.rstrip(".;") if idx < len(item_texts) - 1 else item
+                        for idx, item in enumerate(item_texts)
+                    )
+                    if parts and not parts[-1].endswith(" "):
+                        parts.append(" ")
+                    parts.append(joined_items)
             elif child.tag in ("p", "li", "div"):
                 sub = clean_whitespace(render_inline(child))
                 if sub:
@@ -2150,19 +2168,26 @@ def compile_theorems(
         all_theorems.append(theorem)
 
     # P19: Auto-emit `Nonempty <driver>_Invariants` for every compiled state machine with `has_inv_witness=True`
+    id_lines: dict[str, int] = {}
+    for el in root.iterElements():
+        el_id = el.get("id")
+        if el_id and el_id not in id_lines:
+            id_lines[el_id] = el_line(el)
+
     for sym in registry.local_symbols.values():
         meta = sym.unit_meta or {}
         if sym.kind == "state-machine" and meta.get("has_inv_witness") is True:
             driver = str(meta.get("inv_driver_name") or meta.get("driver_base") or f"{sym.local_name}With")
             auto_name = f"{driver}_state_assertions_hold"
             if auto_name not in seen_names:
-                seen_names[auto_name] = 0
+                sym_line = id_lines.get(sym.id, 0)
+                seen_names[auto_name] = sym_line
                 all_theorems.append(
                     CompiledTheorem(
                         name=auto_name,
                         lean_name=bs_lean.qualifyLeanName(auto_name, namespace),
                         signature=f": Nonempty {driver}_Invariants",
-                        line=0,
+                        line=sym_line,
                         source_kind="auto",
                         anchor_id=sym.id,
                         prose=f"All state-machine invariant assertions for `{driver}` are satisfiable.",

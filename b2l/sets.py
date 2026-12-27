@@ -1417,27 +1417,6 @@ def _strip_invariant_gloss_and_split_sentences(raw_tokens: list[Tok]) -> list[li
     return cleaned
 
 
-def _invariant_str_val_expr(expr: str, lean_type: str, registry: SymbolRegistry) -> str | None:
-    """Return a `String`-typed projection for `expr : ty` (unwrapping wrapper and refined types)."""
-    if registry.find_wrapper_type(lean_type) is not None:
-        return f"{expr}.val.val"
-    if registry.find_refined_type(lean_type) is not None:
-        return f"{expr}.val"
-    if lean_type == "String":
-        return expr
-    return None
-
-
-def _invariant_chars_expr(expr: str, lean_type: str, registry: SymbolRegistry) -> str | None:
-    """Return a `List Char`-typed projection for `expr : ty`."""
-    if lean_type == "List Char":
-        return expr
-    subject_var = _invariant_str_val_expr(expr, lean_type, registry)
-    if subject_var is not None:
-        return f"{subject_var}.toList"
-    return None
-
-
 def invariant_type_ref_name(symbol: Symbol, registry: SymbolRegistry) -> str:
     """Render a local type symbol name inside the current namespace."""
     if symbol.manual is None:
@@ -1445,22 +1424,6 @@ def invariant_type_ref_name(symbol: Symbol, registry: SymbolRegistry) -> str:
     if registry.namespace and symbol.manual == f"{registry.namespace}.{symbol.local_name}":
         return symbol.local_name
     return registry.ref_for_lean(symbol)
-
-
-_invariant_type_ref_name = invariant_type_ref_name
-
-
-def _is_unary_endomorphism(symbol: Symbol) -> bool:
-    """Return True if `sym` is a unary transformation `S -> S` (e.g. a string normalizer)."""
-    if symbol.kind != "algorithm":
-        return False
-    explicit_param_list = explicit_params(symbol.params)
-    if len(explicit_param_list) != 1:
-        return False
-    if symbol.elem_fn:
-        return True
-    p_type = explicit_param_list[0].type
-    return bool(p_type and symbol.return_type == p_type)
 
 
 @dataclass
@@ -1910,7 +1873,7 @@ def compile_sum_invariant(
 
     invariant_name = f"{sum_symbol.local_name}.Invariant"
     sum_symbol.invariant_fn = invariant_name
-    sum_type = _invariant_type_ref_name(sum_symbol, registry)
+    sum_type = invariant_type_ref_name(sum_symbol, registry)
     _record_invariant_deps(invariant_name, all_clause_strs, registry)
     anchors_str = ", ".join(f"`#{anchor_id}`" for anchor_id in anchor_ids)
     return [
@@ -1963,7 +1926,7 @@ def compile_invariant_group(
 ) -> list[str]:
     """Compile a `<dfn lean-invariant for=...>` + `<ul>` group for a `struct` or `sum` type into a Lean `Prop` definition."""
     invariant_name = group_symbol.local_name
-    subject_type = _invariant_type_ref_name(subject_symbol, registry)
+    subject_type = invariant_type_ref_name(subject_symbol, registry)
     if not items:
         raise CompileError(
             f"Invariant group `{invariant_name}` has no invariant items.",

@@ -275,10 +275,10 @@ If a hand-written `lean/Widget/Prelude.lean` file sits next to the generated `le
 #### Recipe B: Opt In a Single Algorithm in an Unopted Section
 
 ```html
-<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="t-str" lean-manual="String">string</dfn> holds text.</p>
 
 <div algorithm lean>
-<p>To <dfn export id="op-echo">echo tag</dfn> given a [=string=] <var>input</var>:</p>
+<p>To <dfn export id="op-echo">echo tag</dfn> given <var>input</var> (a [=string=]):</p>
 <ol>
   <li>Return <var>input</var>.</li>
 </ol>
@@ -291,13 +291,13 @@ If a hand-written `lean/Widget/Prelude.lean` file sits next to the generated `le
 
 ```markdown
 <h2 lean>Records</h2>
-<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="t-str" lean-manual="String">string</dfn> holds text.</p>
 <p>A <dfn export id="st-box">box</dfn> is a struct.</p>
 <p>A [=box=]'s <dfn export for="box" id="f-box-label">label</dfn> is a [=string=]. It is initially the empty string.</p>
 
 <h2>Additional Requirements</h2>
 
-Invariant: A [=box=]'s [=box/label=] is not the empty string.
+Invariant: Given <var>box</var> (a [=box=]), <var>box</var>'s [=box/label=] is not the empty string.
 ```
 
 *(For opting in normative `Theorem:` blocks and running `lake comparator`, see the proof-engineer workflow in [Section 3.3](#33-normative-theorem-blocks-challengelean-and-lake-comparator).)*
@@ -389,7 +389,7 @@ When the last segment of `lean-manual` starts with an uppercase letter (such as 
 <p>A <dfn export id="t-str" lean-manual="String">string</dfn> holds text.</p>
 <p>A <dfn export id="t-cp" lean-manual="Char">rune</dfn> is a scalar character.</p>
 <p>A <dfn export id="t-list" lean-manual="List">list</dfn> holds ordered elements.
-A [=list=] of <var>Elem</var> <var>list</var> <dfn export for="list" id="op-list-contains" lean-manual="List.contains" lean-needs-equality="Elem">contains</dfn> <var>item</var> (a value of type <var>Elem</var>) if <var>item</var> is an element of <var>list</var>. They return a boolean.</p>
+<var>list</var> (a [=list=] of <var>Elem</var>) <dfn export for="list" id="op-list-contains" lean-manual="List.contains" lean-needs-equality="Elem">contains</dfn> <var>item</var> (a value of type <var>Elem</var>) if <var>item</var> is an element of <var>list</var>. They return a boolean.</p>
 <p>A <dfn export id="t-range-err" lean-manual="String">RangeError</dfn> is an error type.</p>
 <p>A <dfn export id="t-nonempty-tok" lean-manual="Widget.NonEmptyToken">non-empty token</dfn> is a non-empty [=token text=].</p>
 
@@ -738,7 +738,7 @@ Bikeshed automatically infers `lean-kind="lookup-table"` on both the `<table>` a
 
 ```html
 <p>A <dfn export id="lt-tag">reserved tag</dfn> is a [=string=] listed in the first column of the following table,
-with its <dfn export id="lt-weight">default weight</dfn> (null or a number) in the second column:</p>
+with its <dfn export id="lt-weight">default weight</dfn> (null or a nonnegative integer) in the second column:</p>
 <table>
   <tr><th>[=reserved tag=]</th><th>[=default weight=]</th></tr>
   <tr><td>"alpha"</td><td>10</td></tr>
@@ -893,7 +893,7 @@ Supported grammar prose includes:
 
 ```html
 <!-- Helper predicate and optional context noun used by the grammar below -->
-<p>A [=string=] <var>s</var> is an <dfn export id="p-oracle-tag">oracle-accepted tag</dfn> if running [=accept tag=] on <var>s</var> returns true.</p>
+<p><var>s</var> (a [=string=]) is an <dfn export id="p-oracle-tag">oracle-accepted tag</dfn> if running [=accept tag=] on <var>s</var> returns true.</p>
 <p>A <dfn export id="t-base-gadget">base gadget</dfn> is null or a [=gadget=].</p>
 
 <h3 id="sec-grammar" lean-kind="grammar">Writing Grammar</h3>
@@ -1098,12 +1098,12 @@ and a driver function.
 
 ```html
 <div algorithm="parse-widget" lean-name="parseWidget" lean-state-type="WidgetState">
-<p>The <dfn export id="sm-widget">widget parser</dfn> takes a [=string=] <var>input</var>:</p>
+<p>The <dfn export id="sm-widget">widget parser</dfn> takes <var>input</var> (a [=string=]):</p>
 <ol>
   <li>Let <var>gadget</var> be a new [=gadget=].</li>
   <li>Let <var>buffer</var> be the empty string.</li>
   <li>Let <var>state</var> be [=tag state=].</li>
-  <li>Let <var>pointer</var> be a pointer for <var>input</var>, and let [=c=] be the code point at <var>pointer</var> within <var>input</var> (or the [=EOF code point=] when past the end), advancing <var>pointer</var> by 1 after each iteration.</li>
+  <li>Let <var>pointer</var> be a pointer for <var>input</var>.</li>
   <li>
     <p>Keep running the following state machine by switching on <var>state</var>:</p>
 
@@ -1190,11 +1190,11 @@ Bikeshed automatically infers `lean-kind="alias"` for all four standard spec idi
 **Example `.bs`:**
 
 ```html
-<p>A [=string=] <var>input</var> <dfn export id="p-is-empty-tok">is blank</dfn> if <var>input</var> is the empty string.
-A [=string=] <var>input</var> <dfn export id="p-is-not-empty-tok">is not blank</dfn> if it is not [=is blank|blank=].</p>
+<p><var>input</var> (a [=string=]) <dfn export id="p-is-empty-tok">is blank</dfn> if <var>input</var> is the empty string.
+<var>input</var> (a [=string=]) <dfn export id="p-is-not-empty-tok">is not blank</dfn> if it is not [=is blank|blank=].</p>
 <p>An <dfn export id="a-syn-blank" lean-name="isEmptyText">empty text</dfn> is a synonym for a [=string=] that [=is blank=].</p>
 
-<p>A [=list=] <var>small</var> is a <dfn export id="p-subset" lean-name="isSubset" lean-params="{α : Type} [BEq α] (small : List α) (big : List α)">subset</dfn> of another [=list=] <var>big</var>
+<p><var>small</var> (a [=list=] of <var>Elem</var>) is a <dfn export id="p-subset" lean-name="isSubset" lean-needs-equality="Elem">subset</dfn> of <var>big</var> (a [=list=] of <var>Elem</var>)
 (and conversely, <var>big</var> is a <dfn export id="a-superset" lean-name="isSuperset">superset</dfn> of <var>small</var>)
 if, for each <var>item</var> of <var>small</var>, <var>big</var> [=list/contains=] <var>item</var>.</p>
 ```
@@ -1215,11 +1215,11 @@ def isEmptyText (input : String) : Bool :=
   isBlank input
 
 /-- Compiled from `widget.bs` (`#p-subset`). -/
-def isSubset {α : Type} [BEq α] (small : List α) (big : List α) : Bool :=
+def isSubset {Elem : Type} [BEq Elem] (small : List Elem) (big : List Elem) : Bool :=
   (small).all (fun item => (big.contains item))
 
 /-- Compiled from `widget.bs` (`#a-superset`). -/
-def isSuperset {α : Type} [BEq α] (big : List α) (small : List α) : Bool :=
+def isSuperset {Elem : Type} [BEq Elem] (big : List Elem) (small : List Elem) : Bool :=
   isSubset small big
 ```
 
@@ -1306,11 +1306,12 @@ Invariant: Given <var>g</var> (a [=gadget=]), if <var>g</var> [=gadget/is reserv
 - Add `lean-ignore` to an individual `.invariant` block (or an enclosing heading/section) to skip a prose-only invariant.
 
 **Named invariant groups (`<dfn lean-invariant for="...">` + `<ul>`):**
-Use a possessive header with an explicit `for=` attribute naming the subject type (`A [=gadget=]'s <dfn lean-invariant for="gadget">invariants</dfn> are:`), immediately followed by a `<ul>`.
-Bikeshed resolves `for=` directly to the local `struct` or `sum` (deriving `<Struct>.Invariant` automatically when `lean-name` is omitted on a type's primary invariant group; supply `lean-name="BaseGadgetInvariant"` for extension groups), and `bikeshed2lean` fails closed on missing `for=` or unclaimed opted-in `.invariant` blocks once a type defines an explicit invariant group:
+Use a possessive header with an explicit `for=` attribute naming the subject type (`A [=gadget=]'s <dfn lean-invariant for="gadget" lean-name="Gadget.Invariant">invariants</dfn> are:`), immediately followed by a `<ul>`.
+`bikeshed2lean` resolves `for=` directly to the subject local `struct` or `sum` and fails closed on missing `for=` or unclaimed opted-in `.invariant` blocks once a type defines an explicit `<Type>.Invariant` group.
+Supply `lean-name="<Type>.Invariant"` on a type's primary invariant group (and e.g. `lean-name="BaseGadgetInvariant"` on extension groups); omitting `lean-name` derives `PascalCase` from the `<dfn>` text (such as `Invariants`):
 
 ```html
-<p>A [=gadget=]'s <dfn lean-invariant for="gadget">invariants</dfn> are:</p>
+<p>A [=gadget=]'s <dfn lean-invariant for="gadget" lean-name="Gadget.Invariant">invariants</dfn> are:</p>
 <ul>
   <li><a href="#inv-gadget-reserved">The reserved-gadget payload invariant</a>.</li>
   <li><p class="invariant" id="inv-gadget-label">Given <var>g</var> (a [=gadget=]), <var>g</var>'s [=gadget/label=] is not the empty string.</p></li>
@@ -1318,7 +1319,7 @@ Bikeshed resolves `for=` directly to the local `struct` or `sum` (deriving `<Str
 
 <p>A [=base gadget=]'s <dfn lean-invariant for="base gadget" lean-name="BaseGadgetInvariant">invariants</dfn> are:</p>
 <ul>
-  <li>All of <a for="gadget">gadget invariants</a>.</li>
+  <li>All of <a for="gadget">invariants</a>.</li>
   <li><p class="invariant" id="inv-base-gadget-path">Given <var>g</var> (a [=gadget=]), if <var>g</var>'s [=gadget/kind=] is "<code>local</code>", then <var>g</var>'s [=gadget/payload=] is a non-empty [=list=].</p></li>
 </ul>
 ```
@@ -1442,7 +1443,8 @@ give the theorem an explicit `id` (non-empty and whitespace-free) if links to it
   A prose `<div class="theorem">` may use a lead-in `<p>` plus `<ul class="brief">` conjunct bullets for multi-part conclusions.
   Supported prose forms include:
   - **Universal quantifiers & post-var typing (`For any ...`):**
-    `For any <var>x</var> (a [=type=]), ...` (using `returns the same result as` for equational theorems, `let <var>r</var> be the result of running [=algo=] ...` for local bindings, and `(updating <var>p</var> to <var>p'</var> ...)` for tuple-out-parameter algorithms).
+    `For any <var>x</var> (a [=type=]), ...` (using `is` for equational theorems, `let <var>r</var> be the result of running [=algo=] ...` for local bindings, and `(updating <var>p</var> to <var>p'</var> ...)` for tuple-out-parameter algorithms).
+    Implications in theorems and invariants require explicit `if <cond>, then <prop>` (comma-only `if <cond>, <prop>` fails closed).
   - **Subtype containment, return preservation, and left inverses:**
     `Every [=A=] is a(n) [=B=].` → `<lowerCamel(A)>_is_<lowerCamel(B)>`;
     `Applying [=f=] to a(n) [=A=] returns a(n) [=B=].` → `<f>_preserves_<lowerCamel(A)>` / `<f>_returns_<lowerCamel(B)>`;
@@ -1482,7 +1484,7 @@ public import Widget.Generated
 
 @[expose] public section
 namespace Widget
--- Post-Generated helpers, serializers, and derivation types go here.
+-- Post-Generated helpers, serializers, and parse tree types go here.
 end Widget
 end
 ```
@@ -1572,13 +1574,13 @@ end
   compiles to `Bikeshed2Lean.isIdentical`, guarded by `Bikeshed2Lean.ValueIdentity`.
   Instances exist for value types (primitives, `Option` of value types, `CharLike` / `StringLike`, generated enums/state enums, and refinement structs over value types; see ADR 0012),
   and are intentionally omitted for `List`, `Prod`, plain structs, and sum types so accidental reference-identity checks fail Lean typechecking.
-  *(Proof engineer)* Manual nominal sequence types (`A <dfn lean-kind="type" lean-manual="Ns.OctetSeq">octet sequence</dfn> is a sequence of [=octets=].`) should be wrapper `structure`s implementing `ValueIdentity` and `Bikeshed2Lean.SeqLike` (without `Coe` from `List`).
+  *(Proof engineer)* Manual nominal sequence types (`A <dfn lean-manual="Ns.OctetSeq">octet sequence</dfn> is a sequence of [=octets=].`) should be wrapper `structure`s implementing `ValueIdentity` and `Bikeshed2Lean.SeqLike` (without `Coe` from `List`).
 - **Equality (linked `<a for=/>equals</a>` / `does not <a for=/>equal</a>` / `is [not] equal to`):**
   compiles to Lean `==` / `!=` (`BEq`); unlinked bare `equals` fails closed.
 - **Type `equality` definitions (`instance : BEq <Type>`):**
   Because structs omit `DecidableEq` by default, `equals` on a struct requires an opted-in `equality` definition in one of three forms (inside an opted-in section or marked `<p lean>` / `<div algorithm lean>`):
   1. **Itemwise:** `<p lean>A [=gadget=]'s [=equality=] is <a for=struct>itemwise equality</a>.</p>`
-  2. **Declarative:** `<p lean>A [=gadget=]'s [=equality=], given [=gadgets=] <var>A</var> and <var>B</var>, returns true if <var>A</var>'s [=gadget/tag=] is <var>B</var>'s [=gadget/tag=]; otherwise false.</p>`
+  2. **Declarative:** `<p lean>A [=gadget=]'s [=equality=], given <var>A</var> (a [=gadget=]) and <var>B</var> (a [=gadget=]), returns true if <var>A</var>'s [=gadget/tag=] is <var>B</var>'s [=gadget/tag=]; otherwise false.</p>`
   3. **Imperative:** `<div algorithm="gadget equality" lean>` with header `A [=gadget=]'s [=equality=], given ...` and `<ol>` steps.
 
   Emitted `instance : BEq <Type>` blocks are ordered topologically after referenced helpers and before callers,
@@ -1631,7 +1633,7 @@ This section translates the Lean idioms that appear most frequently into web-spe
 | `inductive Name where \| ctor ...` | A closed enumeration (error names, states, set families) or a tagged union (`sum` type) where constructors carry payload fields. | `inductive Payload where \| raw (val : String) \| list (val : List String)` |
 | `(arg : T)` and `(name : P := by ...)` | `(arg : T)` is an explicit parameter; a leading `_` (such as `_precondition`, `_stateValid`, `_env`, or `_unused`) marks a parameter whose value the body does not use. An auto-parameter binder `(name : P := by ...)` lets Lean fill in a routine proof automatically at call sites. | `(_precondition : Gadget.hasRaw g = false)` |
 | `(param := value)` | Named argument: passes `value` by parameter name so optional or defaulted parameters can be skipped without relying on positional order. | `parseWidgetWith (target := some record) (mode := some WidgetMode.strict)` |
-| `@fn` | Passes the function `fn` itself with all of its implicit, instance, and defaulted parameters made explicit (commonly used when forwarding a callback to a `*With` wrapper). | `parseWidgetWith @parseField invariants input` |
+| `@fn` | Passes the function `fn` itself with all of its implicit, instance, and defaulted parameters made explicit. | `applyAll @isDigitRune items` |
 | `{T : Type}` | An implicit type parameter that Lean infers automatically from arguments (including higher-kinded monads like `{m : Type → Type} [Monad m]`). | `def isSubset {Elem : Type} ...` |
 | `[Class T]` and `outParam` | Requires a capability (typeclass) on one or more types, such as `ValueIdentity`, `BEq` (`==`), `Inhabited` (`default`), `SeqLike`, `CharLike`, or multi-parameter `[StringLike S C]`. An `outParam` inside a typeclass marks a dependent type (like a sequence's element type) inferred automatically from the main type. | `[BEq Elem]`, `[StringLike S C]` |
 | Implicit coercions (`Coe`) | When an expression's type has a `Coe` instance to the expected return or argument type, Lean wraps or unwraps it automatically—so a bare `Char`, `UInt8`, `List UInt8`, or refined wrapper like `TokenText` can appear directly where a tagged union (like `StepOut`) or plain `String` is expected. | `instance : Coe TokenText String := ⟨TokenText.val⟩` |

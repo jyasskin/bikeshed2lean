@@ -189,6 +189,29 @@ class ExprCompiler:
             return parts[0], parts[1]
         return None
 
+    @staticmethod
+    def _split_top_level_op(expr: str, op: str) -> tuple[str, str] | None:
+        """Split `expr` on the first top-level occurrence of `op` outside brackets."""
+        depth = 0
+        op_len = len(op)
+        for i in range(len(expr) - op_len + 1):
+            ch = expr[i]
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+            elif depth == 0 and expr[i : i + op_len] == op:
+                if op == "=":
+                    prev_ch = expr[i - 1] if i > 0 else ""
+                    next_ch = expr[i + 1] if i + 1 < len(expr) else ""
+                    if prev_ch in ("=", "!", ":", "<", ">") or next_ch in ("=", ">"):
+                        continue
+                lhs = expr[:i].strip()
+                rhs = expr[i + op_len :].strip()
+                if lhs and rhs:
+                    return lhs, rhs
+        return None
+
     def _coerce_call_arg_basic(self, arg_expr: str, arg_type: str, exp_type: str) -> tuple[str, str]:
         """Coerce `UIntN -> Nat` and `TypeA/TypeB -> Sum TypeA TypeB` at call sites."""
         exp_clean = exp_type.strip()
@@ -252,8 +275,21 @@ class ExprCompiler:
 
         if full_text in ("empty string", "the empty string"):
             return "String"
-        # String/byte concatenation `<e1>, followed by <e2>...` always produces `String` (or `List UInt8`)
+        # String/byte/sequence concatenation `<e1>, followed by <e2>...`
         if "followed by" in text:
+            for token in clean:
+                if token.kind == "var":
+                    operand_type = self._var_type(token.val, env)
+                elif token.kind == "ref":
+                    ref_symbol = self.registry.resolve_token(token, line, required=False)
+                    operand_type = (ref_symbol.return_type or ref_symbol.type) if ref_symbol is not None else ""
+                else:
+                    continue
+                if operand_type and (
+                    seq_like_elem_type(operand_type, self.registry) is not None
+                    or list_elem_type(operand_type, self.registry) is not None
+                ):
+                    return operand_type
             return "List UInt8" if any(token.kind == "byte" for token in clean) else "String"
         # `... converted to a[n] <type>`
         if "converted to" in full_text:
@@ -3020,14 +3056,20 @@ class ExprCompiler:
                     return field_expr, (ref_symbol.type or ref_symbol.return_type)
                 if ref_symbol.kind in ("lookup-table", "algorithm", "predicate", "alias"):
                     fn = self._function_name_for(ref_symbol)
-                    # When a container-size helper (e.g. `listSize : List α → Nat`) is called on a sum type
-                    # with a list variant, project the list variant and take `.length` directly.
-                    if ref_symbol.local_name.lower().endswith(("size", "length")):
-                        effective_sum = self.registry.find_sum_type(eff_type)
-                        if effective_sum is not None:
-                            return f"({self.project_sum_list(effective_sum, eff_expr, env)}.length)", "Nat"
-                        if eff_type and " " not in eff_type and eff_type != "String":
-                            return f"({eff_expr}.length)", "Nat"
+                    effective_sum = self.registry.find_sum_type(eff_type)
+                    if (
+                        effective_sum is not None
+                        and any(ctor.is_list for ctor in (effective_sum.ctors or []))
+                        and not fn.startswith(f"{effective_sum.local_name}.")
+                        and (
+                            "list" in [f.lower() for f in ref_symbol.dfn_for]
+                            or (
+                                (exp_ps := explicit_params(ref_symbol.params))
+                                and list_elem_type(exp_ps[0].type, self.registry) is not None
+                            )
+                        )
+                    ):
+                        eff_expr = self.project_sum_list(effective_sum, eff_expr, env)
                     context_args = [env[context_param.name] for context_param in ref_symbol.context_params if context_param.name in env and not fn.startswith(f"{context_param.name}.")]
                     context_prefix = (" ".join(context_args) + " ") if context_args else ""
                     extra_defs = self._trailing_local_default_args(ref_symbol, 1)
@@ -3761,6 +3803,14 @@ class ExprCompiler:
                     for _ in range(idx):
                         term = f"Or.inr ({term})"
                     return f"({term})"
+        # 2b. Implication `A → B` where `B` is syntactically reflexive (`X = X`)
+        cleaned_goal = self._strip_outer_parens(goal)
+        imp_parts = self._split_top_level_op(cleaned_goal, "→")
+        if imp_parts is not None:
+            rhs_clean = self._strip_outer_parens(imp_parts[1])
+            eq_parts = self._split_top_level_op(rhs_clean, "=")
+            if eq_parts is not None and eq_parts[0] == eq_parts[1] and eq_parts[0]:
+                return "(fun _ => rfl)"
         # 3. General tactic discharge using local context + struct predicates (`S.is<Ctor>` are `@[simp]`).
         # Try bare `simp_all +zetaDelta` first so unused simp defs never trigger `linter.unusedSimpArgs`.
         simp_defs: list[str] = []

@@ -8437,7 +8437,7 @@ end W3fDemo
         self.assertIn("(Sum.inl widget)", generated_lean)
         self.assertIn("formatNat (n % 256)", generated_lean)
         self.assertIn("formatNat (widgetPort.toNat)", generated_lean)
-        self.assertIn("match widget.route with | .list items => ((items.length) > 1) | _ => false", generated_lean)
+        self.assertIn("match widget.route with | .list items => ((List.length items) > 1) | _ => false", generated_lean)
         self.assertNotIn("False.elim", generated_lean)
         self.assertIn("String.ofList (input.toList.dropLast)", generated_lean)
         self.assertIn("((Bikeshed2Lean.SeqLike.toList input)[(i + 1)]!)", generated_lean)
@@ -8567,6 +8567,182 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
         typecheck_lean(
             generated_lean,
             checks="open W4cReg\nset_option warn.sorry false\n" + checks_code.replace("public theorem ", "theorem "),
+        )
+
+    def test_wave5_size_length_direct_call_and_sum_projection(self) -> None:
+        """Possessive `*length`/`*size` calls the helper directly (not `.length`), projecting sum lists."""
+        bs_source = make_spec(
+            """
+<section lean>
+<p>A <dfn export id="t-str" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="t-list" lean-manual="List">list</dfn> holds items.</p>
+<p>A [=list=]'s <dfn export for="list" id="op-list-size" lean-manual="List.length" lean-params="{Elem : Type} (list : List Elem)" lean-ret="Nat">size</dfn> is its item count.</p>
+<p>A [=string=]'s <dfn export for="string" id="op-str-len" lean-manual="W5Len.customLength" lean-params="{StrType CharType : Type} [StringLike StrType CharType] (input : StrType)" lean-ret="Nat">custom length</dfn> is its custom length.</p>
+
+<p>A <dfn export id="sum-route" lean-name="Route">route</dfn> is one of the following:</p>
+<ul>
+ <li>a <dfn export for="route" id="sum-route-raw">raw route</dfn> (a [=string=])</li>
+ <li>a list of zero or more [=string=]s</li>
+</ul>
+
+<p>To <dfn export id="op-measure-str" lean-params="{StrType CharType : Type} [StringLike StrType CharType] (input : StrType)" lean-ret="Nat">measure text</dfn> given <var>input</var> (a [=string=]):</p>
+<ol>
+ <li>Return <var>input</var>'s [=string/custom length=].</li>
+</ol>
+
+<p>To <dfn export id="op-measure-route" lean-ret="Bool">has multiple segments</dfn> given <var>route</var> (a [=route=]):</p>
+<ol>
+ <li>If <var>route</var> is a [=route/raw route=], then return false.</li>
+ <li>If <var>route</var>'s [=list/size=] is greater than 1, then return true.</li>
+ <li>Return false.</li>
+</ol>
+</section>
+""",
+            shortname="w5-len",
+            extra_meta="Lean-Namespace: W5Len\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w5-len.bs")
+        try:
+            generated_lean, _ = compiler.compile()
+        finally:
+            compiler.close()
+
+        self.assertIn("(W5Len.customLength input)", generated_lean)
+        self.assertNotIn("input.length", generated_lean)
+        self.assertIn("(List.length (match caseProof : route with | .list items => items", generated_lean)
+        self.assertNotIn("items.length", generated_lean)
+
+    def test_wave5_followed_by_seq_like_type_inference(self) -> None:
+        """`followed by` preserves SeqLike container types instead of collapsing to `String`."""
+        bs_source = make_spec(
+            """
+<section lean>
+<p>A <dfn export id="t-char" lean-manual="Char">rune</dfn> is a character.</p>
+<p>A <dfn export id="t-queue" lean-manual="W5Seq.RuneQueue" lean-type="List">rune queue</dfn> is a sequence of [=rune=]s.</p>
+<p>To <dfn export id="op-consume" lean-manual="W5Seq.consume" lean-params="(q : W5Seq.RuneQueue)" lean-ret="Nat">consume</dfn> <var>q</var> (a [=rune queue=]): return its count.</p>
+
+<p class="theorem" id="thm-followed-by-seq" lean-name="consume_followed_by">For any <var>first</var> (a [=rune queue=]) and <var>second</var> (a [=rune queue=]), let <var>combined</var> be <var>first</var> followed by <var>second</var>; running [=consume=] on <var>combined</var> is running [=consume=] on <var>combined</var>.</p>
+</section>
+""",
+            shortname="w5-seq",
+            extra_meta="Lean-Namespace: W5Seq\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w5-seq.bs")
+        try:
+            _, _ = compiler.compile()
+            challenge_lean = compiler.render_challenge()
+        finally:
+            compiler.close()
+
+        self.assertIn("consume combined = consume combined", challenge_lean)
+        self.assertNotIn("combined.toList", challenge_lean)
+
+    def test_wave5_auto_state_assertions_real_line_and_ul_docstring_and_parse_tree(self) -> None:
+        """Auto-emitted `*_state_assertions_hold` cites real `:L<N>`, `<ul>` theorem docstrings use `; `, and local manual grammar parse trees are unqualified."""
+        bs_source = make_spec(
+            """
+<section lean>
+<p>A <dfn export id="t-str" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="c-cur" lean-kind="const" lean-manual="c">c</dfn> is the current code point.</p>
+<p>The <dfn export id="c-eof" lean-kind="const" lean-manual="none">EOF code point</dfn> is the end of input.</p>
+<p><var>s</var> (a [=string=]) <dfn export id="p-nonempty">is non-empty text</dfn> if <var>s</var> is not the empty string.</p>
+
+<table lean-name="ScanErr">
+ <tr><td><dfn export id="e-bad-rune">bad-rune</dfn></td></tr>
+</table>
+
+<div algorithm="scan-widget" lean-name="scanWidget" lean-state-type="ScanState">
+<p>The <dfn export id="sm-scan">widget scanner</dfn> takes <var>input</var> (a [=string=]):</p>
+<ol>
+ <li>Let <var>buf</var> be "<code>x</code>".</li>
+ <li>Let <var>state</var> be [=start state=].</li>
+ <li>Let <var>pointer</var> be a pointer for <var>input</var>.</li>
+ <li>
+  <p>Keep running the following state machine by switching on <var>state</var>:</p>
+  <p class="note">Termination: each iteration strictly decreases the lexicographic pair (state rank, remaining code points in <var>input</var>), where the state ranks are: start state = 1.</p>
+  <dl class="switch">
+   <dt><dfn id="st-start">start state</dfn></dt>
+   <dd>
+    <ol>
+     <li>Assert: <var>buf</var> [=is non-empty text=].</li>
+     <li>If [=c=] is the [=EOF code point=], then return.</li>
+     <li>Otherwise, [=bad-rune=] error.</li>
+    </ol>
+   </dd>
+  </dl>
+ </li>
+ <li>Return <var>buf</var>.</li>
+</ol>
+</div>
+
+<p>A <dfn export id="g-manual" lean-kind="grammar" lean-manual="W5Doc.ValidTagString">valid tag string</dfn> is a manual grammar.</p>
+
+<p class="theorem" id="thm-unique-manual" lean-name="validTagString_has_unique_parse_tree">For any <var>input</var> (a [=valid tag string=]), there exists a unique <var>tree</var> (a parse tree of a [=valid tag string=]) such that <var>tree</var> renders to <var>input</var>.</p>
+
+<div class="theorem" id="thm-ul-doc" lean-name="ul_docstring_check">
+<p>For any <var>s</var> (a [=string=]), if <var>s</var> is not the empty string, then:</p>
+<ul class="brief">
+ <li><var>s</var> is not the empty string.</li>
+ <li><var>s</var> is <var>s</var>.</li>
+</ul>
+</div>
+</section>
+""",
+            shortname="w5-doc",
+            extra_meta="Lean-Namespace: W5Doc\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w5-doc.bs")
+        try:
+            _, _ = compiler.compile()
+            challenge_lean = compiler.render_challenge()
+        finally:
+            compiler.close()
+
+        # Task 4: auto-emitted theorem cites real line number (not :L0)
+        self.assertIn("theorem scanWidgetWith_state_assertions_hold", challenge_lean)
+        self.assertNotIn("w5-doc.bs`:L0", challenge_lean)
+        self.assertRegex(challenge_lean, r"All state-machine invariant assertions for `scanWidgetWith` are satisfiable\.\s+Compiled from `w5-doc\.bs`:L[1-9]\d*")
+
+        # Task 5: <ul> items in theorem docstring are separated by `; `
+        self.assertIn("then: s is not the empty string; s is s.", challenge_lean)
+
+        # Task 8: local manual grammar parse tree is unqualified (`ValidTagParseTree`, not `W5Doc.ValidTagParseTree`)
+        self.assertIn("∃! (tree : ValidTagParseTree), tree.render = input", challenge_lean)
+        self.assertNotIn("W5Doc.ValidTagParseTree", challenge_lean)
+
+    def test_wave5_strict_if_then_in_theorems_fails_closed(self) -> None:
+        """`if <cond>, <prop>` without `then` in a theorem fails closed with `CompileError`."""
+        bs_source = make_spec(
+            """
+<section lean>
+<p>A <dfn export id="t-str" lean-manual="String">string</dfn> holds text.</p>
+<p class="theorem" id="thm-missing-then" lean-name="missing_then_err">For any <var>s</var> (a [=string=]), if <var>s</var> is not the empty string, <var>s</var> is not the empty string.</p>
+</section>
+""",
+            shortname="w5-then",
+            extra_meta="Lean-Namespace: W5Then\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w5-then.bs")
+        try:
+            with self.assertRaises(CompileError):
+                compiler.compile()
+        finally:
+            compiler.close()
+
+    def test_wave5_reflexive_rhs_implication_fast_path(self) -> None:
+        """Precondition discharge returns `(fun _ => rfl)` for implications with reflexive RHS `X = X`."""
+        from b2l.expr import ExprCompiler
+        from b2l.symbols import SymbolRegistry
+
+        reg = SymbolRegistry(current_spec="w5-imp", source_name="w5-imp.bs", namespace="W5Imp")
+        expr_compiler = ExprCompiler(reg, "w5-imp.bs")
+        self.assertEqual(
+            expr_compiler.synthesize_call_proof_arg("(none = none) → (none = none)", {}, {}, {}),
+            "(fun _ => rfl)",
+        )
+        self.assertEqual(
+            expr_compiler.synthesize_call_proof_arg("((a = b) → (none = none))", {}, {}, {}),
+            "(fun _ => rfl)",
         )
 
 
