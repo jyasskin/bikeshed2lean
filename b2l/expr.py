@@ -3788,7 +3788,7 @@ class ExprCompiler:
                     return f"({term})"
         # 2b. Implication `(A) → (X = X)` with balanced parenthesized LHS and atomic RHS `X`.
         cleaned_goal = self._strip_outer_parens(goal)
-        if cleaned_goal.startswith("(") and '"' not in cleaned_goal and "'" not in cleaned_goal:
+        if cleaned_goal.startswith("(") and '"' not in cleaned_goal and "'" not in cleaned_goal and ":" not in cleaned_goal:
             depth = 0
             lhs_end = -1
             for idx, ch in enumerate(cleaned_goal):

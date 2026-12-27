@@ -8749,6 +8749,10 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
             expr_compiler.synthesize_call_proof_arg("((a = b)) → (x = x)", {}, {}, {}),
             "(fun _ => rfl)",
         )
+        self.assertEqual(
+            expr_compiler.synthesize_call_proof_arg("((a = b) → (x = x))", {}, {}, {}),
+            "(fun _ => rfl)",
+        )
         for non_match in (
             "∀ x, P x → x = x",
             "P ↔ Q → x = x",
@@ -8759,6 +8763,10 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
             "λ x => P x → x = x",
             "(A) → (x = x) ∧ (y = y)",
             '(a = ") → (x = x) ∧ (" = b)',
+            "(a b : Nat) → (x = x)",
+            "(a = 'x') → (x = x)",
+            "(a = b) ∧ (x = x)",
+            "(A) → (x = y)",
         ):
             with self.subTest(goal=non_match):
                 self.assertNotEqual(
