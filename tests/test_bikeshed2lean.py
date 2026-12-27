@@ -7726,6 +7726,7 @@ class TestWave4aFixups(unittest.TestCase):
 <p>A <dfn export id="t-bseq" lean-kind="type" lean-manual="List UInt8">byte sequence</dfn> is a sequence of bytes.</p>
 <p>A <dfn export id="set-small-byte">small byte</dfn> is a [=byte=] in the range 0x00 to 0x7F, inclusive.</p>
 <p>A <dfn export id="set-small-cp">small code point</dfn> is a [=code point=] in the range U+0000 to U+007F, inclusive.</p>
+<p>A <dfn export id="set-plain-cp" lean-value-type="Char">plain code point</dfn> is a [=code point=] in the range U+0001 to U+007F, inclusive.</p>
 <p>A <dfn export id="pred-small-str" lean-refined-type="SmallStr" lean-params="{StrType CharType : Type} [StringLike StrType CharType] [CharLike CharType] (input : StrType)">small string</dfn> is a [=string=] whose [=code points=] are all [=small code points=].</p>
 
 <!-- #5: StringLike return substitution for registered string carrier and List <carrier> -->
@@ -7765,8 +7766,8 @@ class TestWave4aFixups(unittest.TestCase):
 
 <p>To <dfn export id="op-manual-encode" lean-manual="W4a.encodeSmall">encode small</dfn> <var>input</var> (a [=small string=]): return a [=byte sequence=].</p>
 
-<!-- #9: Theorems: type_binders + proof_binders, bounded ∀, hyp_env precondition, unqualified same-spec manual -->
-<p class="theorem" id="thm-split-small" lean-name="splitText_preserves_small">For any <var>input</var> (a [=small string=]) and <var>delim</var> (a [=code point=]), for every <var>tok</var> in the result of running [=split text=] on <var>input</var> and <var>delim</var>, <var>tok</var> is a [=small string=].</p>
+<!-- #9: Theorems: type_binders + proof_binders, bounded ∀, hyp_env precondition, unqualified same-spec manual, lean-value-type binder -->
+<p class="theorem" id="thm-split-small" lean-name="splitText_preserves_small">For any <var>input</var> (a [=small string=]) and <var>delim</var> (a [=plain code point=]), for every <var>tok</var> in the result of running [=split text=] on <var>input</var> and <var>delim</var>, <var>tok</var> is a [=small string=].</p>
 <p class="theorem" id="thm-decode-roundtrip" lean-name="encodeSmall_inverts_decodeSmall">For any <var>input</var> (a [=byte sequence=]) such that all bytes in <var>input</var> are [=small bytes=], the result of running [=encode small=] on the result of running [=decode small=] on <var>input</var> = <var>input</var>.</p>
 </section>
 

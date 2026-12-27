@@ -512,6 +512,8 @@ class PropCompiler:
                 carrier = _pred_carrier_type(sym)
                 if sym.refined_type:
                     return self.registry.ref_for_lean_refined(sym), sym, None, sym
+                if sym.value_type:
+                    return sym.value_type, None, None, None
                 return carrier, sym, None, None
             if sym.kind in ("type", "struct", "enum", "sum"):
                 return self.registry.ref_for_lean(sym), None, None, None
