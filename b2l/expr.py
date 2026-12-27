@@ -190,114 +190,6 @@ class ExprCompiler:
         return None
 
     @staticmethod
-    def _skip_lean_literal(expr: str, idx: int) -> int | None:
-        """If `expr[idx]` starts a Lean string or char literal, return the index just past it."""
-        length = len(expr)
-        ch = expr[idx]
-        if ch == '"':
-            idx += 1
-            while idx < length:
-                if expr[idx] == "\\":
-                    idx += 2
-                elif expr[idx] == '"':
-                    return idx + 1
-                else:
-                    idx += 1
-            return length
-        if ch == "'" and (idx == 0 or not (expr[idx - 1].isalnum() or expr[idx - 1] in ("_", "'"))):
-            if idx + 2 < length and expr[idx + 1] not in ("\\", "'") and expr[idx + 2] == "'":
-                return idx + 3
-            if idx + 2 < length and expr[idx + 1] == "\\":
-                end_idx = idx + 3
-                while end_idx < length and expr[end_idx].isalnum():
-                    end_idx += 1
-                if end_idx < length and expr[end_idx] == "'":
-                    return end_idx + 1
-        return None
-
-    @classmethod
-    def _split_top_level_op(cls, expr: str, op: str) -> tuple[str, str] | None:
-        """Split `expr` on the first top-level occurrence of `op` outside brackets and literals."""
-        depth = 0
-        op_len = len(op)
-        idx = 0
-        length = len(expr)
-        while idx <= length - op_len:
-            next_literal = cls._skip_lean_literal(expr, idx)
-            if next_literal is not None:
-                idx = next_literal
-                continue
-            ch = expr[idx]
-            if ch in "([{":
-                depth += 1
-            elif ch in ")]}":
-                depth = max(0, depth - 1)
-            elif depth == 0 and expr[idx : idx + op_len] == op:
-                if op == "=":
-                    prev_ch = expr[idx - 1] if idx > 0 else ""
-                    next_ch = expr[idx + 1] if idx + 1 < length else ""
-                    if prev_ch in ("=", "!", ":", "<", ">") or next_ch in ("=", ">"):
-                        idx += 1
-                        continue
-                lhs = expr[:idx].strip()
-                rhs = expr[idx + op_len :].strip()
-                if lhs and rhs:
-                    return lhs, rhs
-            idx += 1
-        return None
-
-    @classmethod
-    def _has_top_level_binder_or_branch(cls, expr: str) -> bool:
-        """Return True if `expr` has a depth-0 Lean binder or branch keyword outside brackets/literals."""
-        depth = 0
-        idx = 0
-        length = len(expr)
-        while idx < length:
-            next_literal = cls._skip_lean_literal(expr, idx)
-            if next_literal is not None:
-                idx = next_literal
-                continue
-            ch = expr[idx]
-            if ch in "([{":
-                depth += 1
-            elif ch in ")]}":
-                depth = max(0, depth - 1)
-            elif depth == 0:
-                if ch in ("∀", "∃", "λ"):
-                    return True
-                for keyword in ("forall", "exists", "fun", "let", "if", "match", "have"):
-                    keyword_len = len(keyword)
-                    if expr.startswith(keyword, idx):
-                        prev_ok = idx == 0 or not (expr[idx - 1].isalnum() or expr[idx - 1] in ("_", "'"))
-                        next_idx = idx + keyword_len
-                        next_ok = next_idx == length or not (expr[next_idx].isalnum() or expr[next_idx] in ("_", "'"))
-                        if prev_ok and next_ok:
-                            return True
-            idx += 1
-        return False
-
-    @classmethod
-    def _has_top_level_lower_eq_op(cls, expr: str) -> bool:
-        """Return True if `expr` has a depth-0 operator with lower precedence than `=` outside brackets/literals."""
-        depth = 0
-        idx = 0
-        length = len(expr)
-        while idx < length:
-            next_literal = cls._skip_lean_literal(expr, idx)
-            if next_literal is not None:
-                idx = next_literal
-                continue
-            ch = expr[idx]
-            if ch in "([{":
-                depth += 1
-            elif ch in ")]}":
-                depth = max(0, depth - 1)
-            elif depth == 0 and (ch in ("↔", "→", "∨", "∧", "¬", ";") or expr.startswith(("->", "<->"), idx)):
-                return True
-            idx += 1
-        return False
-
-    @staticmethod
     def _split_followed_by_segments(tokens: list[Tok]) -> list[list[Tok]]:
         """Split a token list into operand segments separated by `,? followed by`."""
         segments: list[list[Tok]] = []
@@ -3894,24 +3786,25 @@ class ExprCompiler:
                     for _ in range(idx):
                         term = f"Or.inr ({term})"
                     return f"({term})"
-        # 2b. Implication `A → B` where `B` is syntactically reflexive (`X = X`)
+        # 2b. Implication `(A) → (X = X)` with balanced parenthesized LHS and atomic RHS `X`.
         cleaned_goal = self._strip_outer_parens(goal)
-        imp_parts = (
-            self._split_top_level_op(cleaned_goal, "→")
-            if self._split_top_level_op(cleaned_goal, "↔") is None
-            else None
-        )
-        if imp_parts is not None and not self._has_top_level_binder_or_branch(imp_parts[0]):
-            rhs_clean = self._strip_outer_parens(imp_parts[1])
-            eq_parts = self._split_top_level_op(rhs_clean, "=")
-            if (
-                eq_parts is not None
-                and eq_parts[0] == eq_parts[1]
-                and eq_parts[0]
-                and not self._has_top_level_binder_or_branch(eq_parts[0])
-                and not self._has_top_level_lower_eq_op(eq_parts[0])
-            ):
-                return "(fun _ => rfl)"
+        if cleaned_goal.startswith("(") and '"' not in cleaned_goal and "'" not in cleaned_goal:
+            depth = 0
+            lhs_end = -1
+            for idx, ch in enumerate(cleaned_goal):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        lhs_end = idx
+                        break
+            if lhs_end != -1:
+                rest = cleaned_goal[lhs_end + 1 :].strip()
+                if rest.startswith("→"):
+                    rhs_clean = self._strip_outer_parens(rest[1:].strip())
+                    if re.fullmatch(r"([A-Za-z_][A-Za-z0-9_.]*|0x[0-9a-fA-F]+|\d+)\s*=\s*\1", rhs_clean):
+                        return "(fun _ => rfl)"
         # 3. General tactic discharge using local context + struct predicates (`S.is<Ctor>` are `@[simp]`).
         # Try bare `simp_all +zetaDelta` first so unused simp defs never trigger `linter.unusedSimpArgs`.
         simp_defs: list[str] = []

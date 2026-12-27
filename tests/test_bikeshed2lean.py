@@ -8730,24 +8730,12 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
             compiler.close()
 
     def test_wave5_reflexive_rhs_implication_fast_path(self) -> None:
-        """Precondition discharge returns `(fun _ => rfl)` only when `→` and `=` are truly outermost."""
+        """Precondition discharge returns `(fun _ => rfl)` only for `(A) → (X = X)` with atomic `X`."""
         from b2l.expr import ExprCompiler
         from b2l.symbols import SymbolRegistry
 
         reg = SymbolRegistry(current_spec="w5-imp", source_name="w5-imp.bs", namespace="W5Imp")
         expr_compiler = ExprCompiler(reg, "w5-imp.bs")
-        self.assertEqual(
-            expr_compiler.synthesize_call_proof_arg("(none = none) → (none = none)", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
-        self.assertEqual(
-            expr_compiler.synthesize_call_proof_arg("((a = b) → (none = none))", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
-        self.assertEqual(
-            expr_compiler.synthesize_call_proof_arg("P → (a ∧ b) = (a ∧ b)", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
         self.assertEqual(
             expr_compiler.synthesize_call_proof_arg(
                 "(modeOverride = none) → (target = none)",
@@ -8758,37 +8746,25 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
             "(fun _ => rfl)",
         )
         self.assertEqual(
-            expr_compiler.synthesize_call_proof_arg('("if" = "if") → ("a ∧ b" = "a ∧ b")', {}, {}, {}),
+            expr_compiler.synthesize_call_proof_arg("((a = b)) → (x = x)", {}, {}, {}),
             "(fun _ => rfl)",
         )
-        self.assertNotEqual(
-            expr_compiler.synthesize_call_proof_arg("∀ x, P x → x = x", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
-        self.assertNotEqual(
-            expr_compiler.synthesize_call_proof_arg("P ↔ Q → x = x", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
-        self.assertNotEqual(
-            expr_compiler.synthesize_call_proof_arg("if c then P else Q → x = x", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
-        self.assertNotEqual(
-            expr_compiler.synthesize_call_proof_arg("P → a ∧ b = a ∧ b", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
-        self.assertNotEqual(
-            expr_compiler.synthesize_call_proof_arg("P → Q → x = Q → x", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
-        self.assertNotEqual(
-            expr_compiler.synthesize_call_proof_arg("P → ¬ x = ¬ x", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
-        self.assertNotEqual(
-            expr_compiler.synthesize_call_proof_arg("λ x => P x → x = x", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
+        for non_match in (
+            "∀ x, P x → x = x",
+            "P ↔ Q → x = x",
+            "if c then P else Q → x = x",
+            "P → a ∧ b = a ∧ b",
+            "P → Q → x = Q → x",
+            "P → ¬ x = ¬ x",
+            "λ x => P x → x = x",
+            "(A) → (x = x) ∧ (y = y)",
+            '(a = ") → (x = x) ∧ (" = b)',
+        ):
+            with self.subTest(goal=non_match):
+                self.assertNotEqual(
+                    expr_compiler.synthesize_call_proof_arg(non_match, {}, {}, {}),
+                    "(fun _ => rfl)",
+                )
 
     def test_wave5_followed_by_segment_type_inference(self) -> None:
         """`followed by` infers each operand segment's type rather than scanning tokens flatly."""
