@@ -8730,7 +8730,7 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
             compiler.close()
 
     def test_wave5_reflexive_rhs_implication_fast_path(self) -> None:
-        """Precondition discharge returns `(fun _ => rfl)` only when `→` is truly outermost."""
+        """Precondition discharge returns `(fun _ => rfl)` only when `→` and `=` are truly outermost."""
         from b2l.expr import ExprCompiler
         from b2l.symbols import SymbolRegistry
 
@@ -8744,12 +8744,49 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
             expr_compiler.synthesize_call_proof_arg("((a = b) → (none = none))", {}, {}, {}),
             "(fun _ => rfl)",
         )
+        self.assertEqual(
+            expr_compiler.synthesize_call_proof_arg("P → (a ∧ b) = (a ∧ b)", {}, {}, {}),
+            "(fun _ => rfl)",
+        )
+        self.assertEqual(
+            expr_compiler.synthesize_call_proof_arg(
+                "(modeOverride = none) → (target = none)",
+                {"modeOverride": "none", "target": "none"},
+                {},
+                {},
+            ),
+            "(fun _ => rfl)",
+        )
+        self.assertEqual(
+            expr_compiler.synthesize_call_proof_arg('("if" = "if") → ("a ∧ b" = "a ∧ b")', {}, {}, {}),
+            "(fun _ => rfl)",
+        )
         self.assertNotEqual(
             expr_compiler.synthesize_call_proof_arg("∀ x, P x → x = x", {}, {}, {}),
             "(fun _ => rfl)",
         )
         self.assertNotEqual(
             expr_compiler.synthesize_call_proof_arg("P ↔ Q → x = x", {}, {}, {}),
+            "(fun _ => rfl)",
+        )
+        self.assertNotEqual(
+            expr_compiler.synthesize_call_proof_arg("if c then P else Q → x = x", {}, {}, {}),
+            "(fun _ => rfl)",
+        )
+        self.assertNotEqual(
+            expr_compiler.synthesize_call_proof_arg("P → a ∧ b = a ∧ b", {}, {}, {}),
+            "(fun _ => rfl)",
+        )
+        self.assertNotEqual(
+            expr_compiler.synthesize_call_proof_arg("P → Q → x = Q → x", {}, {}, {}),
+            "(fun _ => rfl)",
+        )
+        self.assertNotEqual(
+            expr_compiler.synthesize_call_proof_arg("P → ¬ x = ¬ x", {}, {}, {}),
+            "(fun _ => rfl)",
+        )
+        self.assertNotEqual(
+            expr_compiler.synthesize_call_proof_arg("λ x => P x → x = x", {}, {}, {}),
             "(fun _ => rfl)",
         )
 
