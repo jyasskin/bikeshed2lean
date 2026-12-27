@@ -513,8 +513,13 @@ class ImperativeParser:
                 if not pending_dts:
                     raise CompileError("`<dd>` without `<dt>` in `<dl class=switch>`.", source=self.source, line=el_line(child) or line)
                 dd_ol = direct_children(child, "ol", self.ignored)
+                dd_dl = direct_children(child, "dl", self.ignored)
                 if dd_ol:
                     body = self.parse_ol(dd_ol[0])
+                elif dd_dl:
+                    dd_paragraphs = direct_children(child, "p", self.ignored)
+                    dd_lead = tokenize_inline(dd_paragraphs[0], self.ignored) if dd_paragraphs else tokenize_inline(child, self.ignored)
+                    body = self._parse_general_switch_dl(dd_lead, dd_dl[0], [], el_line(child) or line)
                 else:
                     dd_paragraphs = direct_children(child, "p", self.ignored)
                     body = []
@@ -560,8 +565,13 @@ class ImperativeParser:
                 if not pending_dts:
                     raise CompileError("`<dd>` without preceding `<dt>` in state-machine `<dl>`.", source=self.source, line=el_line(child) or line)
                 dd_ol = direct_children(child, "ol", self.ignored)
+                dd_dl = direct_children(child, "dl", self.ignored)
                 if dd_ol:
                     body = self.parse_ol(dd_ol[0])
+                elif dd_dl:
+                    dd_paragraphs = direct_children(child, "p", self.ignored)
+                    dd_lead = tokenize_inline(dd_paragraphs[0], self.ignored) if dd_paragraphs else tokenize_inline(child, self.ignored)
+                    body = self._parse_general_switch_dl(dd_lead, dd_dl[0], [], el_line(child) or line)
                 else:
                     dd_paragraphs = direct_children(child, "p", self.ignored)
                     body = []
@@ -784,7 +794,12 @@ class ImperativeParser:
                 if action_start_re.match(after):
                     is_sep = True
                 elif not after and idx + 1 < len(tokens) and self._is_action_ref(tokens[idx + 1]):
-                    is_sep = True
+                    if self._is_error_ref(tokens[idx + 1]) is not None and not self.active_error_type:
+                        tail_after_err = tokens_to_str(tokens[idx + 2 :]).strip()
+                        if re.match(r"^(?:validation\s+)?error\b", tail_after_err, re.I):
+                            is_sep = True
+                    else:
+                        is_sep = True
                 if is_sep and not after and idx + 1 < len(tokens) and tokens[idx + 1].kind == "ref":
                     # Do NOT split at `, <participial-modifier-ref>` (e.g. `, lowercased`, `, decoded`, `, serialized`)
                     sep_text = text[abs_start:abs_end].strip().lower()
@@ -845,14 +860,17 @@ class ImperativeParser:
             err_symbol = self._is_error_ref(tokens[0])
             if err_symbol is not None:
                 tail_text = tokens_to_str(tokens[1:]).strip().rstrip(".").strip()
-                if tail_text and not re.fullmatch(r"(?:validation\s+)?error", tail_text, re.I):
+                if not self.active_error_type and not re.fullmatch(r"(?:validation\s+)?error", tail_text, re.I):
+                    err_symbol = None
+                elif tail_text and not re.fullmatch(r"(?:validation\s+)?error", tail_text, re.I):
                     raise CompileError(
                         f"Unexpected trailing clause after error `{tokens[0].val}`: `{tail_text}`. "
                         f"Join with `and` (e.g., `... error and return failure`) or split into sub-steps.",
                         source=self.source,
                         line=line,
                     )
-                return [Stmt("record_error", {"ctor": err_symbol.ctor, "sym": err_symbol}, line)]
+                if err_symbol is not None:
+                    return [Stmt("record_error", {"ctor": err_symbol.ctor, "sym": err_symbol}, line)]
             resolved_label = (tokens[0].lt or tokens[0].val).lower()
             if resolved_label == "continue":
                 return [Stmt("continue", {}, line)]

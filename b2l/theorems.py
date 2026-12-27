@@ -494,14 +494,22 @@ class PropCompiler:
                 inner_ty, p_s, g_s, r_s = self.resolve_type_phrase(rest[0], line)
                 return (f"Option ({inner_ty})" if " " in inner_ty else f"Option {inner_ty}"), p_s, g_s, r_s
 
-        # `list of <T>s` -> `List <T>`
-        if re.match(r"^(?:a\s+)?list\s+of\b", plain) or (
-            len(refs) >= 2 and (refs[0].lt or refs[0].val).lower().strip() == "list"
-        ):
+        # `<container-type> of <T>s` (e.g. `a list of numbers`, `a bag of widgets`) -> `<Container> <T>`
+        if re.match(r"^(?:a\s+)?list\s+of\b", plain):
             after_of = _split_top_level_regex(clean, re.compile(r"\bof\b", re.I), maxsplit=1)
             if len(after_of) == 2 and after_of[1]:
                 elem_ty, _, _, _ = self.resolve_type_phrase(after_of[1], line)
                 return (f"List ({elem_ty})" if " " in elem_ty else f"List {elem_ty}"), None, None, None
+        if re.search(r"\bof\b", plain):
+            of_parts = _split_top_level_regex(clean, re.compile(r"\bof\b", re.I), maxsplit=1)
+            if len(of_parts) == 2 and of_parts[0] and of_parts[1]:
+                container_refs = [t for t in of_parts[0] if t.kind == "ref"]
+                if len(container_refs) == 1:
+                    c_sym = self.registry.resolve_token(container_refs[0], line, required=False)
+                    if c_sym is not None and c_sym.kind == "type":
+                        c_name = self.registry.ref_for_lean(c_sym)
+                        elem_ty, _, _, _ = self.resolve_type_phrase(of_parts[1], line)
+                        return (f"{c_name} ({elem_ty})" if " " in elem_ty else f"{c_name} {elem_ty}"), None, None, None
 
         if len(refs) == 1:
             sym = self.registry.resolve_token(refs[0], line, required=True)
@@ -717,7 +725,7 @@ class PropCompiler:
             compiled_parts = [self.compile_prop(p, env, line, hyp_env=hyps) for p in and_parts]
             return " ∧ ".join(f"({p})" for p in compiled_parts)
 
-        or_parts = _split_top_level_regex(clean, re.compile(r",?\s*\bor\b", re.I))
+        or_parts = _split_top_level_regex(clean, re.compile(r",?\s*\bor\b(?!\s+equal\s+to\b)", re.I))
         if len(or_parts) >= 2 and all(self._looks_like_clause(p) for p in or_parts):
             compiled_parts = [self.compile_prop(p, env, line, hyp_env=hyps) for p in or_parts]
             return " ∨ ".join(f"({p})" for p in compiled_parts)
@@ -829,7 +837,7 @@ class PropCompiler:
             rhs_toks = _strip_outer_punctuation(before_toks)
             if upd_tail and upd_tail[-1].kind == "text" and upd_tail[-1].val.rstrip().endswith(")"):
                 upd_tail[-1] = Tok("text", upd_tail[-1].val.rstrip()[:-1].strip())
-            for seg in _split_top_level_regex(upd_tail, re.compile(r",?\s*\band\b", re.I)):
+            for seg in _split_top_level_regex(upd_tail, re.compile(r",\s*(?:and\b)?|\band\b", re.I)):
                 to_parts = _split_top_level_regex(seg, re.compile(r"\bto\b", re.I), maxsplit=1)
                 if len(to_parts) == 2:
                     src_v = next((t.val for t in to_parts[0] if t.kind == "var"), None)
@@ -1027,7 +1035,7 @@ class PropCompiler:
 
         # 6. Copula / equality (`<lhs> is [not] ...` / `<lhs> [does not] equal[s] <rhs>`)
         copula_pat = re.compile(
-            r"\b(?:is\s+not(?:\s+equal\s+to)?|is(?:\s+equal\s+to)?|does\s+not\s+equal|equals)\b",
+            r"\b(?:is\s+not(?:\s+equal\s+to)?|is(?:\s+equal\s+to)?(?!\s+(?:greater|less)\s+than\b|\s+in\s+the\s+range\b)|does\s+not\s+equal|equals)\b",
             re.I,
         )
         cop_parts = _split_top_level_regex(tokens, copula_pat, maxsplit=1)
@@ -1046,7 +1054,7 @@ class PropCompiler:
                 return f"{lhs_expr} ≠ none" if neg else f"{lhs_expr} = none"
             if rhs_plain in ("non-empty", "nonempty"):
                 val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) or self.registry.find_wrapper_type(lhs_ty)) else lhs_expr
-                empty_lit = "[]" if lhs_ty.startswith("List ") else '""'
+                empty_lit = "[]" if (lhs_ty.startswith("List ") or list_elem_type(lhs_ty, self.registry) is not None) else '""'
                 return f"{val_e} = {empty_lit}" if neg else f"{val_e} ≠ {empty_lit}"
             if rhs_plain in ("the empty string", "empty string"):
                 val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) or self.registry.find_wrapper_type(lhs_ty)) else lhs_expr
@@ -1143,6 +1151,8 @@ class PropCompiler:
 
         # 7. Fallback: compile as boolean condition via `ExprCompiler`
         cond_expr = self.expr.compile_cond(("raw", tokens), env, line)
+        if re.search(r"[≤≥<>]", cond_expr) and not re.search(r"&&|\|\||==|!=", cond_expr):
+            return _strip_outer_parens(cond_expr)
         return f"({cond_expr}) = true"
 
     def parse_binder_item(self, tokens: list[Tok], line: int) -> _BinderInfo:
@@ -1315,8 +1325,15 @@ class PropCompiler:
         body_toks: list[Tok] = []
         for idx, part in enumerate(comma_parts[body_start_idx:]):
             if idx > 0:
-                body_toks.append(Tok("text", ", "))
-            body_toks.extend(part)
+                if body_toks and body_toks[-1].kind == "text":
+                    body_toks[-1] = Tok("text", body_toks[-1].val + ", ")
+                else:
+                    body_toks.append(Tok("text", ", "))
+            for tok in part:
+                if tok.kind == "text" and body_toks and body_toks[-1].kind == "text":
+                    body_toks[-1] = Tok("text", body_toks[-1].val + tok.val)
+                else:
+                    body_toks.append(tok)
 
         # Inspect which refined types are directly expected by callees in `body_toks` (parameter-driven choice!)
         callees_in_body: list[Symbol] = []

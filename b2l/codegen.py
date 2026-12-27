@@ -1206,6 +1206,7 @@ class ImperativeCompiler:
         self._while_rec: tuple[str, list[str], bool, str] | None = None  # (loop_fn, mut_vars, direct_ret, return_type)
         self._while_skip_invariant: tuple[str, str, str, str] | None = None  # (skip_pred, seq_list_expr, pos_var, invariant_name)
         self._while_bound_invariant: tuple[str, int, str] | None = None  # (var_name, bound, hyp_name)
+        self._while_measure_guard: tuple[str, str] | None = None  # (measure_expr, prev_var)
         self._in_step_foreach: bool = False
 
     def _alloc_loop_name(self) -> str:
@@ -2270,6 +2271,10 @@ class ImperativeCompiler:
             last_skip = env.get(f"_last_skip_prev_{skip_pos}")
             if last_skip:
                 args_s += f" (fun inBounds => Bikeshed2Lean.collectWhile_stop ({skip_pred}) {skip_seq} {last_skip} inBounds)"
+        if self._while_measure_guard is not None:
+            measure_expr, prev_var = self._while_measure_guard
+            fallback = self._wrap_return("default", env)
+            return f"if _measureDecreased : ({measure_expr}) < {prev_var} then return {loop_fn} {args_s} else return {fallback}"
         return f"return {loop_fn} {args_s}"
 
     def _format_return_stmt(self, value_expr: str, do_ctx: _DoContext, *, parenthesize: bool = False) -> str:
@@ -5201,9 +5206,11 @@ class ImperativeCompiler:
         prev_while = self._while_rec
         prev_skip_invariant = self._while_skip_invariant
         prev_bound_invariant = self._while_bound_invariant
+        prev_measure_guard = self._while_measure_guard
         self._while_rec = (loop_fn, mut_vars, direct_ret, return_type)
         self._while_skip_invariant = skip_invariant
         self._while_bound_invariant = bound_invariant
+        self._while_measure_guard = (term_expr, "_prevMeasure") if term.get("kind") == "linked_measure" else None
         self._while_depth += 1
         try:
             inner_init_muts, body_do_ctx = self._init_do_scope(
@@ -5216,6 +5223,8 @@ class ImperativeCompiler:
                 loop_state_vars=mut_vars,
                 term_vars=term_vars,
             )
+            if self._while_measure_guard is not None:
+                inner_init_muts = [f"let {self._while_measure_guard[1]} := {self._while_measure_guard[0]}"] + inner_init_muts
             body_lines = self._compile_seq(body, body_env, do_ctx=body_do_ctx)
         finally:
             self._while_depth -= 1
@@ -5224,6 +5233,7 @@ class ImperativeCompiler:
             self._while_rec = prev_while
             self._while_skip_invariant = prev_skip_invariant
             self._while_bound_invariant = prev_bound_invariant
+            self._while_measure_guard = prev_measure_guard
 
         state_type_arg = f"({state_type})" if "_" not in state_type else "_"
         if use_outcome:

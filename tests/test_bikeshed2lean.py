@@ -7874,6 +7874,101 @@ class TestWave4aFixups(unittest.TestCase):
         self.assertEqual(decode_params[1]["name"], "precondition")
         self.assertIn("isSmallByte", decode_params[1]["type"])
 
+    def test_wave4b_switch_measure_and_fol_fixes(self) -> None:
+        """Regression test for Wave 4b spec-agnostic fixes: nested `<dl class=switch>` in `<dd>`,
+        enum arg in `and` list not split as error-record, multi-hop possessive in call arg,
+        parameterized ctor match guard, `linked_measure` runtime guard, parameterized container
+        binder in `For any`, 3-item `(updating ...)`, and relational `Prop` without `= true`."""
+        bs_source = make_spec(
+            """
+<p>A <dfn export id="t-list" lean-manual="List">list</dfn> is a sequence.</p>
+<p>A <dfn export id="t-tray" lean-manual="W4b.Tray" lean-type="List">tray</dfn> is a type of [=list=].</p>
+<p>A <dfn export id="t-tok" lean-manual="UInt8">token</dfn> is an 8-bit value.</p>
+<p>A <dfn export id="t-tag" lean-manual="Char">tag</dfn> is a character.</p>
+<p>A <dfn export id="op-tag-val" for="tag" lean-manual="W4b.tagVal" lean-params="(t : Char)" lean-ret="Nat">numeric value</dfn> is a number.</p>
+<p>A <dfn export id="op-fmt" lean-manual="W4b.fmtNum" lean-params="(n : Nat)" lean-ret="List UInt8">format num</dfn> formats a number.</p>
+<p>A <dfn export id="c-done" lean-manual="W4b.StepOut.done">done</dfn>, <dfn export id="c-fault" lean-manual="W4b.StepOut.fault">fault</dfn>, or <dfn export id="c-keep" lean-manual="W4b.StepOut.keep">keep</dfn> outcome.</p>
+<p>A <dfn export id="op-rank" lean-kind="algorithm" lean-manual="W4b.Runner.rank">remaining steps</dfn> measure on an input [=tray=].</p>
+<p>A <dfn lean-kind="enum" id="e-policy">fault policy</dfn> is "<dfn value for="fault policy"><code>skip</code></dfn>" or "<dfn value for="fault policy"><code>abort</code></dfn>".</p>
+<p>To <dfn export id="op-take" lean-manual="W4b.takeOne" lean-params="{A : Type} (q : Tray A)" lean-ret="Option A × Tray A">take one</dfn> from <var>q</var> (a [=tray=]): return it.</p>
+<p>To <dfn export id="op-put" lean-effect="mut-self" lean-manual="W4b.putVal" lean-params="{A B : Type} (q : Tray A) (v : B)" lean-ret="Tray A">put</dfn> <var>v</var> to <var>q</var> (a [=tray=]): append it.</p>
+
+<div algorithm lean-params="{R A B : Type} (item : Option A) (runner : R) (src : Tray A) (dst : Tray B) (policy : FaultPolicy)" lean-ret="StepOut B × Tray A × Tray B × R">
+<p>To <dfn export id="op-step-one">step one</dfn> given <var>item</var>, <var>runner</var>, <var>src</var>, <var>dst</var>, and <var>policy</var>, updating <var>src</var>, <var>dst</var>, and <var>runner</var>:</p>
+<ol>
+  <li><p>Let <var>out</var> be [=fault=].</p></li>
+  <li>
+    <p>Switch on <var>out</var> and run the associated steps:</p>
+    <dl class=switch>
+      <dt>[=done=]</dt>
+      <dd><p>Return <var>out</var>.</p></dd>
+      <dt>a [=fault=]</dt>
+      <dd>
+        <p>Switch on <var>policy</var> and run the associated steps:</p>
+        <dl class=switch>
+          <dt>"<a value for="fault policy"><code>skip</code></a>"</dt>
+          <dd><p>[=put=] the result of [=format num=] given <var>out</var>'s [=tag=]'s <a for="tag">numeric value</a> to <var>dst</var>.</p></dd>
+          <dt>"<a value for="fault policy"><code>abort</code></a>"</dt>
+          <dd><p>Return <var>out</var>.</p></dd>
+        </dl>
+      </dd>
+    </dl>
+  </li>
+  <li><p>Return [=keep=].</p></li>
+</ol>
+</div>
+
+<div algorithm lean-params="{R A B : Type} (runner : R) (src : Tray A) (dst : Tray B) (policy : FaultPolicy)" lean-ret="StepOut B × Tray A × Tray B × R">
+<p>To <dfn export id="op-drive">drive tray</dfn> given <var>runner</var>, <var>src</var>, <var>dst</var>, and <var>policy</var>, updating <var>src</var>, <var>dst</var>, and <var>runner</var>:</p>
+<ol>
+  <li>
+    <p>While true:</p>
+    <p class=note>Termination: each continuing iteration strictly decreases <var>runner</var>'s [=remaining steps=] on <var>src</var>.</p>
+    <ol>
+      <li><p>Let <var>item</var> be the result of [=take one=] from <var>src</var>.</p></li>
+      <li><p>Let <var>res</var> be the result of [=step one=] with <var>item</var>, <var>runner</var>, <var>src</var>, <var>dst</var>, and <var>policy</var>.</p></li>
+      <li><p>If <var>res</var> is not [=keep=], then return <var>res</var>.</p></li>
+    </ol>
+  </li>
+</ol>
+</div>
+
+<div algorithm lean-params="(runner : DummyRunner) (src : Tray UInt8) (dst : Tray UInt8)" lean-ret="Tray UInt8">
+<p>To <dfn export id="op-run-skip">run skip</dfn> given <var>runner</var>, <var>src</var>, and <var>dst</var>:</p>
+<ol>
+  <li><p>[=drive tray=] with <var>runner</var>, <var>src</var>, <var>dst</var>, and "<a value for="fault policy"><code>skip</code></a>".</p></li>
+  <li><p>Return <var>dst</var>.</p></li>
+</ol>
+</div>
+
+<p class=theorem id="thm-drive-done" lean-name="drive_finishes">For any <var>runner</var> (a [=tray=] of [=tokens=]) and <var>src</var> (a [=tray=] of [=tokens=]) and <var>dst</var> (a [=tray=] of [=tokens=]), let <var>res</var> be the result of [=drive tray=] with <var>runner</var>, <var>src</var>, <var>dst</var>, and "<a value for="fault policy"><code>skip</code></a>" (updating <var>src</var> to <var>rem</var>, <var>dst</var> to <var>finalDst</var>, and <var>runner</var> to <var>finalRunner</var>); <var>res</var> is [=done=] and <var>rem</var> is non-empty and for every <var>tok</var> in <var>finalDst</var>, <var>tok</var> is greater than or equal to 0x80.</p>
+""",
+            shortname="w4b-demo",
+            extra_meta="Lean-Namespace: W4b\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w4b-demo.bs")
+        try:
+            lean_code, _ = compiler.compile()
+            challenge_lean = compiler.render_challenge()
+        finally:
+            compiler.close()
+
+        # 1. Nested `<dl class=switch>` in `<dd>` + multi-hop possessive in call arg (`tagVal ...`).
+        self.assertIn("match policy with", lean_code)
+        self.assertIn("W4b.fmtNum (W4b.tagVal", lean_code)
+        # 2. Parameterized ctor match guard + `linked_measure` runtime decrease guard.
+        self.assertIn("match res with | .keep => false | _ => true", lean_code)
+        self.assertIn("if _measureDecreased : (W4b.Runner.rank runner src) < _prevMeasure then", lean_code)
+        # 3. Enum arg at end of `, and "<policy>"` not split as `recordError`.
+        self.assertNotIn("recordError", lean_code)
+        self.assertIn("driveTray runner src dst FaultPolicy.skip", lean_code)
+        # 4. Parameterized container binder, 3-item `(updating ...)`, `rem ≠ []`, and relational `Prop` without `= true`.
+        self.assertIn("(src : Tray UInt8)", challenge_lean)
+        self.assertIn("let (res, rem, finalDst, finalRunner) := (driveTray runner src dst FaultPolicy.skip);", challenge_lean)
+        self.assertIn("(rem ≠ [])", challenge_lean)
+        self.assertIn("∀ tok ∈ finalDst, (tok.toNat) ≥ 0x80", challenge_lean)
+        self.assertNotIn("≥ 0x80)) = true", challenge_lean)
+
 
 if __name__ == "__main__":
     unittest.main()

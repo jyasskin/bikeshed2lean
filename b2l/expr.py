@@ -1707,6 +1707,9 @@ class ExprCompiler:
                     rhs_ctor = f".{ref_symbol.ctor}"
                     if lhs_type.startswith("Option "):
                         rhs_ctor = f"(some {rhs_ctor})"
+                    if ref_symbol.kind == "const" and ref_symbol.member_of and " " in lhs_type.strip():
+                        yes_b, no_b = ("false", "true") if negated else ("true", "false")
+                        return f"(match {lhs_expr} with | {rhs_ctor} => {yes_b} | _ => {no_b})"
                     return self._emit_cmp(lhs_expr, rhs_ctor, negated=negated, is_equality=is_equality)
 
         # `<lhs> is [not] in <set-var>`
@@ -3061,7 +3064,7 @@ class ExprCompiler:
                     add_pos_arg(f"({self._function_name_for(pred_symbol)} {var_expr_arg})", "Bool")
                     i += 2
                     continue
-            # `<var>'s <ref>` possessive
+            # `<var>'s <ref>['s <ref>...]` possessive
             if (
                 token.kind == "var"
                 and i + 2 < n_args
@@ -3069,13 +3072,21 @@ class ExprCompiler:
                 and arg_tokens[i + 1].val.lstrip().startswith("'s")
                 and arg_tokens[i + 2].kind == "ref"
             ):
-                arg_expr = self._compile_possessive(arg_tokens[i : i + 3], env, line)
-                arg_type = self._infer_tokens_type(arg_tokens[i : i + 3], env, line)
+                end_i = i + 3
+                while (
+                    end_i + 1 < n_args
+                    and arg_tokens[end_i].kind == "text"
+                    and arg_tokens[end_i].val.lstrip().startswith("'s")
+                    and arg_tokens[end_i + 1].kind == "ref"
+                ):
+                    end_i += 2
+                arg_expr = self._compile_possessive(arg_tokens[i:end_i], env, line)
+                arg_type = self._infer_tokens_type(arg_tokens[i:end_i], env, line)
                 if pos_idx < len(explicit_param_list):
                     arg_expr, arg_type = self._coerce_narrowed_string_like(arg_expr, arg_type, explicit_param_list[pos_idx].type, env)
                     arg_expr, arg_type = self._coerce_seq_like(arg_expr, arg_type, explicit_param_list[pos_idx].type)
                 add_pos_arg(arg_expr, arg_type)
-                i += 3
+                i = end_i
                 continue
             # `<var>'s <plain-prop>`
             if (
