@@ -231,14 +231,23 @@ class ExprCompiler:
             wrapper_symbol = self.registry.resolve_token(clean[0], line, required=False)
             if wrapper_symbol is not None and self.registry.find_wrapper_type(self.registry.ref_for_lean(wrapper_symbol)) is not None:
                 return self.registry.ref_for_lean(wrapper_symbol)
-        # `<expr> as a(n) <wrapper-or-variant-ref>`
+        # `<expr> as a(n) <wrapper-or-refined-or-variant-ref>`
         if len(clean) >= 3 and clean[-1].kind == "ref" and clean[-2].kind == "text" and re.search(r"\bas\s+an?\s*$", clean[-2].val, flags=re.I):
             target_symbol = self.registry.resolve_token(clean[-1], line, required=False)
             if target_symbol is not None:
                 if target_symbol.kind == "sum" and target_symbol.member_of:
                     return target_symbol.member_of
+                if target_symbol.refined_type is not None:
+                    return self.registry.ref_for_lean_refined(target_symbol)
                 if target_symbol.kind in ("type", "struct", "enum", "sum") and (clean[-1].lt or clean[-1].val).lower() != "string":
                     return self.registry.ref_for_lean(target_symbol)
+        if (
+            len(clean) == 2
+            and clean[0].kind == "text"
+            and re.fullmatch(r"(?:the\s+)?value\s+of", clean[0].val.strip(), flags=re.I)
+            and clean[1].kind == "var"
+        ):
+            return "Nat"
         if full_text in ("given value", "the given value"):
             given_var = env.get("_given_value", "newValue")
             return self._var_type(given_var, env) or "String"
@@ -1224,8 +1233,8 @@ class ExprCompiler:
             inner = f"{list_lhs}.any (fun char => !(Bikeshed2Lean.isRadixDigit {rhs_expr} char))"
             return f"!({inner})" if negated else f"({inner})"
 
-        # `contains a code point that is not a <set> [and not U+XXXX]`
-        if re.search(r"\bthat\s+is\s+not\b", rhs_text):
+        # `contains a code point that is not a <set> [and not U+XXXX]` / `that is neither <A> nor <B>`
+        if re.search(r"\bthat\s+is\s+(?:not|neither)\b", rhs_text):
             conds: list[str] = []
             for token in rhs_tokens:
                 if token.kind == "ref":
@@ -1833,6 +1842,22 @@ class ExprCompiler:
             if inner:
                 return self._paren(self.compile_expr(inner, env, line))
 
+        # 0c2. `floor(<inner>)` unwrap for Nat division
+        if (
+            tokens[0].kind == "text"
+            and re.match(r"^floor\s*\(", tokens[0].val.strip(), flags=re.I)
+            and tokens[-1].kind == "text"
+            and tokens[-1].val.rstrip().endswith(")")
+        ):
+            shifted = [Tok(token.kind, token.val, dict(token.meta)) for token in tokens]
+            shifted[0].val = re.sub(r"^floor\s*", "", shifted[0].val.lstrip(), flags=re.I)
+            if self._is_single_paren_group(shifted):
+                shifted[0].val = shifted[0].val[1:].strip()
+                shifted[-1].val = shifted[-1].val.rstrip()[:-1].strip()
+                inner = [token for token in shifted if token.kind != "text" or token.val]
+                if inner:
+                    return self._paren(self.compile_expr(inner, env, line))
+
         # 0d. String concatenation: `<e1>, followed by <e2>[, followed by <e3>...]`
         if "followed by" in text:
             concat = self._try_compile_followed_by(tokens, env, line)
@@ -1899,7 +1924,7 @@ class ExprCompiler:
                     return f"({wname}.mk ⟨{lit}, rfl⟩ (by decide))"
                 return f"({wname}.mk {lit} (by decide))"
 
-        # 0j. Explicit wrapper or sum-variant cast: `<expr> as a(n) <wrapper-or-variant-ref>`
+        # 0j. Explicit wrapper, refined-type, or sum-variant cast: `<expr> as a(n) <ref>`
         if (
             len(tokens) >= 3
             and tokens[-1].kind == "ref"
@@ -1910,6 +1935,7 @@ class ExprCompiler:
             target_symbol = self.registry.resolve_token(tokens[-1], line, required=False)
             if target_symbol is not None and (
                 (target_symbol.kind == "sum" and target_symbol.member_of and target_symbol.ctor)
+                or target_symbol.refined_type is not None
                 or self.registry.find_wrapper_type(self.registry.ref_for_lean(target_symbol)) is not None
             ):
                 pre_as = re.sub(r"\bas\s+an?\s*$", "", tokens[-2].val, flags=re.I).strip()
@@ -1918,6 +1944,12 @@ class ExprCompiler:
                     base_expr = self.compile_expr(base_tokens, env, line)
                     if target_symbol.kind == "sum" and target_symbol.member_of and target_symbol.ctor:
                         return f"({target_symbol.member_of}.{target_symbol.ctor} ({base_expr}))"
+                    if target_symbol.refined_type is not None:
+                        rname = self.registry.ref_for_lean_refined(target_symbol)
+                        ref_hyp = env.get(f"_refined_hyp_{base_expr}") or env.get(f"_nonempty_hyp_{base_expr}")
+                        if ref_hyp:
+                            return f"({rname}.mk {base_expr} {ref_hyp})"
+                        return f"({rname}.mk {base_expr} (by simp_all))"
                     wname = self.registry.ref_for_lean(target_symbol)
                     nonempty_hyp = env.get(f"_nonempty_hyp_{base_expr}")
                     if nonempty_hyp:
@@ -2009,6 +2041,19 @@ class ExprCompiler:
         # Consecutive byte literals: e.g. `0xEF 0xBB 0xBF` or `0x26 (&), 0x23 (#)` -> `[(0xEF : UInt8), ...]`
         if self._is_byte_literal_seq(tokens):
             return "[" + ", ".join(f"({token.val} : UInt8)" for token in tokens if token.kind == "byte") + "]"
+
+        # `the value of <var>` -> `(<var>.toNat)` for UIntN / Char, or `<var>` for Nat
+        if (
+            len(tokens) == 2
+            and tokens[0].kind == "text"
+            and re.fullmatch(r"(?:the\s+)?value\s+of", tokens[0].val.strip(), flags=re.I)
+            and tokens[1].kind == "var"
+        ):
+            var_expr = self._var_expr(tokens[1].val, env)
+            var_type = self._var_type(tokens[1].val, env)
+            if var_type == "Nat":
+                return var_expr
+            return f"({char_to_nat_expr(var_expr, var_type, env)})"
 
         # Back-reference to current indexed element (`that code point` / `that byte` / `that code unit` / `that item`)
         if re.match(r"^that\s+(?:code\s+point|code\s+unit|byte|item)$", full_text) and "_that_elem" in env:
@@ -2789,6 +2834,8 @@ class ExprCompiler:
         if segment and segment[0].kind == "ref":
             ref_symbol = self.registry.resolve_token(segment[0], line, required=False)
             if ref_symbol is not None:
+                if ref_symbol.manual in ("id", "Function.id"):
+                    return eff_expr, eff_type
                 if ref_symbol.kind == "type" and f"_payload_{obj_expr}" in env:
                     return env[f"_payload_{obj_expr}"], env.get(f"_payload_ty_{obj_expr}", "")
                 if ref_symbol.field_name:

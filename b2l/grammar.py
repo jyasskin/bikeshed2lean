@@ -263,7 +263,7 @@ class GrammarCompiler:
         return out
 
     def _collect_pred_symbol_deps(self, grammar_expr: GExpr) -> list[Symbol]:
-        if grammar_expr.kind == "pred_sym":
+        if grammar_expr.kind in ("pred_sym", "manual_ref"):
             return [grammar_expr.data["sym"]]
         if grammar_expr.kind == "rule_match_filter":
             return list(grammar_expr.data.get("pred_syms", []))
@@ -889,6 +889,8 @@ class GrammarCompiler:
                     return GExpr("ref", {"target_id": referenced_rule_entry.symbol.id})
                 ref_symbol = self.registry.resolve_token(nonterminal, line, required=True)
                 assert ref_symbol is not None
+                if ref_symbol.kind == "grammar" and ref_symbol.manual is not None:
+                    return GExpr("manual_ref", {"sym": ref_symbol})
                 if ref_symbol.kind in ("predicate", "algorithm"):
                     return GExpr("pred_sym", {"sym": ref_symbol})
                 if ref_symbol.kind == "set":
@@ -1009,6 +1011,15 @@ class GrammarCompiler:
             target_id = grammar_expr.data["target_id"]
             local_arg = grammar_expr.data.get("local_arg")
             return self._call_rule(target_id, s_var, local_arg)
+        if k == "manual_ref":
+            manual_sym: Symbol = grammar_expr.data["sym"]
+            args = [param.name for param in manual_sym.context_params]
+            cur_context_names = {param.name for param in cur.context_params}
+            for param in manual_sym.params[:-1]:
+                if not param.implicit and not param.instance and not is_proof_param(param) and param.name in cur_context_names and param.name not in args:
+                    args.append(param.name)
+            fn = self.registry.ref_for_lean(manual_sym)
+            return f"{fn} " + " ".join(args + [s_var]) if args else f"{fn} {s_var}"
         if k == "num_range":
             return f"Bikeshed2Lean.isRadixInRange {grammar_expr.data['radix']} {grammar_expr.data['lo']} {grammar_expr.data['hi']} {s_var} = true"
         if k == "unit_seq":

@@ -1275,15 +1275,28 @@ class SpecCompiler:
     def _resolve_invariants(self) -> None:
         """Pass 1a2: Resolve `<dfn lean-invariant for=...>` + `<ul>` groups (P21), cycle-check/topo-sort them, and aggregate unclaimed standalone `.invariant` blocks."""
 
+        def _chase_subject(cand: Symbol | None) -> Symbol | None:
+            if self._is_local_invariant_subject(cand):
+                return cand
+            if cand is not None and cand.manual:
+                manual_target = self.registry.find_by_type_name(cand.manual) or self.registry.by_local_name.get(
+                    cand.manual.split(".")[-1]
+                )
+                if self._is_local_invariant_subject(manual_target):
+                    return manual_target
+            return None
+
         def _resolve_for_subject(symbol: Symbol) -> Symbol | None:
             for df in symbol.dfn_for:
                 key = df.strip().lower()
                 for cand in self.registry.by_text.get((self.registry.current_spec, key), []):
-                    if self._is_local_invariant_subject(cand):
-                        return cand
+                    resolved = _chase_subject(cand)
+                    if resolved is not None:
+                        return resolved
                 cand_name = self.registry.find_by_type_name(df.strip()) or self.registry.by_local_name.get(df.strip())
-                if self._is_local_invariant_subject(cand_name):
-                    return cand_name
+                resolved = _chase_subject(cand_name)
+                if resolved is not None:
+                    return resolved
             return None
 
         # 1. Populate subject metadata on any manual `<dfn lean-invariant lean-manual="...">` symbols
@@ -2599,7 +2612,7 @@ class SpecCompiler:
                         token.val.lower() for token in stmt_expr_tokens if getattr(token, "kind", None) in ("text", "ref")
                     ).strip()
                     allocates_fresh = bool(
-                        re.match(r"^(?:a\s+new|an\s+empty|a\s+clone\s+of|a\s+copy\s+of)\b", leading_expr_text)
+                        re.match(r"^(?:a\s+new|an\s+empty|a\s+clone\s+of|a\s+copy\s+of|the\s+result\s+of)\b", leading_expr_text)
                         or "converted to" in leading_expr_text
                     )
                     if len(lvars) == 1 and not allocates_fresh and tokens_mention_first(stmt_expr_tokens):
@@ -2756,8 +2769,7 @@ class SpecCompiler:
                 for callee, call_tokens in facts["call_sites"]
             )
             if (
-                facts["mutates_first_param"]
-                or calls_mut_self_on_first
+                (not facts["has_value_return"] and (facts["mutates_first_param"] or calls_mut_self_on_first))
                 or facts["advances_param_pos"]
                 or calls_mut_pos_on_param
             ):

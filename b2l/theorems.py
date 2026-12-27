@@ -431,6 +431,7 @@ class _BinderInfo:
     pred_sym: Symbol | None = None
     grammar_sym: Symbol | None = None
     refined_sym: Symbol | None = None
+    grammar_ctx_vars: tuple[str, ...] = ()
 
 
 def _unqualify_same_spec_manual(text: str, registry: SymbolRegistry, namespace: str | None) -> str:
@@ -493,6 +494,22 @@ class PropCompiler:
             if rest and rest[0]:
                 inner_ty, p_s, g_s, r_s = self.resolve_type_phrase(rest[0], line)
                 return (f"Option ({inner_ty})" if " " in inner_ty else f"Option {inner_ty}"), p_s, g_s, r_s
+
+        # Strip trailing `relative to <var>...` for context-parameterized grammar types
+        if re.search(r"\brelative\s+to\b", plain):
+            rel_parts = _split_top_level_regex(clean, re.compile(r"\brelative\s+to\b", re.I), maxsplit=1)
+            if len(rel_parts) == 2 and rel_parts[0]:
+                return self.resolve_type_phrase(rel_parts[0], line)
+
+        # `a <T1> or a <T2>` -> `Sum T1 T2`
+        if re.search(r"\bor\b", plain):
+            or_parts = _split_top_level_regex(clean, re.compile(r"\bor\b", re.I), maxsplit=1)
+            if len(or_parts) == 2 and or_parts[0] and or_parts[1]:
+                t1, _, _, _ = self.resolve_type_phrase(or_parts[0], line)
+                t2, _, _, _ = self.resolve_type_phrase(or_parts[1], line)
+                a1 = f"({t1})" if " " in t1 else t1
+                a2 = f"({t2})" if " " in t2 else t2
+                return f"Sum {a1} {a2}", None, None, None
 
         # `<container-type> of <T>s` (e.g. `a list of numbers`, `a bag of widgets`) -> `<Container> <T>`
         if re.match(r"^(?:a\s+)?list\s+of\b", plain):
@@ -578,10 +595,28 @@ class PropCompiler:
         call_env = dict(env)
         if hyp_env:
             for h_key, h_val in hyp_env.items():
-                if h_key.startswith("_prop_") or h_key.startswith("_inv_"):
+                if h_key.startswith("_prop_") or h_key.startswith("_inv_") or h_key.startswith("_opt_inv_"):
                     call_env[h_key] = h_val
         for w_idx, w in enumerate(self.witnesses):
             call_env[f"_witness_{w_idx}"] = f"{w.theorem_name}|{w.arg_type}|{w.prop_template}"
+
+        # Compiled state-machine call with `has_inv_witness=True` (P19):
+        # bind `(invariants : <driver>_Invariants)`, wrap in `StateMachineResult.toParseOutcome (·.<primary_env_field>)`,
+        # and synthesize precondition/invariant proof args via `_project_invariant_hyp`.
+        sm_hit = next(
+            (
+                (idx, sym)
+                for idx, tok in enumerate(clean)
+                if tok.kind == "ref"
+                and (sym := self.registry.resolve_token(tok, line, required=False)) is not None
+                and sym.kind == "state-machine"
+                and (sym.unit_meta or {}).get("has_inv_witness") is True
+            ),
+            None,
+        )
+        if sm_hit is not None:
+            sm_idx, sm_sym = sm_hit
+            return self._compile_state_machine_call_expr(sm_sym, clean[sm_idx + 1 :], call_env, hyp_env or {}, line)
 
         compiled = self.expr.compile_expr(clean, call_env, line)
         # If `compiled` called a function that requires a proof arg (e.g. via nested call where `compile_expr`
@@ -638,6 +673,147 @@ class PropCompiler:
                                         compiled = f"({compiled} {proj})"
                                     break
         return compiled
+
+    def _compile_state_machine_call_expr(
+        self,
+        sm_sym: Symbol,
+        arg_tokens: list[Tok],
+        env: dict[str, str],
+        hyps: dict[str, str],
+        line: int,
+    ) -> str:
+        """Compile a `For any ...` call to a `has_inv_witness` state machine wrapped in `toParseOutcome`."""
+        meta = sm_sym.unit_meta or {}
+        driver = str(meta.get("inv_driver_name") or meta.get("driver_base") or f"{sm_sym.local_name}With")
+        primary_env_field = str(meta.get("primary_env_field") or "record")
+        context_names = {p.name for p in sm_sym.context_params}
+        value_params = [
+            p
+            for p in explicit_params(sm_sym.params)
+            if not is_proof_param(p) and p.name not in context_names
+        ]
+        proof_params = [p for p in explicit_params(sm_sym.params) if is_proof_param(p)]
+        inv_pre_params: list[ParamSpec] = list(meta.get("inv_pre_params") or [])
+
+        # Identify explicitly omitted `<var>`s (e.g. `<var>x</var> not passed` or `no <var>x</var>`)
+        omitted_names: set[str] = set()
+        supplied_vars: list[tuple[str, str]] = []  # (raw_name, sanitized_lower)
+        for idx, tok in enumerate(arg_tokens):
+            if tok.kind != "var":
+                continue
+            prev_text = arg_tokens[idx - 1].val.lower() if idx > 0 and arg_tokens[idx - 1].kind == "text" else ""
+            next_text = arg_tokens[idx + 1].val.lower() if idx + 1 < len(arg_tokens) and arg_tokens[idx + 1].kind == "text" else ""
+            is_omitted = bool(
+                re.match(r"^\s*(?:is\s+)?(?:not\s+passed|not\s+given|omitted|null|none)\b", next_text)
+                or re.search(r"\bno\s*$", prev_text)
+            )
+            norm = sanitize_ident(tok.val).lower()
+            if is_omitted:
+                omitted_names.add(norm)
+            else:
+                supplied_vars.append((tok.val, norm))
+
+        args: list[str] = [env[p.name] for p in sm_sym.context_params if p.name in env]
+        args.append(env.get("_inv_w_var", "invariants"))
+        param_map: dict[str, str] = {}
+        type_map: dict[str, str] = {}
+        used_var_indices: set[int] = set()
+
+        for param in value_params:
+            p_key = param.name.lower()
+            val_expr: str | None = None
+            if p_key in omitted_names:
+                val_expr = "none"
+            else:
+                # 1. Exact name match among supplied `<var>`s
+                matched_idx = next(
+                    (i for i, (_, norm) in enumerate(supplied_vars) if i not in used_var_indices and norm == p_key),
+                    None,
+                )
+                if matched_idx is not None:
+                    used_var_indices.add(matched_idx)
+                    raw_v = supplied_vars[matched_idx][0]
+                    val_expr = env.get(raw_v, sanitize_ident(raw_v))
+                    v_ty = env.get(f"_ty_{raw_v}", "")
+                    if param.type.startswith("Option ") and v_ty and not v_ty.startswith("Option "):
+                        val_expr = f"(some {val_expr})"
+                else:
+                    # 2. Positional fallback to next unused supplied `<var>`
+                    next_idx = next((i for i in range(len(supplied_vars)) if i not in used_var_indices), None)
+                    if next_idx is not None and not (param.default is not None and param.type.startswith("Option ")):
+                        used_var_indices.add(next_idx)
+                        raw_v = supplied_vars[next_idx][0]
+                        val_expr = env.get(raw_v, sanitize_ident(raw_v))
+                        v_ty = env.get(f"_ty_{raw_v}", "")
+                        if param.type.startswith("Option ") and v_ty and not v_ty.startswith("Option "):
+                            val_expr = f"(some {val_expr})"
+                    elif param.default is not None:
+                        val_expr = param.default
+                    elif param.type.startswith("Option "):
+                        val_expr = "none"
+                    elif param.name in env:
+                        val_expr = env[param.name]
+                    else:
+                        val_expr = "default"
+            args.append(val_expr)
+            param_map[param.name] = val_expr
+            type_map[param.name] = param.type
+
+        for pp in proof_params + inv_pre_params:
+            args.append(self._synthesize_sm_proof_arg(pp, param_map, type_map, env, hyps))
+
+        sm_call = f"({driver} {' '.join(args)})"
+        return f"(Bikeshed2Lean.StateMachineResult.toParseOutcome (·.{primary_env_field}) {sm_call})"
+
+    def _synthesize_sm_proof_arg(
+        self,
+        pp: ParamSpec,
+        param_map: dict[str, str],
+        type_map: dict[str, str],
+        env: dict[str, str],
+        hyps: dict[str, str],
+    ) -> str:
+        """Synthesize a proof argument for a state-machine precondition/invariant parameter."""
+        goal = pp.type.strip()
+        for pname, pval in param_map.items():
+            goal = re.sub(rf"\b{re.escape(pname)}\b", pval, goal)
+        # 1. `Option.elim none True ...` is definitionally `True`
+        if goal.startswith("Option.elim none True"):
+            return "trivial"
+        # 2. Direct hypothesis match
+        norm_goal = re.sub(r"\s+", " ", goal).strip()
+        for h_key, h_prop in hyps.items():
+            if h_key.startswith("_prop_") and re.sub(r"\s+", " ", h_prop).strip() == norm_goal:
+                return h_key[len("_prop_") :]
+        # 3. `Option.elim <arg> True <WantInv>` via `_opt_inv_<HaveInv>:<arg>` projection
+        m_opt = re.match(r"^Option\.elim\s+([A-Za-z_][A-Za-z0-9_.']*)\s+True\s+([A-Za-z_][A-Za-z0-9_.']*)$", goal)
+        if m_opt:
+            arg_name, want_inv = m_opt.group(1), m_opt.group(2)
+            for h_key, h_expr in hyps.items():
+                if h_key.startswith("_opt_inv_"):
+                    have_inv, have_arg = h_key[len("_opt_inv_") :].split(":", 1)
+                    if have_arg != arg_name:
+                        continue
+                    if have_inv.split(".")[-1] == want_inv.split(".")[-1]:
+                        return h_expr
+                    proj = _project_invariant_hyp(self.registry, have_inv, want_inv, "hv")
+                    if proj is not None:
+                        return f"(match {arg_name}, {h_expr} with | none, _ => trivial | some _, hv => {proj})"
+        # 4. Direct `<WantInv> <arg>` via `_inv_<HaveInv>:<arg>` projection
+        m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", goal)
+        if m_inv:
+            want_inv, arg_name = m_inv.group(1), m_inv.group(2)
+            for h_key, h_expr in hyps.items():
+                if h_key.startswith("_inv_"):
+                    have_inv, have_arg = h_key[len("_inv_") :].split(":", 1)
+                    if have_arg != arg_name:
+                        continue
+                    proj = _project_invariant_hyp(self.registry, have_inv, want_inv, h_expr)
+                    if proj is not None:
+                        return proj
+        if pp.default == "by trivial":
+            return "trivial"
+        return self.expr.synthesize_call_proof_arg(pp.type, param_map, type_map, env)
 
     def compile_prop(
         self,
@@ -736,7 +912,7 @@ class PropCompiler:
         text = " ".join(t.val.lower() for t in tokens if t.kind in ("text", "ref"))
         return bool(
             re.search(
-                r"\b(?:is|are|has|have|does|do|satisfies|satisfy|renders|equals|equal|contains|contain|starts|ends)\b|=",
+                r"\b(?:is|are|has|have|does|do|satisfies|satisfy|renders|equals|equal|contains|contain|starts|ends|succeeds|succeed|returns|return)\b|=",
                 text,
             )
         )
@@ -782,12 +958,14 @@ class PropCompiler:
             )
         g_tok, g_sym = grammar_ref
         tree_ty = _parse_tree_type_name(g_sym, self.registry)
-        # Check for optional context args after the grammar ref inside parens (e.g. `with <var>base</var>`)
+        # Check for optional context args after the grammar ref inside parens (e.g. `with <var>base</var>` or `relative to <var>base</var>`)
         g_idx = head.index(g_tok)
         after_g = [t for t in head[g_idx + 1 :] if t.kind == "var"]
         if after_g:
             args_str = " ".join(env.get(v.val, sanitize_ident(v.val)) for v in after_g)
             tree_ty = f"{tree_ty} {args_str}"
+        elif f"_gram_ctx_{g_sym.id}" in env:
+            tree_ty = f"{tree_ty} {env[f'_gram_ctx_{g_sym.id}']}"
         lean_v = sanitize_ident(var_tok.val)
         inner_env = dict(env)
         inner_env[var_tok.val] = lean_v
@@ -946,7 +1124,24 @@ class PropCompiler:
                 rhs = self._compile_expr_with_witnesses(parts[1], env, line, hyp_env=hyps)
                 return f"{lhs}.render = {rhs}"
 
-        # 2. `<lhs> satisfies [the] <inv-ref>`
+        # 1b. Parser outcome: `<call> succeeds with no <error-ref>` -> `(∃ parsed, <call> = ⟨some parsed, []⟩)`
+        if re.search(r"\bsucceeds?\s+with\s+no\b", plain):
+            parts = _split_top_level_regex(tokens, re.compile(r"\bsucceeds?\s+with\s+no\b", re.I), maxsplit=1)
+            if len(parts) == 2 and parts[0]:
+                call_expr = _strip_outer_parens(self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps))
+                return f"(∃ parsed, {call_expr} = ⟨some parsed, []⟩)"
+
+        # 1c. Parser outcome: `<call> returns <var>x</var> (with or without <error-ref>)` -> `(∃ errors, <call> = ⟨some x, errors⟩)`
+        if re.search(r"\breturns?\b", plain) and re.search(r"\(\s*with\s+or\s+without\b", plain):
+            parts = _split_top_level_regex(tokens, re.compile(r"\breturns?\b", re.I), maxsplit=1)
+            if len(parts) == 2 and parts[0] and parts[1]:
+                call_expr = _strip_outer_parens(self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps))
+                ret_var = next((t for t in parts[1] if t.kind == "var"), None)
+                if ret_var is not None:
+                    lean_ret = env.get(ret_var.val, sanitize_ident(ret_var.val))
+                    return f"(∃ errors, {call_expr} = ⟨some {lean_ret}, errors⟩)"
+
+        # 2. `<lhs> [does not] satisfy [the] <inv-or-pred-ref>`
         if re.search(r"\bsatisfies\b|\bsatisfy\b", plain):
             parts = _split_top_level_regex(tokens, re.compile(r"\b(?:does\s+not\s+satisfy|satisfies|satisfy)\b", re.I), maxsplit=1)
             if len(parts) == 2 and parts[0] and parts[1]:
@@ -963,6 +1158,12 @@ class PropCompiler:
                     if inv_sym.invariant_fn:
                         self.used_invariants.append(inv_sym.invariant_fn)
                         return f"¬({inv_sym.invariant_fn} {lhs})" if neg else f"{inv_sym.invariant_fn} {lhs}"
+                    if inv_sym.kind in ("predicate", "set", "algorithm"):
+                        pred_fn = self.registry.ref_for_lean(inv_sym)
+                        if inv_sym.return_type == "Prop":
+                            return f"¬({pred_fn} {lhs})" if neg else f"{pred_fn} {lhs}"
+                        want = "false" if neg else "true"
+                        return f"{pred_fn} {lhs} = {want}"
 
         # 3. `<lhs> does not contain any <set-ref>`
         if re.search(r"\bdoes\s+not\s+contain\s+any\b", plain):
@@ -1204,6 +1405,13 @@ class PropCompiler:
                 source=self.source,
                 line=line,
             )
+        grammar_ctx_vars: tuple[str, ...] = ()
+        paren_plain = " ".join(t.val.lower() for t in paren_toks if t.kind == "text").strip()
+        if re.search(r"\brelative\s+to\b", paren_plain):
+            rel_parts = _split_top_level_regex(paren_toks, re.compile(r"\brelative\s+to\b", re.I), maxsplit=1)
+            if len(rel_parts) == 2 and rel_parts[0]:
+                grammar_ctx_vars = tuple(t.val for t in rel_parts[1] if t.kind == "var")
+                paren_toks = rel_parts[0]
         lean_ty, pred_sym, gram_sym, ref_sym = self.resolve_type_phrase(paren_toks, line)
         return _BinderInfo(
             var_name=var_tok.val,
@@ -1212,6 +1420,7 @@ class PropCompiler:
             pred_sym=pred_sym,
             grammar_sym=gram_sym,
             refined_sym=ref_sym,
+            grammar_ctx_vars=grammar_ctx_vars,
         )
 
     def compile_theorem_sentence(
@@ -1223,6 +1432,7 @@ class PropCompiler:
         anchor_id: str,
         prose: str,
         line: int,
+        bullet_token_lists: list[list[Tok]] | None = None,
     ) -> CompiledTheorem:
         """Compile a `.theorem` prose sentence (`For any ...` or `Whenever the preconditions of <algo> hold, ...`)."""
         clean = _strip_outer_punctuation(tokens)
@@ -1244,6 +1454,7 @@ class PropCompiler:
                 anchor_id=anchor_id,
                 prose=prose,
                 line=line,
+                bullet_token_lists=bullet_token_lists,
             )
 
         # Form B (General FOL): `For any <binders> [such that <hyp>], <prop>`
@@ -1255,6 +1466,7 @@ class PropCompiler:
                 anchor_id=anchor_id,
                 prose=prose,
                 line=line,
+                bullet_token_lists=bullet_token_lists,
             )
 
         raise CompileError(
@@ -1274,13 +1486,13 @@ class PropCompiler:
         anchor_id: str,
         prose: str,
         line: int,
+        bullet_token_lists: list[list[Tok]] | None = None,
     ) -> CompiledTheorem:
         # Strip leading `For any` / `For all`
         rest = [Tok("text", re.sub(r"^for\s+(?:any|all)\b\s*", "", tokens[0].val, flags=re.I))] + tokens[1:]
-        # Split quantifier prefix from body at the last top-level `,` before the proposition
-        # Find the first comma after the last `<var> (...)` binder group (or `such that ... ,`)
+        # Split quantifier prefix from body at top-level `,`
         comma_parts = _split_top_level_regex(rest, re.compile(r",\s*"))
-        if len(comma_parts) < 2:
+        if len(comma_parts) < 2 and not bullet_token_lists:
             raise CompileError(
                 f"Expected `,` separating `For any ...` binders from proposition: {tokens_to_str(tokens)}",
                 source=self.source,
@@ -1293,29 +1505,49 @@ class PropCompiler:
         body_start_idx = 0
         for idx, part in enumerate(comma_parts):
             p_plain = " ".join(t.val.lower() for t in part if t.kind == "text").strip()
+            part_before_st = _split_top_level_regex(part, re.compile(r"\bsuch\s+that\b", re.I), maxsplit=1)[0]
+            p_st_plain = " ".join(t.val.lower() for t in part_before_st if t.kind == "text").strip()
             has_binder = (
-                any(t.kind == "var" for t in part)
-                and "(" in p_plain
-                and ")" in p_plain
-                and not re.match(r"^for\s+(?:every|each|all)\b", p_plain)
+                any(t.kind == "var" for t in part_before_st)
+                and "(" in p_st_plain
+                and ")" in p_st_plain
+                and not re.match(r"^(?:for\s+(?:every|each|all)|there\s+exists|let|if)\b", p_st_plain)
             )
-            if idx == 0 or (has_binder and not self._looks_like_clause(part)):
-                # Split `<a> and <b>` inside a single chunk
-                for sub in _split_top_level_regex(part, re.compile(r"\band\b", re.I)):
-                    st_split = _split_top_level_regex(sub, re.compile(r"\bsuch\s+that\b", re.I), maxsplit=1)
-                    if st_split and st_split[0]:
-                        binder_chunks.append(st_split[0])
-                    if len(st_split) == 2 and st_split[1]:
-                        hyp_chunks.append(st_split[1])
+            if idx == 0 or (has_binder and not self._looks_like_clause(part_before_st)):
+                st_split = _split_top_level_regex(part, re.compile(r"\bsuch\s+that\b", re.I), maxsplit=1)
+                for sub in _split_top_level_regex(st_split[0], re.compile(r"\band\b", re.I)):
+                    if sub:
+                        binder_chunks.append(sub)
+                if len(st_split) == 2 and st_split[1]:
+                    hyp_chunks.append(st_split[1])
                 body_start_idx = idx + 1
             elif re.match(r"^(?:and\s+)?such\s+that\b", p_plain):
                 stripped_h = [Tok("text", re.sub(r"^(?:and\s+)?such\s+that\b\s*", "", part[0].val, flags=re.I))] + part[1:]
                 hyp_chunks.append(stripped_h)
                 body_start_idx = idx + 1
+            elif (
+                hyp_chunks
+                and re.match(r"^then\b", p_plain)
+                and re.match(
+                    r"^if\b",
+                    " ".join(t.val.lower() for t in hyp_chunks[-1] if t.kind == "text").strip(),
+                )
+            ):
+                prev_h = hyp_chunks[-1]
+                if prev_h and prev_h[-1].kind == "text":
+                    prev_h[-1] = Tok("text", prev_h[-1].val + ", ")
+                else:
+                    prev_h.append(Tok("text", ", "))
+                for tok in part:
+                    if tok.kind == "text" and prev_h and prev_h[-1].kind == "text":
+                        prev_h[-1] = Tok("text", prev_h[-1].val + tok.val)
+                    else:
+                        prev_h.append(tok)
+                body_start_idx = idx + 1
             else:
                 break
 
-        if not binder_chunks or body_start_idx >= len(comma_parts):
+        if not binder_chunks or (body_start_idx >= len(comma_parts) and not bullet_token_lists):
             raise CompileError(
                 f"Could not separate `For any` binders from proposition body: {tokens_to_str(tokens)}",
                 source=self.source,
@@ -1335,18 +1567,34 @@ class PropCompiler:
                 else:
                     body_toks.append(tok)
 
-        # Inspect which refined types are directly expected by callees in `body_toks` (parameter-driven choice!)
+        # Inspect which refined types or `has_inv_witness` state machines are called in the theorem body/hyps
         callees_in_body: list[Symbol] = []
-        for t in body_toks:
-            if t.kind == "ref":
-                sym = self.registry.resolve_token(t, line, required=False)
-                if sym is not None and sym.kind in ("algorithm", "state-machine"):
-                    callees_in_body.append(sym)
+        scan_lists: list[list[Tok]] = [body_toks] + list(hyp_chunks) + list(bullet_token_lists or [])
+        for tok_list in scan_lists:
+            for t in tok_list:
+                if t.kind == "ref":
+                    sym = self.registry.resolve_token(t, line, required=False)
+                    if sym is not None and sym.kind in ("algorithm", "state-machine"):
+                        callees_in_body.append(sym)
 
         env: dict[str, str] = {}
         hyps: dict[str, str] = {}
         type_binders: list[str] = []
         proof_binders: list[str] = []
+
+        # P19: If the theorem calls a compiled state machine with `has_inv_witness=True`, bind `(invariants : <driver>_Invariants)`
+        for callee in callees_in_body:
+            meta = callee.unit_meta or {}
+            if callee.kind == "state-machine" and meta.get("has_inv_witness") is True:
+                driver = str(meta.get("inv_driver_name") or meta.get("driver_base") or f"{callee.local_name}With")
+                bundle = str(meta.get("inv_bundle_name") or f"{driver}_Invariants")
+                if "invariants" not in env:
+                    type_binders.append(f"(invariants : {bundle})")
+                    env["invariants"] = "invariants"
+                    env["_ty_invariants"] = bundle
+                    env["_inv_w_var"] = "invariants"
+                break
+
         parsed_binders: list[_BinderInfo] = []
         for chunk in binder_chunks:
             binfo = self.parse_binder_item(chunk, line)
@@ -1389,7 +1637,12 @@ class PropCompiler:
                 env[f"_ty_{binfo.lean_var}"] = "String"
                 type_binders.append(f"({binfo.lean_var} : String)")
                 hyp_name = f"{binfo.lean_var}Valid"
-                hyp_prop = f"{g_fn} {binfo.lean_var}"
+                if binfo.grammar_ctx_vars:
+                    ctx_args = " ".join(env.get(cv, sanitize_ident(cv)) for cv in binfo.grammar_ctx_vars)
+                    hyp_prop = f"{g_fn} {ctx_args} {binfo.lean_var}"
+                    env[f"_gram_ctx_{binfo.grammar_sym.id}"] = ctx_args
+                else:
+                    hyp_prop = f"{g_fn} {binfo.lean_var}"
                 proof_binders.append(f"({hyp_name} : {hyp_prop})")
                 hyps[f"_gram_{g_fn}:{binfo.lean_var}"] = hyp_name
                 hyps[f"_prop_{hyp_name}"] = hyp_prop
@@ -1408,9 +1661,38 @@ class PropCompiler:
             m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", h_prop.strip())
             if m_inv:
                 hyps[f"_inv_{m_inv.group(1)}:{m_inv.group(2)}"] = h_name
+            m_opt_inv = re.match(r"^Option\.elim\s+([A-Za-z_][A-Za-z0-9_.']*)\s+True\s+([A-Za-z_][A-Za-z0-9_.']*)$", h_prop.strip())
+            if m_opt_inv:
+                hyps[f"_opt_inv_{m_opt_inv.group(2)}:{m_opt_inv.group(1)}"] = h_name
 
         sig_binders = type_binders + proof_binders
-        body_prop = self.compile_prop(body_toks, env, line, hyp_env=hyps)
+        if bullet_token_lists:
+            compiled_bullets = [self.compile_prop(bt, env, line, hyp_env=hyps) for bt in bullet_token_lists]
+            consequent = (
+                compiled_bullets[0]
+                if len(compiled_bullets) == 1
+                else " ∧ ".join(f"({p})" for p in compiled_bullets)
+            )
+            if body_toks:
+                lead_clean = _strip_outer_punctuation(body_toks)
+                lead_plain = " ".join(t.val.lower() for t in lead_clean if t.kind == "text").strip()
+                if re.match(r"^if\b", lead_plain):
+                    cond_toks = list(lead_clean)
+                    cond_toks[0] = Tok("text", re.sub(r"^if\b\s*", "", cond_toks[0].val, flags=re.I))
+                    if cond_toks[-1].kind == "text":
+                        cond_toks[-1] = Tok("text", re.sub(r",?\s*\bthen\s*$", "", cond_toks[-1].val, flags=re.I))
+                    cond_prop = self.compile_prop(_strip_outer_punctuation(cond_toks), env, line, hyp_env=hyps)
+                    body_prop = f"({cond_prop} → {consequent})"
+                else:
+                    raise CompileError(
+                        f"Unsupported lead-in clause before bulleted theorem list: {tokens_to_str(lead_clean)!r}",
+                        source=self.source,
+                        line=line,
+                    )
+            else:
+                body_prop = consequent
+        else:
+            body_prop = self.compile_prop(body_toks, env, line, hyp_env=hyps)
         signature = _unqualify_same_spec_manual(f"{' '.join(sig_binders)} : {body_prop}", self.registry, namespace)
 
         # Record `_WitnessRecord` if this theorem proves `.all <pred> = true` for a single arg
@@ -1443,6 +1725,7 @@ class PropCompiler:
         anchor_id: str,
         prose: str,
         line: int,
+        bullet_token_lists: list[list[Tok]] | None = None,
     ) -> CompiledTheorem:
         """P19: `Whenever the preconditions of <algo> hold, let <var>result</var> be the result of running <algo> [with ...]; <prop>`."""
         comma_parts = _split_top_level_regex(tokens, re.compile(r",\s*"), maxsplit=1)
@@ -1470,10 +1753,23 @@ class PropCompiler:
                 line=line,
             )
         spec_params, ret_ty = _specialize_text_params(algo_ref)
-        binders, arg_names = _binders_without_defaults(spec_params)
+        meta = algo_ref.unit_meta or {}
+        if algo_ref.kind == "state-machine" and meta.get("has_inv_witness") is True:
+            driver = str(meta.get("inv_driver_name") or meta.get("driver_base") or f"{algo_ref.local_name}With")
+            bundle = str(meta.get("inv_bundle_name") or f"{driver}_Invariants")
+            context_names = {p.name for p in algo_ref.context_params}
+            ctx_p = [p for p in spec_params if p.name in context_names]
+            non_ctx_p = [p for p in spec_params if p.name not in context_names]
+            inv_pre_p: list[ParamSpec] = list(meta.get("inv_pre_params") or [])
+            full_params = ctx_p + [ParamSpec(name="invariants", type=bundle)] + non_ctx_p + inv_pre_p
+            fn_name = driver
+        else:
+            full_params = spec_params
+            fn_name = self.registry.ref_for_lean(algo_ref)
+        binders, arg_names = _binders_without_defaults(full_params)
         env: dict[str, str] = {}
         hyps: dict[str, str] = {}
-        for param, clean_name in zip([p for p in spec_params if not p.implicit and not p.instance], arg_names):
+        for param, clean_name in zip([p for p in full_params if not p.implicit and not p.instance], arg_names):
             env[param.name] = clean_name
             env[clean_name] = clean_name
             env[f"_ty_{param.name}"] = param.type
@@ -1491,11 +1787,10 @@ class PropCompiler:
             res_var = next((t for t in let_head if t.kind == "var"), None)
             if res_var is not None:
                 lean_res = sanitize_ident(res_var.val)
-                fn_call = f"({self.registry.ref_for_lean(algo_ref)} {' '.join(arg_names)})" if arg_names else self.registry.ref_for_lean(algo_ref)
+                fn_call = f"({fn_name} {' '.join(arg_names)})" if arg_names else fn_name
                 env[res_var.val] = lean_res
                 env[f"_ty_{res_var.val}"] = ret_ty
                 env[f"_ty_{lean_res}"] = ret_ty
-                meta = algo_ref.unit_meta or {}
                 if meta.get("primary_env_field"):
                     env[f"_sm_env_field_{res_var.val}"] = str(meta["primary_env_field"])
                     if meta.get("primary_env_type"):
@@ -1516,7 +1811,15 @@ class PropCompiler:
                     prose=prose,
                 )
 
-        body_prop = self.compile_prop(tail_toks, env, line, hyp_env=hyps)
+        if bullet_token_lists:
+            compiled_bullets = [self.compile_prop(bt, env, line, hyp_env=hyps) for bt in bullet_token_lists]
+            body_prop = (
+                compiled_bullets[0]
+                if len(compiled_bullets) == 1
+                else " ∧ ".join(f"({p})" for p in compiled_bullets)
+            )
+        else:
+            body_prop = self.compile_prop(tail_toks, env, line, hyp_env=hyps)
         raw_sig = f"{' '.join(binders)} : {body_prop}" if binders else f": {body_prop}"
         signature = _unqualify_same_spec_manual(raw_sig, self.registry, namespace)
         return CompiledTheorem(
@@ -1589,13 +1892,57 @@ def _check_no_descendant_lean_opt_in(
     walk(theorem_el)
 
 
+def _strip_bullet_conjunction_tail(tokens: list[Tok]) -> list[Tok]:
+    """Strip trailing `; and` / `, and` / punctuation from a bulleted conjunct `<li>`."""
+    cleaned = _strip_outer_punctuation(tokens)
+    if cleaned and cleaned[-1].kind == "text":
+        trimmed = re.sub(r"\s*[;,]\s*and\s*$", "", cleaned[-1].val, flags=re.I).strip()
+        if trimmed:
+            cleaned[-1] = Tok("text", trimmed)
+        else:
+            cleaned.pop()
+    return _strip_outer_punctuation(cleaned)
+
+
 def _collect_single_div_item(
     div_el: Element,
     non_theorem_ignored: frozenset[str],
     *,
     source_name: str,
-) -> Element:
-    """Return the sole non-ignored `<p>` or `<li>` item inside a prose `<div class=theorem>` block."""
+) -> tuple[Element, list[Element]]:
+    """Return `(lead_el, bullet_els)` for a prose `<div class=theorem>` block.
+
+    Accepts either a single `<p>` / `<li>` item, OR a single lead-in `<p>` ending in `:`
+    followed immediately by a single `<ul>` of conjunct `<li>` clauses.
+    """
+    direct_blocks = [
+        child
+        for child in div_el.children
+        if isinstance(child, Element)
+        and not (el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored))
+        and child.tag in ("p", "ul", "ol")
+    ]
+    if (
+        len(direct_blocks) == 2
+        and direct_blocks[0].tag == "p"
+        and direct_blocks[1].tag == "ul"
+        and clean_whitespace(el_text(direct_blocks[0], non_theorem_ignored)).endswith(":")
+    ):
+        bullet_lis = [
+            child
+            for child in direct_blocks[1].children
+            if isinstance(child, Element)
+            and child.tag == "li"
+            and not (el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored))
+        ]
+        if not bullet_lis:
+            raise CompileError(
+                "Bulleted `<div class=theorem>` `<ul>` contains no non-ignored `<li>` items.",
+                source=source_name,
+                line=el_line(direct_blocks[1]) or el_line(div_el),
+            )
+        return direct_blocks[0], bullet_lis
+
     items: list[Element] = []
 
     def walk_list(list_el: Element) -> None:
@@ -1632,7 +1979,7 @@ def _collect_single_div_item(
             source=source_name,
             line=el_line(div_el),
         )
-    return items[0]
+    return items[0], []
 
 
 def _extract_theorem_prose(block_el: Element, non_theorem_ignored: frozenset[str]) -> str:
@@ -1724,11 +2071,12 @@ def compile_theorems(
                 prose=block_prose,
             )
         else:
-            target_el = (
-                _collect_single_div_item(theorem_el, non_theorem_ignored, source_name=source_name)
-                if theorem_el.tag == "div"
-                else theorem_el
-            )
+            if theorem_el.tag == "div":
+                target_el, bullet_els = _collect_single_div_item(
+                    theorem_el, non_theorem_ignored, source_name=source_name
+                )
+            else:
+                target_el, bullet_els = theorem_el, []
             tokens = tokenize_inline(target_el, non_theorem_ignored)
             sentences = _split_sentences(tokens)
             if not sentences:
@@ -1744,6 +2092,18 @@ def compile_theorems(
                     source=source_name,
                     line=line,
                 )
+            bullet_token_lists: list[list[Tok]] | None = None
+            if bullet_els:
+                bullet_token_lists = []
+                for bullet_el in bullet_els:
+                    b_toks = _strip_bullet_conjunction_tail(tokenize_inline(bullet_el, non_theorem_ignored))
+                    if not b_toks:
+                        raise CompileError(
+                            "Bulleted `<div class=theorem>` contains an empty `<li>` clause.",
+                            source=source_name,
+                            line=el_line(bullet_el) or line,
+                        )
+                    bullet_token_lists.append(b_toks)
             theorem = prop_compiler.compile_theorem_sentence(
                 sentences[0],
                 namespace=namespace,
@@ -1751,6 +2111,7 @@ def compile_theorems(
                 anchor_id=container_id,
                 prose=block_prose,
                 line=line,
+                bullet_token_lists=bullet_token_lists,
             )
 
         if theorem.name in seen_names:
@@ -1766,7 +2127,7 @@ def compile_theorems(
     for sym in registry.local_symbols.values():
         meta = sym.unit_meta or {}
         if sym.kind == "state-machine" and meta.get("has_inv_witness") is True:
-            driver = str(meta.get("driver_base") or f"{sym.local_name}With")
+            driver = str(meta.get("inv_driver_name") or meta.get("driver_base") or f"{sym.local_name}With")
             auto_name = f"{driver}_state_assertions_hold"
             if auto_name not in seen_names:
                 seen_names[auto_name] = 0

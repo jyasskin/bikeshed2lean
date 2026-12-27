@@ -859,7 +859,7 @@ class ImperativeParser:
         if tokens[0].kind == "ref":
             err_symbol = self._is_error_ref(tokens[0])
             if err_symbol is not None:
-                tail_text = tokens_to_str(tokens[1:]).strip().rstrip(".").strip()
+                tail_text = " ".join(t.val for t in tokens[1:]).strip().rstrip(".").strip()
                 if not self.active_error_type and not re.fullmatch(r"(?:validation\s+)?error", tail_text, re.I):
                     err_symbol = None
                 elif tail_text and not re.fullmatch(r"(?:validation\s+)?error", tail_text, re.I):
@@ -971,7 +971,7 @@ class ImperativeParser:
         for idx, token in enumerate(tokens):
             err_symbol = self._is_error_ref(token)
             if err_symbol is not None:
-                tail_text = tokens_to_str(tokens[idx + 1 :]).strip().rstrip(".").strip()
+                tail_text = " ".join(t.val for t in tokens[idx + 1 :]).strip().rstrip(".").strip()
                 if tail_text and not re.fullmatch(r"(?:validation\s+)?error", tail_text, re.I):
                     raise CompileError(
                         f"Unexpected trailing clause after error `{token.val}`: `{tail_text}`. "

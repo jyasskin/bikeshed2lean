@@ -54,6 +54,8 @@ from b2l import cli as b2l_cli  # noqa: E402
 from b2l.compiler import SpecCompiler, write_or_check  # noqa: E402
 from b2l.dom import CompileError, check_html_reflection_parity, find_all  # noqa: E402
 from b2l.lake import BEGIN_DEPS_MARKER, END_DEPS_MARKER  # noqa: E402
+from b2l.symbols import ParamSpec  # noqa: E402
+from b2l.theorems import compile_theorems  # noqa: E402
 
 
 SYNTH_HEADER_BASE = """\
@@ -7968,6 +7970,274 @@ class TestWave4aFixups(unittest.TestCase):
         self.assertIn("(rem ≠ [])", challenge_lean)
         self.assertIn("∀ tok ∈ finalDst, (tok.toNat) ≥ 0x80", challenge_lean)
         self.assertNotIn("≥ 0x80)) = true", challenge_lean)
+
+    def test_wave3e_compiler_grammar_stmt_expr_fixes(self) -> None:
+        """Wave 3e: manual-alias invariant subject resolution, `the result of` fresh-alloc &
+        value-return mutation gating, linked error tail in `record_error`, manual grammar ref,
+        refined-type `as a(n)`, `that is neither ... nor`, `the value of <var>`, `floor(...)`,
+        transparent `Function.id` possessive, and `satisfy <predicate>`."""
+        bs_source = make_spec(
+            """
+<section lean>
+<h2>Types and Predicates</h2>
+<p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">code point</dfn> is a character.</p>
+<p>A <dfn export id="t-u32" lean-kind="type" lean-manual="UInt32">uint32</dfn> is a 32-bit unsigned integer.</p>
+<p>A <dfn export id="t-id-prop" lean-kind="type" lean-manual="Function.id">identity view</dfn> is a transparent view.</p>
+<p>A <dfn export id="set-hex">hex digit</dfn> is a [=code point=] in the range U+0030 (0) to U+0039 (9), inclusive.</p>
+<p>A <dfn export id="pred-tidy" lean-refined-type="TidyLabel">tidy label</dfn> is a string whose [=code points=] are all [=hex digits=].</p>
+<p>A <dfn export id="pred-nonzero" lean-manual="W3e.isNonZero" lean-params="(n : Nat)" lean-ret="Bool">nonzero check</dfn> holds when <var>n</var> is nonzero.</p>
+<p>A <dfn export id="e-err" lean-kind="enum">validation error</dfn> is "<dfn value for="validation error" id="err-bad-tok"><code>bad-token</code></dfn>".</p>
+<p>A <dfn export id="t-widget" lean-kind="struct">widget</dfn> has:</p>
+<dl>
+  <dt><dfn export for="widget" id="f-widget-tag">tag</dfn></dt>
+  <dd><p>A string, initially the empty string.</p></dd>
+  <dt><dfn export for="widget" id="f-widget-code">code</dfn></dt>
+  <dd><p>A [=uint32=], initially 0.</p></dd>
+</dl>
+<p>An <dfn export id="t-anchor-widget" lean-kind="type" lean-manual="W3e.Widget">anchor widget</dfn> is a [=widget=] used as an anchor.</p>
+
+<p class=invariant id="inv-widget-tag">Given <var>widget</var> (a [=widget=]), <var>widget</var>'s [=widget/tag=] is non-empty.</p>
+<p>A [=widget=]'s <dfn lean-invariant for="widget" id="inv-widget-group">invariants</dfn> are:</p>
+<ul>
+  <li><a href="#inv-widget-tag">non-empty tag</a></li>
+</ul>
+<p>An [=anchor widget=]'s <dfn lean-invariant for="anchor widget" lean-name="AnchorWidgetInvariant" id="inv-anchor-group">invariants</dfn> are:</p>
+<ul>
+  <li><a for="widget">invariants</a></li>
+</ul>
+</section>
+
+<section lean lean-kind="grammar">
+<h2>Grammar</h2>
+<p>A <dfn export id="g-leaf" lean-kind="grammar" lean-manual="W3e.ValidLeafString">valid leaf string</dfn> is a leaf.</p>
+<p>A <dfn export id="g-box">valid box string</dfn> is a [=valid leaf string=] followed by U+003A (:).</p>
+</section>
+
+<section lean>
+<h2>Algorithms</h2>
+<p>To <dfn export id="op-make-copy" lean-manual="W3e.makeCopy" lean-params="(w : Widget)" lean-ret="Widget">make copy</dfn> of <var>w</var> (a [=widget=]): return a copy.</p>
+
+<div algorithm>
+<p>To <dfn export id="op-process-widget">process widget</dfn> <var>w</var> (a [=widget=]), run these steps. They return a [=widget=].</p>
+<ol>
+  <li><p>Let <var>copy</var> be the result of [=make copy=] on <var>w</var>.</p></li>
+  <li><p>Set <var>copy</var>'s [=widget/tag=] to "<code>ok</code>".</p></li>
+  <li><p>Return <var>copy</var>.</p></li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-check-label">check label</dfn> <var>input</var> (a string), run these steps. They return failure or a [=tidy label=].</p>
+<ol>
+  <li><p>If <var>input</var>'s [=identity view=] contains a [=code point=] that is neither a [=hex digit=] nor U+003A (:), then <a value for="validation error">bad-token</a> [=validation error=] and return failure.</p></li>
+  <li><p>Return <var>input</var> as a [=tidy label=].</p></li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-shift-code">shift code</dfn> <var>code</var> (a [=uint32=]), run these steps. They return a nonnegative integer.</p>
+<ol>
+  <li><p>Let <var>n</var> be the value of <var>code</var>.</p></li>
+  <li><p>Set <var>n</var> to floor(<var>n</var> / 256).</p></li>
+  <li><p>Return <var>n</var>.</p></li>
+</ol>
+</div>
+
+<p class=theorem id="thm-pred-satisfy" lean-name="shiftCode_satisfies_check">For any <var>code</var> (a [=uint32=]), the result of [=shift code=] on <var>code</var> satisfies [=nonzero check=] or the result of [=shift code=] on <var>code</var> does not satisfy [=nonzero check=].</p>
+</section>
+""",
+            shortname="w3e-core",
+            extra_meta="Lean-Namespace: W3e\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w3e-core.bs")
+        try:
+            lean_code, _ = compiler.compile()
+            challenge_lean = compiler.render_challenge()
+        finally:
+            compiler.close()
+
+        # 1. `_resolve_for_subject` chased `anchor widget` (`lean-manual="W3e.Widget"`) to local `Widget`.
+        self.assertIn("def AnchorWidgetInvariant (record : Widget) : Prop :=", lean_code)
+        # 2. `Let copy be the result of makeCopy w` did not trip undeclared-mutation check.
+        self.assertIn("def processWidget (w : Widget) : Widget :=", lean_code)
+        # 3. Linked `<a>bad-token</a> <a>validation error</a>` compiled to `recordError .badToken`.
+        self.assertIn("recordError .badToken", lean_code)
+        # 4. `manual_ref` in grammar rule emitted `W3e.ValidLeafString`.
+        self.assertIn("def ValidBoxString (input : String) : Prop :=", lean_code)
+        self.assertIn("W3e.ValidLeafString", lean_code)
+        # 5. `that is neither <A> nor <B>`, transparent `Function.id` possessive, and `as a <refined-type>`.
+        self.assertIn("!(isHexDigit char) && char != ':'", lean_code)
+        self.assertNotIn("Function.id", lean_code)
+        self.assertIn("(TidyLabel.mk input", lean_code)
+        # 6. `the value of <code>` -> `(code.toNat)` and `floor(n / 256)` -> `(n / 256)`.
+        self.assertIn("let n := (code.toNat)", lean_code)
+        self.assertIn("(n / 256)", lean_code)
+        # 7. `<lhs> [does not] satisfy <predicate>`.
+        self.assertIn("isNonZero (shiftCode code) = true", challenge_lean)
+        self.assertIn("isNonZero (shiftCode code) = false", challenge_lean)
+
+    def test_wave3e_prop_compiler_outcomes_bullets_sm_and_types(self) -> None:
+        """Wave 3e: parser outcome clauses, bulleted `<div class=theorem>`, state-machine
+        `For any` calls with `has_inv_witness` & `_project_invariant_hyp`, `relative to <base>`
+        grammar binders & `ParseTree` threading, and `a <T1> or a <T2>` -> `Sum T1 T2`."""
+        bs_source = make_spec(
+            """
+<section lean>
+<h2>Types, Invariants, and Grammars</h2>
+<p>A <dfn export id="t-widget" lean-kind="struct">widget</dfn> has:</p>
+<dl>
+  <dt><dfn export for="widget" id="f-widget-tag">tag</dfn></dt>
+  <dd><p>A string, initially the empty string.</p></dd>
+</dl>
+<p>A <dfn export id="t-badge" lean-kind="struct">badge</dfn> has:</p>
+<dl>
+  <dt><dfn export for="badge" id="f-badge-id">id</dfn></dt>
+  <dd><p>A nonnegative integer, initially 0.</p></dd>
+</dl>
+<p>An <dfn export id="t-anchor" lean-kind="type" lean-manual="W3eProp.Widget">anchor</dfn> is a [=widget=].</p>
+<p>A <dfn export id="e-err" lean-kind="enum">parse error</dfn> is "<dfn value for="parse error" id="err-bad"><code>bad-input</code></dfn>".</p>
+<p class=invariant id="inv-w-tag">Given <var>widget</var> (a [=widget=]), <var>widget</var>'s [=widget/tag=] is non-empty.</p>
+<p>A [=widget=]'s <dfn lean-invariant for="widget" lean-name="Widget.Invariant" id="inv-w-group">invariants</dfn> are:</p>
+<ul>
+  <li><a href="#inv-w-tag">non-empty tag</a></li>
+</ul>
+<p class=invariant id="inv-a-extra">Given <var>anchor</var> (an [=anchor=]), <var>anchor</var>'s [=widget/tag=] is not "<code>x</code>".</p>
+<p>An [=anchor=]'s <dfn lean-invariant for="anchor" lean-name="AnchorInvariant" id="inv-a-group">invariants</dfn> are:</p>
+<ul>
+  <li><a for="widget">invariants</a></li>
+  <li><a href="#inv-a-extra">not x</a></li>
+</ul>
+</section>
+
+<section lean lean-kind="grammar">
+<h2>Grammar</h2>
+<p>A <dfn export id="g-rel" lean-context-params="(base : Option Widget)">valid relative string</dfn> is U+0061 (a).</p>
+</section>
+
+<section lean>
+<h2>Parsers and Theorems</h2>
+<p>To <dfn export id="op-parse-widget" lean-effect="parse" lean-manual="W3eProp.parseWidget" lean-params="(input : String) (flag : Bool)" lean-ret="ParseOutcome ParseError Widget">parse widget</dfn> <var>input</var> (a string) and <var>flag</var> (a boolean): parse it.</p>
+<p>To <dfn export id="op-format-either" lean-manual="W3eProp.formatEither" lean-params="(item : Sum Widget Badge)" lean-ret="String">format either</dfn> <var>item</var> (a [=widget=] or a [=badge=]): format it.</p>
+<p>To <dfn export id="op-sm-parse" lean-kind="state-machine" lean-manual="W3eProp.smParse" lean-params="(input : String) (base : Option Widget)" lean-ret="Bikeshed2Lean.StateMachineResult ParseError Widget">sm parse</dfn> <var>input</var> (a string) and <var>base</var> (null or a [=widget=]): run state machine.</p>
+
+<p class=theorem id="thm-parse-outcome-ok" lean-name="parseWidget_zero_errors">For any <var>input</var> (a string) and <var>flag</var> (a boolean), running [=parse widget=] on <var>input</var> and <var>flag</var> succeeds with no [=parse errors=] if and only if <var>input</var> is non-empty.</p>
+
+<div class=theorem id="thm-bulleted-valid" lean lean-name="parseWidget_valid">
+ <p>For any <var>input</var> (a string), <var>flag</var> (a boolean), and <var>widget</var> (a [=widget=]), if running [=parse widget=] on <var>input</var> and <var>flag</var> returns <var>widget</var> (with or without [=parse errors=]), then:</p>
+ <ul class=brief>
+  <li><p><var>widget</var> satisfies the <a for="widget">invariants</a>; and</p></li>
+  <li><p>if <var>flag</var> is true, then <var>widget</var>'s [=widget/tag=] is non-empty.</p></li>
+ </ul>
+</div>
+
+<p class=theorem id="thm-rel-unique" lean-name="validRelativeString_has_unique_parse_tree">For any <var>base</var> (null or a [=widget=]) and <var>input</var> (a [=valid relative string=] relative to <var>base</var>), there exists a unique <var>tree</var> (a parse tree of a [=valid relative string=]) such that <var>tree</var> renders to <var>input</var>.</p>
+
+<p class=theorem id="thm-sum-type" lean-name="formatEither_nonempty">For any <var>item</var> (a [=widget=] or a [=badge=]), the result of [=format either=] on <var>item</var> is non-empty.</p>
+
+<p class=theorem id="thm-sm-preserves" lean-name="smParse_preserves_anchor">For any <var>input</var> (a string), <var>base</var> (null or a [=widget=]), and <var>out</var> (a [=widget=]) such that if <var>base</var> is non-null, then <var>base</var> satisfies the <a for="anchor">invariants</a>, if running [=sm parse=] on <var>input</var> and <var>base</var> returns <var>out</var> (with or without [=parse errors=]), then <var>out</var> satisfies the <a for="anchor">invariants</a>.</p>
+</section>
+""",
+            shortname="w3e-prop",
+            extra_meta="Lean-Namespace: W3eProp\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w3e-prop.bs")
+        try:
+            # Compile declarations first, then attach `has_inv_witness` metadata on `op-sm-parse`
+            # (simulating a compiled invariant-carrying state machine) before rendering challenges.
+            compiler.compile()
+            sm_sym = compiler.registry.local_symbols["op-sm-parse"]
+            sm_sym.unit_meta = {
+                "has_inv_witness": True,
+                "inv_driver_name": "smParseWith",
+                "inv_bundle_name": "smParseWith_Invariants",
+                "primary_env_field": "widget",
+                "inv_pre_params": [
+                    ParamSpec(name="baseValid", type="Option.elim base True Widget.Invariant"),
+                ],
+            }
+            compiler.compiled_theorems = compile_theorems(
+                compiler.loaded.root,
+                compiler.registry,
+                compiler.ignored,
+                source_name="w3e-prop.bs",
+                namespace="W3eProp",
+            )
+            challenge_lean = compiler.render_challenge()
+        finally:
+            compiler.close()
+
+        # 1. Parser outcome `succeeds with no <error-ref>`.
+        self.assertIn(
+            "((∃ parsed, parseWidget input flag = ⟨some parsed, []⟩)) ↔ (input ≠ \"\")",
+            challenge_lean,
+        )
+        # 2. Bulleted `<div class=theorem>` + `returns <var> (with or without <error-ref>)`.
+        self.assertIn(
+            "((∃ errors, parseWidget input flag = ⟨some widget, errors⟩) → (Widget.Invariant widget) ∧ ((flag = true → widget.tag ≠ \"\")))",
+            challenge_lean,
+        )
+        # 3. `a <G> relative to <base>` + `ParseTree` context threading.
+        self.assertIn(
+            "public theorem validRelativeString_has_unique_parse_tree (base : Option Widget) (input : String) (inputValid : ValidRelativeString base input) : ∃! (tree : ValidRelativeParseTree base), tree.render = input := by",
+            challenge_lean,
+        )
+        # 4. `a <T1> or a <T2>` -> `Sum T1 T2`.
+        self.assertIn(
+            "public theorem formatEither_nonempty (item : Sum Widget Badge) : (formatEither item) ≠ \"\" := by",
+            challenge_lean,
+        )
+        # 5. State-machine `For any` call: `(invariants : smParseWith_Invariants)`,
+        #    `StateMachineResult.toParseOutcome (·.widget)`, and `AnchorInvariant -> Widget.Invariant` `.1` projection.
+        self.assertIn("(invariants : smParseWith_Invariants)", challenge_lean)
+        self.assertIn(
+            "Bikeshed2Lean.StateMachineResult.toParseOutcome (·.widget) (smParseWith invariants input base (match base, precondition with | none, _ => trivial | some _, hv => hv.1))",
+            challenge_lean,
+        )
+
+    def test_wave3e_bulleted_theorem_fail_closed(self) -> None:
+        """Negative tests: `<div class=theorem>` must fail closed on 2 independent `<p>` blocks
+        and on any descendant `lean` opt-in attribute inside `<ul><li>`."""
+        bs_two_p = make_spec(
+            """
+<section lean>
+<div class=theorem id="thm-two-p" lean lean-name="bad_two_p">
+ <p>For any <var>x</var> (a string), <var>x</var> = <var>x</var>.</p>
+ <p>For any <var>y</var> (a string), <var>y</var> = <var>y</var>.</p>
+</div>
+</section>
+""",
+            shortname="w3e-neg1",
+            extra_meta="Lean-Namespace: W3eNeg1\n",
+        )
+        compiler1 = SpecCompiler(content=bs_two_p, source_name="w3e-neg1.bs")
+        try:
+            with self.assertRaises(CompileError) as ctx1:
+                compiler1.compile()
+            self.assertIn("must contain a single `<p>` or `<li>` item", str(ctx1.exception))
+        finally:
+            compiler1.close()
+
+        bs_nested_lean = make_spec(
+            """
+<section lean>
+<div class=theorem id="thm-nested-lean" lean lean-name="bad_nested_lean">
+ <p>For any <var>x</var> (a string):</p>
+ <ul class=brief>
+  <li lean><p><var>x</var> = <var>x</var>.</p></li>
+ </ul>
+</div>
+</section>
+""",
+            shortname="w3e-neg2",
+            extra_meta="Lean-Namespace: W3eNeg2\n",
+        )
+        with self.assertRaises(CompileError) as ctx2:
+            compiler2 = SpecCompiler(content=bs_nested_lean, source_name="w3e-neg2.bs")
+            try:
+                compiler2.compile()
+            finally:
+                compiler2.close()
+        self.assertIn("Lean opt-in attributes are not allowed on descendants", str(ctx2.exception))
 
 
 if __name__ == "__main__":
