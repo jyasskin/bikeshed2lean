@@ -1018,6 +1018,18 @@ class GrammarCompiler:
             for param in manual_sym.params[:-1]:
                 if not param.implicit and not param.instance and not is_proof_param(param) and param.name in cur_context_names and param.name not in args:
                     args.append(param.name)
+            explicit_param_list = [
+                param for param in manual_sym.params if not param.implicit and not param.instance and not is_proof_param(param)
+            ]
+            last_type = explicit_param_list[-1].type if explicit_param_list else ""
+            ref_symbol = self.registry.find_refined_type(last_type) if last_type else None
+            if ref_symbol is not None and (ref_symbol.refined_base or "String") == "String":
+                if manual_sym.return_type == "Bool" or manual_sym.kind == "predicate":
+                    return f"{self._call_bool_pred(manual_sym, s_var, args)} = true"
+                fn = self.registry.ref_for_lean(manual_sym)
+                refined_pred = self.registry.ref_for_lean(ref_symbol)
+                call_args = " ".join(args + [f"⟨{s_var}, isValid⟩"])
+                return f"(if isValid : {refined_pred} ({s_var}) = true then {fn} {call_args} else False)"
             fn = self.registry.ref_for_lean(manual_sym)
             return f"{fn} " + " ".join(args + [s_var]) if args else f"{fn} {s_var}"
         if k == "num_range":

@@ -25,6 +25,8 @@ instance : Inhabited DocRoute := ⟨.list []⟩
 
 instance : Coe String DocRoute := ⟨DocRoute.raw⟩
 
+instance : Coe (List String) DocRoute := ⟨DocRoute.list⟩
+
 def DocRoute.isRaw : DocRoute → Bool
   | .raw _ => true
   | _ => false

@@ -1031,6 +1031,16 @@ class PropCompiler:
         if rhs_ty:
             inner_env[f"_ty_{lhs_var.val}"] = rhs_ty
             inner_env[f"_ty_{lean_x}"] = rhs_ty
+        for tok in rhs_toks:
+            if tok.kind == "ref":
+                rsym = self.registry.resolve_token(tok, line, required=False)
+                if rsym is not None and (rsym.kind == "state-machine" or rsym.effect == "state-machine"):
+                    sm_meta = rsym.unit_meta or {}
+                    if sm_meta.get("primary_env_field"):
+                        inner_env[f"_sm_env_field_{lhs_var.val}"] = str(sm_meta["primary_env_field"])
+                        if sm_meta.get("primary_env_type"):
+                            inner_env[f"_sm_env_type_{lhs_var.val}"] = str(sm_meta["primary_env_type"])
+                    break
 
         if updating_pairs:
             binders = [lean_x]
@@ -1288,13 +1298,13 @@ class PropCompiler:
                         val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) or self.registry.find_wrapper_type(lhs_ty)) else lhs_expr
                         call = f"{g_fn} {arg_str} {val_e}" if arg_str else f"{g_fn} {val_e}"
                         return f"¬({call})" if neg else call
-                    if r_sym.kind in ("predicate", "set"):
-                        p_fn = self.registry.ref_for_lean(r_sym)
-                        val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) and _pred_carrier_type(r_sym) == "String") else lhs_expr
-                        want = "false" if neg else "true"
-                        return f"{p_fn} {val_e} = {want}"
                     sv = self.registry.sum_variant_by_ref_id.get(r_sym.id)
-                    if sv is not None:
+                    lhs_base_ty = lhs_ty[len("Option ") :].strip() if lhs_ty.startswith("Option ") else lhs_ty
+                    lhs_sum = self.registry.find_sum_type(lhs_base_ty) if lhs_base_ty else None
+                    if sv is not None and (
+                        r_sym.kind not in ("predicate", "set")
+                        or (lhs_sum is not None and lhs_sum.local_name == sv[0].local_name)
+                    ):
                         parent_sum, cspec = sv
                         if lhs_ty.startswith("Option "):
                             inner_pat = f"(.{cspec.ctor} _)" if cspec.payload_type else f".{cspec.ctor}"
@@ -1307,6 +1317,11 @@ class PropCompiler:
                         pat = f".{cspec.ctor} _" if cspec.payload_type else f".{cspec.ctor}"
                         yes_p, no_p = ("False", "True") if neg else ("True", "False")
                         return f"(match {lhs_expr} with | {pat} => {yes_p} | _ => {no_p})"
+                    if r_sym.kind in ("predicate", "set"):
+                        p_fn = self.registry.ref_for_lean(r_sym)
+                        val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) and _pred_carrier_type(r_sym) == "String") else lhs_expr
+                        want = "false" if neg else "true"
+                        return f"{p_fn} {val_e} = {want}"
 
             # Two-ref RHS: `<lower-fn> <grammar-ref>` (e.g. `is a lowercase valid tag string`)
             if len(rhs_refs) == 2:
@@ -1347,6 +1362,15 @@ class PropCompiler:
                                 lhs_toks_pred.pop()
                     if lhs_toks_pred:
                         lhs_e = _strip_outer_parens(self._compile_expr_with_witnesses(lhs_toks_pred, env, line, hyp_env=hyps))
+                        non_empty_lhs = [t for t in lhs_toks_pred if t.kind != "text" or t.val.strip()]
+                        if (
+                            len(non_empty_lhs) == 1
+                            and non_empty_lhs[0].kind == "var"
+                            and not (non_proof and "StateMachineResult" in non_proof[0].type)
+                        ):
+                            sm_field = env.get(f"_sm_env_field_{non_empty_lhs[0].val}")
+                            if sm_field:
+                                lhs_e = f"{lhs_e}.env.{sm_field}"
                         lhs_arg = f"({lhs_e})" if " " in lhs_e else lhs_e
                         return f"{self.registry.ref_for_lean(r_sym)} {lhs_arg} = {want_bool}"
 

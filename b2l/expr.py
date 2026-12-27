@@ -152,12 +152,64 @@ class ExprCompiler:
                 return parts[1].strip()
         return ""
 
+    @staticmethod
+    def _split_sum_type(lean_type: str) -> tuple[str, str] | None:
+        """Split `Sum TypeA TypeB` into `(TypeA, TypeB)`, respecting nested parentheses."""
+        s = lean_type.strip()
+        if s.startswith("(") and s.endswith(")"):
+            s = s[1:-1].strip()
+        if not s.startswith("Sum "):
+            return None
+        rest = s[4:].strip()
+        parts: list[str] = []
+        cur: list[str] = []
+        depth = 0
+        for ch in rest:
+            if ch == "(":
+                depth += 1
+                cur.append(ch)
+            elif ch == ")":
+                depth = max(0, depth - 1)
+                cur.append(ch)
+            elif ch.isspace() and depth == 0:
+                if cur:
+                    part = "".join(cur).strip()
+                    if part.startswith("(") and part.endswith(")"):
+                        part = part[1:-1].strip()
+                    parts.append(part)
+                    cur = []
+            else:
+                cur.append(ch)
+        if cur:
+            part = "".join(cur).strip()
+            if part.startswith("(") and part.endswith(")"):
+                part = part[1:-1].strip()
+            parts.append(part)
+        if len(parts) == 2:
+            return parts[0], parts[1]
+        return None
+
+    def _coerce_call_arg_basic(self, arg_expr: str, arg_type: str, exp_type: str) -> tuple[str, str]:
+        """Coerce `UIntN -> Nat` and `TypeA/TypeB -> Sum TypeA TypeB` at call sites."""
+        exp_clean = exp_type.strip()
+        arg_clean = arg_type.strip()
+        if exp_clean == "Nat" and uint_bound(arg_clean) is not None:
+            return f"({self._atom_arg(arg_expr)}.toNat)", "Nat"
+        sum_parts = self._split_sum_type(exp_clean)
+        if sum_parts is not None and arg_clean and not arg_clean.startswith("Sum "):
+            type_a, type_b = sum_parts
+            if arg_clean == type_a or arg_clean.split(".")[-1] == type_a.split(".")[-1]:
+                return f"(Sum.inl {self._atom_arg(arg_expr)})", exp_clean
+            if arg_clean == type_b or arg_clean.split(".")[-1] == type_b.split(".")[-1]:
+                return f"(Sum.inr {self._atom_arg(arg_expr)})", exp_clean
+        return arg_expr, arg_type
+
     def _infer_tokens_type(self, tokens: list[Tok], env: dict[str, str], line: int) -> str:
         """Best-effort Lean type inference for an expression token sequence (used for Option/UInt coercions)."""
         clean = [token for token in tokens if token.kind != "text" or token.val.strip(" .")]
         if not clean:
             return ""
-        # Strip leading articles and trailing `, in order`
+        # Strip leading articles and trailing `, in order` / punctuation
         while clean and clean[0].kind == "text":
             char = re.sub(r"^(?:the|a|an)(?:\s+|$)", "", clean[0].val, flags=re.I).strip()
             if char != clean[0].val:
@@ -167,9 +219,9 @@ class ExprCompiler:
                     clean = clean[1:]
             else:
                 break
-        if clean and clean[-1].kind == "text" and re.search(r",?\s*\bin\s+order\.?$", clean[-1].val, flags=re.I):
-            char_ordinal = re.sub(r",?\s*\bin\s+order\.?$", "", clean[-1].val, flags=re.I).strip()
-            clean = clean[:-1] + ([Tok("text", char_ordinal)] if char_ordinal else [])
+        if clean and clean[-1].kind == "text":
+            trimmed_tail = re.sub(r",?\s*\bin\s+order\.?$", "", clean[-1].val, flags=re.I).rstrip(".,").strip()
+            clean = clean[:-1] + ([Tok("text", trimmed_tail)] if trimmed_tail else [])
         if (
             len(clean) == 2
             and clean[0].kind == "text"
@@ -182,8 +234,27 @@ class ExprCompiler:
         text = " ".join(token.val.lower() for token in clean if token.kind == "text").strip(" .")
         full_text = " ".join(token.val.lower() for token in clean if token.kind in ("text", "ref")).strip(" .")
 
+        # Inline conditional (`<then> if <cond>; otherwise <else>`): infer branch type (with Sum-narrowing)
+        if "; otherwise" in text and re.search(r"\bif\b", text):
+            for ow_idx, ow_tok in enumerate(clean):
+                if ow_tok.kind == "text":
+                    ow_match = re.search(r";\s*otherwise,?(?:\s+to\b)?(?:\s+|$)", ow_tok.val, flags=re.I)
+                    if ow_match:
+                        else_tail = ow_tok.val[ow_match.end() :].strip()
+                        else_toks = ([Tok("text", else_tail)] if else_tail else []) + clean[ow_idx + 1 :]
+                        if len(else_toks) == 1 and else_toks[0].kind == "var":
+                            sum_parts = self._split_sum_type(self._var_type(else_toks[0].val, env))
+                            if sum_parts is not None:
+                                return sum_parts[1]
+                        if else_toks:
+                            return self._infer_tokens_type(else_toks, env, line)
+                        break
+
         if full_text in ("empty string", "the empty string"):
             return "String"
+        # String/byte concatenation `<e1>, followed by <e2>...` always produces `String` (or `List UInt8`)
+        if "followed by" in text:
+            return "List UInt8" if any(token.kind == "byte" for token in clean) else "String"
         # `... converted to a[n] <type>`
         if "converted to" in full_text:
             after_conv = self._tokens_after_regex(clean, r"\bconverted\s+to\b")
@@ -339,6 +410,11 @@ class ExprCompiler:
             if last_token.kind == "ref":
                 ref_symbol = self.registry.resolve_token(last_token, line, required=False)
                 if ref_symbol is not None:
+                    if ref_symbol.field_name and clean[0].kind == "var":
+                        obj_e = self._var_expr(clean[0].val, env)
+                        narrowed_ty = env.get(f"_opt_unwrapped_ty_{obj_e}.{ref_symbol.field_name}")
+                        if narrowed_ty:
+                            return narrowed_ty
                     return ref_symbol.return_type or ref_symbol.type
                 poss_tail = self._tokens_after_regex(clean, r"'s\b")
                 poss_text = " ".join(t.val.lower() for t in poss_tail if t.kind in ("text", "ref")).strip()
@@ -419,7 +495,8 @@ class ExprCompiler:
         if "interpreted as" in full_text and ("decimal" in full_text or "hexadecimal" in full_text):
             return "Nat"
         if any(token.kind == "text" and re.search(r"[+\u2212\u00d7*/^]", token.val) for token in clean):
-            return "Int" if env.get("_int_arith") == "1" else "Nat"
+            if not any(token.kind == "ref" and self._is_callable_ref(token, line) for token in clean):
+                return "Int" if env.get("_int_arith") == "1" else "Nat"
         # Call expression (at index 0 or after `result of [running [the]]` / `running [the]`)
         # Also support `[result of] running <owner>'s <member-ref> on <args...>`
         pos_call = self._match_member_call_prefix(clean, line)
@@ -708,7 +785,9 @@ class ExprCompiler:
                     second_head = token.val[match.end() :].strip()
                     a_tokens = tokens[:idx] + ([Tok("text", first_tail)] if first_tail else [])
                     b_tokens = ([Tok("text", second_head)] if second_head else []) + tokens[idx + 1 :]
-                    return f"{self._paren(self.compile_condition_tokens(a_tokens, env, line))} && {self._paren(self.compile_condition_tokens(b_tokens, env, line))}"
+                    conj_env = dict(env)
+                    conj_env["_in_bool_conj"] = "1"
+                    return f"{self._paren(self.compile_condition_tokens(a_tokens, conj_env, line))} && {self._paren(self.compile_condition_tokens(b_tokens, conj_env, line))}"
 
         # `neither A[, ] nor B`
         if tokens and tokens[0].kind == "text" and re.match(r"^neither(?:\s|$)", tokens[0].val, flags=re.I):
@@ -731,7 +810,9 @@ class ExprCompiler:
         # 1. Comma-separated conjunctions (`A, B, and C` / `A, and B`)
         conj_clauses = self._split_comma_and_clauses(tokens)
         if len(conj_clauses) > 1:
-            return " && ".join(self._paren(self.compile_condition_tokens(part, env, line)) for part in conj_clauses)
+            conj_env = dict(env)
+            conj_env["_in_bool_conj"] = "1"
+            return " && ".join(self._paren(self.compile_condition_tokens(part, conj_env, line)) for part in conj_clauses)
 
         # 2. Comma-separated disjunctions (`A, or B and C`)
         disj_clauses = self._split_top_conj_disj(tokens, "or", require_comma=True)
@@ -746,11 +827,42 @@ class ExprCompiler:
         # 4. Bare `and`
         conjuncts = self._split_top_conj_disj(tokens, "and")
         if len(conjuncts) > 1:
-            return " && ".join(self._paren(self.compile_condition_tokens(part, env, line)) for part in conjuncts)
+            conj_env = dict(env)
+            conj_env["_in_bool_conj"] = "1"
+            return " && ".join(self._paren(self.compile_condition_tokens(part, conj_env, line)) for part in conjuncts)
 
         return self._compile_atomic_cond(tokens, env, line)
 
     def _compile_atomic_cond(self, tokens: list[Tok], env: dict[str, str], line: int) -> str:
+        # Inside compound `&&` conditions, short-circuit hypotheses are not in scope for `False.elim`,
+        # so wrap list-variant projections of a sum-typed field in a total `match ... | _ => false`.
+        if env.get("_in_bool_conj") == "1":
+            for idx in range(len(tokens) - 2):
+                if (
+                    tokens[idx].kind == "var"
+                    and tokens[idx + 1].kind == "text"
+                    and tokens[idx + 1].val.lstrip().startswith("'s")
+                    and tokens[idx + 2].kind == "ref"
+                ):
+                    f_sym = self.registry.resolve_token(tokens[idx + 2], line, required=False)
+                    if f_sym is not None and f_sym.field_name:
+                        f_type = f_sym.type or f_sym.return_type
+                        sum_sym = self.registry.find_sum_type(f_type)
+                        if sum_sym is not None and sum_sym.ctors:
+                            list_ctor = next((c for c in sum_sym.ctors if c.is_list), None)
+                            if list_ctor is not None:
+                                obj_e = self._var_expr(tokens[idx].val, env)
+                                obj_ty = self._var_type(tokens[idx].val, env)
+                                eff_obj = f"({obj_e}.getD default)" if obj_ty.startswith("Option ") else obj_e
+                                field_expr = f"{eff_obj}.{f_sym.field_name}"
+                                if f"_sum_list_{field_expr}" not in env and idx + 3 < len(tokens):
+                                    nxt = tokens[idx + 3]
+                                    if nxt.kind == "text" and (nxt.val.lstrip().startswith("[") or nxt.val.lstrip().startswith("'s")):
+                                        narrowed_env = dict(env)
+                                        narrowed_env.pop("_in_bool_conj", None)
+                                        narrowed_env[f"_sum_list_{field_expr}"] = "items"
+                                        inner_cond = self._compile_atomic_cond(tokens, narrowed_env, line)
+                                        return f"(match {field_expr} with | .{list_ctor.ctor} items => {inner_cond} | _ => false)"
         text = " ".join(token.val.lower() for token in tokens if token.kind in ("text", "ref")).strip(" .")
         text_only = " ".join(token.val.lower() for token in tokens if token.kind == "text").strip(" .")
 
@@ -1792,7 +1904,7 @@ class ExprCompiler:
                 else:
                     tokens.pop(0)
         if tokens and tokens[-1].kind == "text":
-            tokens[-1].val = re.sub(r",?\s*\bin\s+order\.?$", "", tokens[-1].val, flags=re.I).rstrip(".").strip()
+            tokens[-1].val = re.sub(r",?\s*\bin\s+order\.?$", "", tokens[-1].val, flags=re.I).rstrip(".,").strip()
             if not tokens[-1].val:
                 tokens.pop()
         if (
@@ -1885,6 +1997,8 @@ class ExprCompiler:
                     sl_map, _ = extract_text_typeclasses(member_symbol.params)
                     context_names = {context_param.name for context_param in member_symbol.context_params}
                     explicit_param_list = [param for param in explicit_params(member_symbol.params) if not is_proof_param(param) and param.name not in context_names]
+                    if explicit_param_list:
+                        base_expr, base_type = self._coerce_call_arg_basic(base_expr, base_type, explicit_param_list[0].type)
                     if explicit_param_list and explicit_param_list[0].type.strip() in sl_map:
                         if self.registry.find_refined_type(base_type) is None:
                             ref_hyp = env.get(f"_refined_hyp_{base_expr}")
@@ -1946,9 +2060,16 @@ class ExprCompiler:
                         return f"({target_symbol.member_of}.{target_symbol.ctor} ({base_expr}))"
                     if target_symbol.refined_type is not None:
                         rname = self.registry.ref_for_lean_refined(target_symbol)
-                        ref_hyp = env.get(f"_refined_hyp_{base_expr}") or env.get(f"_nonempty_hyp_{base_expr}")
+                        ref_hyp = env.get(f"_refined_hyp_{base_expr}")
                         if ref_hyp:
                             return f"({rname}.mk {base_expr} {ref_hyp})"
+                        ne_raw = env.get(f"_nonempty_raw_hyp_{base_expr}")
+                        if ne_raw:
+                            pred_fn = self.registry.ref_for_lean(target_symbol)
+                            return f"({rname}.mk {base_expr} (by simpa [{pred_fn}, Bikeshed2Lean.isIdentical, bne_iff_ne] using {ne_raw}))"
+                        ne_hyp = env.get(f"_nonempty_hyp_{base_expr}")
+                        if ne_hyp:
+                            return f"({rname}.mk {base_expr} {ne_hyp})"
                         return f"({rname}.mk {base_expr} (by simp_all))"
                     wname = self.registry.ref_for_lean(target_symbol)
                     nonempty_hyp = env.get(f"_nonempty_hyp_{base_expr}")
@@ -2481,6 +2602,44 @@ class ExprCompiler:
                             and self._var_type(then_tokens[0].val, env).startswith("Option ")
                         ):
                             return f"({self._var_expr(then_tokens[0].val, env)}.getD {self.compile_expr(else_tokens, env, line)})"
+                        # P23: Sum-narrowing (`<v>'s <field> if <v> is a(n) <TypeA>; otherwise <v>` -> `match v with | .inl v => ... | .inr v => ...`).
+                        if (
+                            len(cond_tokens) == 3
+                            and cond_tokens[0].kind == "var"
+                            and cond_tokens[1].kind == "text"
+                            and re.fullmatch(r"is(?:\s+not)?(?:\s+an?)?", cond_tokens[1].val.strip(), flags=re.I)
+                            and cond_tokens[2].kind == "ref"
+                        ):
+                            sum_var = cond_tokens[0].val
+                            sum_parts = self._split_sum_type(self._var_type(sum_var, env))
+                            if sum_parts is not None:
+                                ref_sym = self.registry.resolve_token(cond_tokens[2], line, required=False)
+                                if ref_sym is not None:
+                                    type_a, type_b = sum_parts
+                                    ref_names = {
+                                        self.registry.ref_for_lean(ref_sym),
+                                        ref_sym.local_name,
+                                        ref_sym.refined_type or "",
+                                    }
+                                    negated_sum = "not" in cond_tokens[1].val.lower()
+                                    matches_a = any(n and (n == type_a or n.split(".")[-1] == type_a.split(".")[-1]) for n in ref_names)
+                                    matches_b = any(n and (n == type_b or n.split(".")[-1] == type_b.split(".")[-1]) for n in ref_names)
+                                    if matches_a or matches_b:
+                                        v_expr = self._var_expr(sum_var, env)
+                                        v_ident = sanitize_ident(sum_var)
+                                        inl_env = dict(env)
+                                        inl_env[sum_var] = v_ident
+                                        inl_env[f"_ty_{sum_var}"] = type_a
+                                        inl_env[f"_ty_{v_ident}"] = type_a
+                                        inr_env = dict(env)
+                                        inr_env[sum_var] = v_ident
+                                        inr_env[f"_ty_{sum_var}"] = type_b
+                                        inr_env[f"_ty_{v_ident}"] = type_b
+                                        use_then_for_inl = (matches_a and not negated_sum) or (matches_b and negated_sum)
+                                        inl_toks, inr_toks = (then_tokens, else_tokens) if use_then_for_inl else (else_tokens, then_tokens)
+                                        inl_expr = self.compile_expr(inl_toks, inl_env, line)
+                                        inr_expr = self.compile_expr(inr_toks, inr_env, line)
+                                        return f"(match {v_expr} with | .inl {v_ident} => {inl_expr} | .inr {v_ident} => {inr_expr})"
                         cond_expr = self.compile_condition_tokens(cond_tokens, env, line)
                         then_expr = self.compile_expr(then_tokens, env, line)
                         else_expr = self.compile_expr(else_tokens, env, line)
@@ -2600,6 +2759,11 @@ class ExprCompiler:
                     expr = self.compile_expr(segment, env, line)
                     if lean_type == "Char":
                         parts.append(f"(String.singleton {expr})")
+                    elif lean_type and self.registry.find_refined_type(lean_type) is not None:
+                        parts.append(expr if expr.endswith(".val") else f"{self._atom_arg(expr)}.val")
+                    elif lean_type and (wrapper_sym := self.registry.find_wrapper_type(lean_type)) is not None:
+                        suffix = ".val.val" if (wrapper_sym.refined_base and self.registry.find_refined_type(wrapper_sym.refined_base) is not None) else ".val"
+                        parts.append(expr if expr.endswith(suffix) else f"{self._atom_arg(expr)}{suffix}")
                     else:
                         parts.append(expr)
         return "(" + " ++ ".join(parts) + ")"
@@ -2619,6 +2783,8 @@ class ExprCompiler:
                 if "×" in seq_type:
                     # Lean 1-based product projections (`.1`, `.2`, ...) for 0-based spec tuple indexing
                     return f"({seq_expr}.{int(idx_s) + 1})"
+                if seq_like_elem_type(seq_type, self.registry) is not None:
+                    return f"((Bikeshed2Lean.SeqLike.toList {self._atom_arg(seq_expr)})[{idx_s}]!)"
                 return f"({seq_expr}.toList[{idx_s}]!)" if seq_type == "String" else f"({seq_expr}[{idx_s}]!)"
             return None
         # Check no `]` appears before the last token (otherwise it's `a[i] + b[j]`!)
@@ -2839,12 +3005,16 @@ class ExprCompiler:
                 if ref_symbol.kind == "type" and f"_payload_{obj_expr}" in env:
                     return env[f"_payload_{obj_expr}"], env.get(f"_payload_ty_{obj_expr}", "")
                 if ref_symbol.field_name:
-                    return f"{eff_expr}.{ref_symbol.field_name}", (ref_symbol.type or ref_symbol.return_type)
+                    field_expr = f"{eff_expr}.{ref_symbol.field_name}"
+                    narrowed = env.get(f"_opt_unwrapped_{field_expr}")
+                    if narrowed:
+                        return narrowed, env.get(f"_opt_unwrapped_ty_{field_expr}", ref_symbol.type or ref_symbol.return_type)
+                    return field_expr, (ref_symbol.type or ref_symbol.return_type)
                 if ref_symbol.kind in ("lookup-table", "algorithm", "predicate", "alias"):
                     fn = self._function_name_for(ref_symbol)
                     # When a container-size helper (e.g. `listSize : List α → Nat`) is called on a sum type
                     # with a list variant, project the list variant and take `.length` directly.
-                    if ref_symbol.local_name.lower().endswith("size"):
+                    if ref_symbol.local_name.lower().endswith(("size", "length")):
                         effective_sum = self.registry.find_sum_type(eff_type)
                         if effective_sum is not None:
                             return f"({self.project_sum_list(effective_sum, eff_expr, env)}.length)", "Nat"
@@ -3012,7 +3182,8 @@ class ExprCompiler:
                     if explicit_param_list:
                         sub_expr, sub_type = _coerce_string_char_list(sub_expr, sub_type, explicit_param_list[0].type)
                         sub_expr, sub_type = self._coerce_narrowed_string_like(sub_expr, sub_type, explicit_param_list[0].type, env)
-                        sub_expr, _ = self._coerce_seq_like(sub_expr, sub_type, explicit_param_list[0].type)
+                        sub_expr, sub_type = self._coerce_seq_like(sub_expr, sub_type, explicit_param_list[0].type)
+                        sub_expr, _ = self._coerce_call_arg_basic(sub_expr, sub_type, explicit_param_list[0].type)
                     args.append(sub_expr)
                     args.extend(self._trailing_local_default_args(call_symbol, 1))
                     return f"({self._function_name_for(call_symbol)} {' '.join(args)})"
@@ -3132,9 +3303,47 @@ class ExprCompiler:
                 if pos_idx < len(explicit_param_list):
                     arg_expr, arg_type = self._coerce_narrowed_string_like(arg_expr, arg_type, explicit_param_list[pos_idx].type, env)
                     arg_expr, arg_type = self._coerce_seq_like(arg_expr, arg_type, explicit_param_list[pos_idx].type)
+                    arg_expr, arg_type = self._coerce_call_arg_basic(arg_expr, arg_type, explicit_param_list[pos_idx].type)
                 add_pos_arg(arg_expr, arg_type)
                 i = end_i
                 continue
+            # `<var>[<idx_expr>]` bracketed index argument (e.g. `running <algo> with <seq>[<i> + 1] and <seq>[<i> + 2]`)
+            if (
+                token.kind == "var"
+                and i + 1 < n_args
+                and arg_tokens[i + 1].kind == "text"
+                and arg_tokens[i + 1].val.lstrip().startswith("[")
+            ):
+                close_idx: int | None = None
+                close_pos = -1
+                for scan_j in range(i + 1, n_args):
+                    if arg_tokens[scan_j].kind == "text" and "]" in arg_tokens[scan_j].val:
+                        close_idx = scan_j
+                        close_pos = arg_tokens[scan_j].val.index("]")
+                        break
+                if close_idx is not None:
+                    bracket_toks = list(arg_tokens[i:close_idx])
+                    close_head = arg_tokens[close_idx].val[: close_pos + 1]
+                    close_tail = arg_tokens[close_idx].val[close_pos + 1 :].strip()
+                    bracket_toks.append(Tok("text", close_head))
+                    idx_compiled = self._try_compile_bracket_index(bracket_toks, env, line)
+                    if idx_compiled is not None:
+                        seq_ty = self._var_type(token.val, env)
+                        elem_ty = (
+                            seq_like_elem_type(seq_ty, self.registry)
+                            or list_elem_type(seq_ty, self.registry)
+                            or ("Char" if seq_ty == "String" else "")
+                        )
+                        if pos_idx < len(explicit_param_list):
+                            idx_compiled, elem_ty = self._coerce_call_arg_basic(idx_compiled, elem_ty, explicit_param_list[pos_idx].type)
+                        add_pos_arg(idx_compiled, elem_ty)
+                        if close_tail:
+                            arg_tokens = list(arg_tokens[:close_idx]) + [Tok("text", close_tail)] + list(arg_tokens[close_idx + 1 :])
+                            n_args = len(arg_tokens)
+                            i = close_idx
+                        else:
+                            i = close_idx + 1
+                        continue
             # `<var>'s <plain-prop>`
             if (
                 token.kind == "var"
@@ -3162,6 +3371,7 @@ class ExprCompiler:
                         arg_expr, arg_type = _coerce_string_char_list(arg_expr, arg_type, exp_type)
                         arg_expr, arg_type = self._coerce_narrowed_string_like(arg_expr, arg_type, exp_type, env)
                         arg_expr, arg_type = self._coerce_seq_like(arg_expr, arg_type, exp_type)
+                        arg_expr, arg_type = self._coerce_call_arg_basic(arg_expr, arg_type, exp_type)
                         wrapper_symbol = self.registry.find_wrapper_type(arg_type)
                         if wrapper_symbol is not None and wrapper_symbol.refined_base and exp_type.split(".")[-1] == wrapper_symbol.refined_base.split(".")[-1]:
                             arg_expr = f"{arg_expr}.val"
@@ -3475,23 +3685,39 @@ class ExprCompiler:
                     return f"(by simpa [Bikeshed2Lean.isIdentical] using {proof_expr})"
                 return proof_expr if proof_expr.startswith("(") else f"({proof_expr})"
 
+            def _refined_ne_proof(base_expr: str, ref_sym: Symbol) -> str:
+                pred_fn = self.registry.ref_for_lean(ref_sym)
+                if is_ident_ne:
+                    return f"(by simpa [{pred_fn}, bne_iff_ne, Bikeshed2Lean.isIdentical] using {base_expr}.valid)"
+                return f"(by simpa [{pred_fn}, bne_iff_ne] using {base_expr}.valid)"
+
+            def _val_strip_chain(expr_s: str) -> list[str]:
+                chain = [expr_s]
+                cur = expr_s
+                while cur.endswith(".val"):
+                    cur = self._strip_outer_parens(cur[:-4])
+                    chain.append(cur)
+                return chain
+
             for param_name, aexpr in param_map.items():
                 arg_clean = self._strip_outer_parens(aexpr)
-                if arg_clean in (x_expr, ne_expr):
+                if arg_clean in (x_expr, ne_expr) or ne_expr in _val_strip_chain(arg_clean) or arg_clean in _val_strip_chain(ne_expr):
                     input_var_type = type_map.get(param_name, "")
                     if self.registry.find_wrapper_type(input_var_type) is not None:
                         base_wrapper = arg_clean[:-4] if arg_clean.endswith(".val") else arg_clean
                         return _wrap_ne(f"{base_wrapper}.nonEmpty")
+                    if (ref_sym := self.registry.find_refined_type(input_var_type)) is not None:
+                        base_ref = arg_clean[:-4] if arg_clean.endswith(".val") else arg_clean
+                        return _refined_ne_proof(base_ref, ref_sym)
             nonempty_hyp = env.get(f"_nonempty_hyp_{x_expr}") or env.get(f"_nonempty_hyp_{ne_expr}")
             if nonempty_hyp:
                 return _wrap_ne(nonempty_hyp)
-            for candidate in (x_expr, ne_expr):
-                if candidate.endswith(".val"):
-                    base_wrapper = self._strip_outer_parens(candidate[:-4])
-                    if self.registry.find_wrapper_type(env.get(f"_ty_{base_wrapper}", "")) is not None:
-                        return _wrap_ne(f"{base_wrapper}.nonEmpty")
-                elif self.registry.find_wrapper_type(env.get(f"_ty_{candidate}", "")) is not None:
+            for candidate in _val_strip_chain(ne_expr):
+                cand_ty = env.get(f"_ty_{candidate}", "")
+                if self.registry.find_wrapper_type(cand_ty) is not None:
                     return _wrap_ne(f"{candidate}.nonEmpty")
+                if (ref_sym := self.registry.find_refined_type(cand_ty)) is not None:
+                    return _refined_ne_proof(candidate, ref_sym)
         # 2. Disjunction `A ∨ B ...` where a disjunct is syntactically reflexive
         #    (`X = X` or `Bikeshed2Lean.isIdentical (X) (X) = true`)
         disjs = [disjunct.strip() for disjunct in goal.split("∨")]

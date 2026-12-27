@@ -8240,5 +8240,260 @@ class TestWave4aFixups(unittest.TestCase):
         self.assertIn("Lean opt-in attributes are not allowed on descendants", str(ctx2.exception))
 
 
+class TestWave3fCompilerFixes(unittest.TestCase):
+    """End-to-end Lean-typechecked (`-DwarningAsError=true`) tests for Wave 3f compiler/codegen fixes."""
+
+    def test_wave3f_all_fixes_lean_typecheck(self) -> None:
+        prelude_lean = """module
+public import Bikeshed2Lean
+
+public section
+
+namespace W3fDemo
+
+structure ByteBuf where
+  bytes : List UInt8
+  deriving DecidableEq, Repr, Inhabited
+
+instance : Bikeshed2Lean.SeqLike ByteBuf UInt8 where
+  toList b := b.bytes
+  ofList l := ⟨l⟩
+  empty := ⟨[]⟩
+  append b x := ⟨b.bytes ++ x.bytes⟩
+
+def isTagChar (c : Char) : Bool := c.toNat ≤ 0x7F
+
+def isTagString (s : String) : Bool := s.toList.all isTagChar
+
+structure TagString where
+  val : String
+  valid : isTagString val = true
+  deriving DecidableEq, Repr
+
+def TagString.toList (s : TagString) : List Char := s.val.toList
+
+instance : Inhabited TagString := ⟨⟨"", rfl⟩⟩
+
+def formatNat (_n : Nat) : TagString := ⟨"0", rfl⟩
+
+def strictBadge (_s : String) (strict : Bool) :
+    Option (if strict then { x : TagString // (x.val != "") = true } else TagString) := none
+
+def isSpecialTag (_s : TagString) : Bool := true
+
+end W3fDemo
+"""
+        bs_source = make_spec(
+            """
+<section lean>
+<p>A <dfn export id="type-byte" lean-kind="type" lean-manual="UInt8">byte</dfn> is an 8-bit unsigned integer.</p>
+<p>A <dfn export id="type-byte-buf" lean-kind="type" lean-manual="W3fDemo.ByteBuf">byte buffer</dfn> is a sequence of [=bytes=].</p>
+<p>A <dfn export id="type-u16" lean-kind="type" lean-manual="UInt16">16-bit unsigned integer</dfn> is an unsigned 16-bit integer.</p>
+<p>A <dfn export id="type-code32" lean-kind="type" lean-manual="UInt32">numeric code</dfn> is a 32-bit unsigned integer.</p>
+<p>A <dfn export id="type-slots16" lean-kind="type" lean-manual="List UInt16">slot list</dfn> is a list of 16-bit unsigned integers.</p>
+<p>A <dfn export id="type-list" lean-kind="type" lean-manual="List">list</dfn> has a <dfn export for="list" id="list-size" lean-kind="algorithm" lean-manual="List.length" lean-params="{Elem : Type} (l : List Elem)" lean-ret="Nat">size</dfn>.</p>
+<p>A <dfn export id="set-tag-char" lean-kind="set" lean-manual="W3fDemo.isTagChar" lean-params="(c : Char)">tag char</dfn> is a code point in the range U+0000 to U+007F, inclusive.</p>
+<p>A <dfn export id="pred-tag-str" lean-kind="predicate" lean-manual="W3fDemo.isTagString" lean-params="(s : String)" lean-refined-type="TagString">tag string</dfn> is a string whose code points are all [=tag chars=].</p>
+<p>A <dfn export id="pred-badge" lean-kind="predicate" lean-refined-type="Badge">badge</dfn> is a non-empty [=tag string=].</p>
+
+<p>An <dfn export id="sum-endpoint" lean-kind="sum">endpoint</dfn> is one of the following:</p>
+<ul>
+ <li><p>a [=numeric code=]</p></li>
+ <li><p>a [=badge=]</p></li>
+ <li><p>a [=slot list=]</p></li>
+</ul>
+
+<p>A <dfn export id="sum-route" lean-kind="sum">route path</dfn> is either:</p>
+<ul>
+ <li><p>a [=tag string=]</p></li>
+ <li><p>a list of [=tag strings=]</p></li>
+</ul>
+
+<p>A <dfn export id="struct-widget" lean-kind="struct">widget</dfn> is a struct with the following items:</p>
+<dl>
+ <dt><dfn export for="widget" id="widget-label">label</dfn></dt>
+ <dd>A [=tag string=].</dd>
+ <dt><dfn export for="widget" id="widget-target">target</dfn></dt>
+ <dd>Null or an [=endpoint=].</dd>
+ <dt><dfn export for="widget" id="widget-port">port</dfn></dt>
+ <dd>Null or a [=16-bit unsigned integer=].</dd>
+ <dt><dfn export for="widget" id="widget-route">route</dfn></dt>
+ <dd>A [=route path=].</dd>
+ <dt><dfn export for="widget" id="widget-note">note</dfn></dt>
+ <dd>Null or a [=tag string=].</dd>
+ <dt><dfn export for="widget" id="widget-extra">extra</dfn></dt>
+ <dd>Null or a [=tag string=].</dd>
+</dl>
+
+<p>A [=widget=] <dfn export id="pred-raw-route" for="widget">has a raw route</dfn> if its [=widget/route=] is a [=tag string=].</p>
+<p>A [=widget=] <dfn export id="pred-is-active">is active</dfn> if its [=widget/label=] is not the empty string.</p>
+
+<p>To <dfn export id="op-format-nat" lt="format nat|formatted" lean-manual="W3fDemo.formatNat" lean-params="(n : Nat)" lean-ret="TagString">format nat</dfn> <var>n</var> (a nonnegative integer): format it.</p>
+<p>To <dfn export id="op-strict-badge" lean-manual="W3fDemo.strictBadge" lean-effect="option" lean-params="(s : String) (strict : Bool)" lean-ret="if strict then { x : TagString // (x.val != &quot;&quot;) = true } else TagString">strict badge</dfn> <var>s</var> (a string) and <var>strict</var> (a boolean): parse a badge.</p>
+<p>A <dfn export id="pred-manual-special" lean-manual="W3fDemo.isSpecialTag">special tag</dfn> is a [=tag string=] that is special.</p>
+
+<div algorithm>
+<p>To <dfn export id="op-require-nonempty">require nonempty</dfn> <var>input</var> (a [=tag string=]): They return a [=tag string=].</p>
+<ol>
+ <li><p>Assert: <var>input</var> is not the empty string.</p></li>
+ <li><p>Return <var>input</var>.</p></li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-make-badge" lean-effect="option">make badge</dfn> <var>input</var> (a string) and <var>strict</var> (a boolean): They return failure or a [=badge=].</p>
+<ol>
+ <li><p>Let <var>strictRes</var> be the result of running [=strict badge=] with <var>input</var> and true.</p></li>
+ <li><p>If <var>strict</var> is true:</p>
+  <ol>
+   <li><p>If <var>strictRes</var> is failure, then return failure.</p></li>
+   <li><p>Return <var>strictRes</var>.</p></li>
+  </ol>
+ </li>
+ <li><p>Let <var>res</var> be the result of running [=strict badge=] with <var>input</var> and false.</p></li>
+ <li><p>If <var>res</var> is failure, then return failure.</p></li>
+ <li><p>If <var>res</var> is the empty string, then return failure.</p></li>
+ <li><p>Return <var>res</var> as a [=badge=].</p></li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-use-badge">use badge</dfn> <var>b</var> (a [=badge=]): They return a [=tag string=].</p>
+<ol>
+ <li><p>Return the result of running [=require nonempty=] with <var>b</var>.</p></li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-trim-str">trim last char</dfn> <var>input</var> (a string): They return a string.</p>
+<ol>
+ <li><p>Remove the last code point from <var>input</var>.</p></li>
+ <li><p>Return <var>input</var>.</p></li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-combine-two" lean-effect="option">combine two bytes</dfn> <var>a</var> (a [=byte=]) and <var>b</var> (a [=byte=]): They return a [=byte=].</p>
+<ol>
+ <li><p>Return <var>a</var>.</p></li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-scan-buf">scan buffer</dfn> <var>input</var> (a [=byte buffer=]) and <var>i</var> (a nonnegative integer): They return null or a [=byte=].</p>
+<ol>
+ <li><p>Let <var>pair</var> be the result of running [=combine two bytes=] with <var>input</var>[<var>i</var> + 1] and <var>input</var>[<var>i</var> + 2].</p></li>
+ <li><p>If <var>pair</var> is non-null, then return <var>pair</var>.</p></li>
+ <li><p>Return null.</p></li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-ser-route" lt="serialize a route">serialize a route</dfn> <var>target</var> (a [=widget=] or a [=route path=]) and <var>flag</var> (a boolean): They return a [=tag string=].</p>
+<ol>
+ <li><p>Let <var>path</var> be <var>target</var>'s [=widget/route=] if <var>target</var> is a [=widget=]; otherwise <var>target</var>.</p></li>
+ <li><p>Let <var>output</var> be the empty string.</p></li>
+ <li><p>Let <var>sep</var> be "<code>/</code>" if <var>flag</var> is true; otherwise "<code></code>".</p></li>
+ <li><p>Append <var>sep</var> to <var>output</var>.</p></li>
+ <li><p>Return <var>output</var>.</p></li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-ser-widget">serialize a widget</dfn> <var>widget</var> (a [=widget=]), <var>excludeExtra</var> (a boolean), and <var>n</var> (a nonnegative integer): They return a [=tag string=].</p>
+<ol>
+ <li><p>Let <var>output</var> be the empty string.</p></li>
+ <li><p>Prepend <var>n</var> % 256, <a lt="format nat">formatted</a>, to <var>output</var>.</p></li>
+ <li><p>Append <var>widget</var>'s [=widget/label=], followed by U+003A (:), to <var>output</var>.</p></li>
+ <li><p>If <var>widget</var>'s [=widget/port=] is non-null, then append U+003A (:), followed by <var>widget</var>'s [=widget/port=], <a lt="format nat">formatted</a>, to <var>output</var>.</p></li>
+ <li><p>If <var>widget</var>'s [=widget/target=] is null, <var>widget</var> does not [=widget/has a raw route=], <var>widget</var>'s [=widget/route=]'s [=list/size=] is greater than 1, and <var>widget</var>'s [=widget/route=][0] is the empty string, then append U+002F (/), followed by U+002E (.), to <var>output</var>.</p></li>
+ <li><p>Append the result of running [=serialize a route=] with <var>widget</var> and true to <var>output</var>.</p></li>
+ <li><p>If <var>widget</var>'s [=widget/note=] is non-null, then append U+003F (?), followed by <var>widget</var>'s [=widget/note=], to <var>output</var>.</p></li>
+ <li><p>If <var>excludeExtra</var> is false and <var>widget</var>'s [=widget/extra=] is non-null, then append U+0023 (#), followed by <var>widget</var>'s [=widget/extra=], to <var>output</var>.</p></li>
+ <li><p>Return U+005B ([), followed by <var>output</var>, followed by U+005D (]).</p></li>
+</ol>
+</div>
+
+<p>A <dfn export id="gram-special" lean-kind="grammar">valid special tag string</dfn> must be a [=special tag=].</p>
+
+<p class=theorem id="thm-ep-not-badge" lean-name="endpoint_not_badge">For any <var>ep</var> (an [=endpoint=]), <var>ep</var> is not a [=badge=].</p>
+</section>
+""",
+            shortname="w3f-demo",
+            extra_meta="Lean-Namespace: W3fDemo\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w3f-demo.bs")
+        try:
+            generated_lean, _ = compiler.compile()
+            challenge_lean = compiler.render_challenge()
+        finally:
+            compiler.close()
+
+        # Verify key Wave 3f codegen outputs
+        self.assertIn("Endpoint.isBadge ep = false", challenge_lean)
+        self.assertIn("instance : Coe UInt32 Endpoint := ⟨Endpoint.numericCode⟩", generated_lean)
+        self.assertIn("instance : Coe (List UInt16) Endpoint := ⟨Endpoint.slotList⟩", generated_lean)
+        self.assertIn("match target with | .inl target => target.route | .inr target => target", generated_lean)
+        self.assertIn("(Sum.inl widget)", generated_lean)
+        self.assertIn("formatNat (n % 256)", generated_lean)
+        self.assertIn("formatNat (widgetPort.toNat)", generated_lean)
+        self.assertIn("match widget.route with | .list items => ((items.length) > 1) | _ => false", generated_lean)
+        self.assertNotIn("False.elim", generated_lean)
+        self.assertIn("String.ofList (input.toList.dropLast)", generated_lean)
+        self.assertIn("((Bikeshed2Lean.SeqLike.toList input)[(i + 1)]!)", generated_lean)
+        self.assertIn("((Bikeshed2Lean.SeqLike.toList input)[(i + 2)]!)", generated_lean)
+        self.assertIn("(if isValid : W3fDemo.isTagString (input) = true then W3fDemo.isSpecialTag ⟨input, isValid⟩ else false) = true", generated_lean)
+        self.assertIn("Badge.mk res (by simpa [isBadge, Bikeshed2Lean.isIdentical, bne_iff_ne] using branchCondition)", generated_lean)
+        self.assertIn("(by simpa [isBadge, bne_iff_ne, Bikeshed2Lean.isIdentical] using b.valid)", generated_lean)
+        self.assertIn("⟨strictRes.val, strictRes.property⟩", generated_lean)
+
+        # Actually typecheck Generated.lean AND Challenge.lean in Lean 4.36 with `-DwarningAsError=true`!
+        prelude_body = prelude_lean.split("namespace W3fDemo\n", 1)[1].rsplit("end W3fDemo", 1)[0]
+        generated_with_prelude = generated_lean.replace(
+            "open Bikeshed2Lean\n",
+            "open Bikeshed2Lean\n\n" + prelude_body + "\n",
+            1,
+        )
+        checks_code = challenge_lean.split("public section\n", 1)[1].rsplit("end\n\nend W3fDemo", 1)[0]
+        typecheck_lean(
+            generated_with_prelude,
+            checks="open W3fDemo\nset_option warn.sorry false\n" + checks_code.replace("public theorem ", "theorem "),
+        )
+
+    def test_wave3f_sm_primary_env_field_unary_predicate(self) -> None:
+        """State-machine `primary_env_field` projection on unary predicate in `theorems.py`."""
+        bs_source = make_spec(
+            """
+<section lean>
+<p>A <dfn export id="struct-w" lean-kind="struct">widget</dfn> is a struct with the following items:</p>
+<dl>
+ <dt><dfn export for="widget" id="w-tag">tag</dfn></dt>
+ <dd>A string.</dd>
+</dl>
+<p>A [=widget=] <dfn export id="pred-w-active">is active</dfn> if its [=widget/tag=] is not the empty string.</p>
+<p>To <dfn export id="op-w-sm" lean-kind="state-machine" lean-manual="W3fSm.runSm" lean-params="(input : String)" lean-ret="Bikeshed2Lean.StateMachineResult Unit Widget">run sm</dfn> <var>input</var> (a string): run.</p>
+<p class=theorem id="thm-sm-unary" lean-name="runSm_active">For any <var>input</var> (a string), let <var>res</var> be the result of running [=run sm=] with <var>input</var>; <var>res</var> [=is active=].</p>
+</section>
+""",
+            shortname="w3f-sm",
+            extra_meta="Lean-Namespace: W3fSm\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w3f-sm.bs")
+        try:
+            compiler.compile()
+            compiler.registry.local_symbols["op-w-sm"].unit_meta = {"primary_env_field": "widget"}
+            compiler.compiled_theorems = compile_theorems(
+                compiler.loaded.root,
+                compiler.registry,
+                compiler.ignored,
+                source_name="w3f-sm.bs",
+                namespace="W3fSm",
+            )
+            challenge_lean = compiler.render_challenge()
+        finally:
+            compiler.close()
+        self.assertIn("isActive res.env.widget = true", challenge_lean)
+
+
 if __name__ == "__main__":
     unittest.main()

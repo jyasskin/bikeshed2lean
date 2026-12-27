@@ -1334,9 +1334,10 @@ def compile_sum(
         if ctor.payload_type:
             payload_counts[ctor.payload_type] = payload_counts.get(ctor.payload_type, 0) + 1
     for ctor in ctors:
-        if ctor.payload_type and not ctor.payload_type.startswith("List ") and payload_counts.get(ctor.payload_type) == 1:
+        if ctor.payload_type and payload_counts.get(ctor.payload_type) == 1:
+            pay_ty = f"({ctor.payload_type})" if " " in ctor.payload_type else ctor.payload_type
             lines.append("")
-            lines.append(f"instance : Coe {ctor.payload_type} {symbol.local_name} := ⟨{symbol.local_name}.{ctor.ctor}⟩")
+            lines.append(f"instance : Coe {pay_ty} {symbol.local_name} := ⟨{symbol.local_name}.{ctor.ctor}⟩")
 
     for ctor in ctors:
         capture_expr = ctor.ctor[0].upper() + ctor.ctor[1:]

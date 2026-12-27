@@ -74,6 +74,8 @@ instance : Inhabited ItemPayload := ⟨.list []⟩
 
 instance : Coe String ItemPayload := ⟨ItemPayload.raw⟩
 
+instance : Coe (List String) ItemPayload := ⟨ItemPayload.list⟩
+
 def ItemPayload.isRaw : ItemPayload → Bool
   | .raw _ => true
   | _ => false

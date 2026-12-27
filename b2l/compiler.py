@@ -2411,9 +2411,9 @@ class SpecCompiler:
                     impl_prefix = [p for p in inferred if p.implicit or p.instance]
                     exp_rest = [p for p in inferred if not (p.implicit or p.instance)]
                     symbol.params = impl_prefix + list(symbol.context_params) + exp_rest
-                elif not entry.is_manual and symbol.kind == "predicate":
+                elif symbol.kind == "predicate":
                     subj_type = _infer_declarative_subject_type(tokens, symbol.id, self.registry, entry.line)
-                    if not subj_type:
+                    if not subj_type and not entry.is_manual:
                         # Disjunctive predicate over typed constants (`<dfn>X</dfn> is <a>A</a> or <a>B</a>`)
                         dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == symbol.id), -1)
                         if dfn_idx >= 0:
@@ -2423,8 +2423,9 @@ class SpecCompiler:
                                     if resolved_symbol is not None and (resolved_symbol.type or resolved_symbol.return_type or resolved_symbol.member_of):
                                         subj_type = resolved_symbol.type or resolved_symbol.return_type or resolved_symbol.member_of
                                         break
-                    impl_prefix, applied_subj = _instantiate_bare_container_type(subj_type or "String", self.registry)
-                    symbol.params = impl_prefix + list(symbol.context_params) + [ParamSpec(name="value", type=applied_subj)]
+                    if subj_type or not entry.is_manual:
+                        impl_prefix, applied_subj = _instantiate_bare_container_type(subj_type or "String", self.registry)
+                        symbol.params = impl_prefix + list(symbol.context_params) + [ParamSpec(name="value", type=applied_subj)]
                 elif not entry.is_manual and symbol.kind == "algorithm" and entry.ol_el is None and entry.inline_tokens is None:
                     subj_type = _infer_declarative_subject_type(tokens, symbol.id, self.registry, entry.line)
                     if subj_type:
