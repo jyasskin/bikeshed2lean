@@ -8730,7 +8730,7 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
             compiler.close()
 
     def test_wave5_reflexive_rhs_implication_fast_path(self) -> None:
-        """Precondition discharge returns `(fun _ => rfl)` for implications with reflexive RHS `X = X`."""
+        """Precondition discharge returns `(fun _ => rfl)` only when `→` is truly outermost."""
         from b2l.expr import ExprCompiler
         from b2l.symbols import SymbolRegistry
 
@@ -8743,6 +8743,50 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
         self.assertEqual(
             expr_compiler.synthesize_call_proof_arg("((a = b) → (none = none))", {}, {}, {}),
             "(fun _ => rfl)",
+        )
+        self.assertNotEqual(
+            expr_compiler.synthesize_call_proof_arg("∀ x, P x → x = x", {}, {}, {}),
+            "(fun _ => rfl)",
+        )
+        self.assertNotEqual(
+            expr_compiler.synthesize_call_proof_arg("P ↔ Q → x = x", {}, {}, {}),
+            "(fun _ => rfl)",
+        )
+
+    def test_wave5_followed_by_segment_type_inference(self) -> None:
+        """`followed by` infers each operand segment's type rather than scanning tokens flatly."""
+        from b2l.dom import Tok
+        from b2l.expr import ExprCompiler
+        from b2l.symbols import SymbolRegistry
+
+        reg = SymbolRegistry(current_spec="w5-fb", source_name="w5-fb.bs", namespace="W5Fb")
+        expr_compiler = ExprCompiler(reg, "w5-fb.bs")
+
+        # `"/" followed by <var>segments</var>[0]` with `segments : List String` -> `"String"` (NOT `"List String"`)
+        str_tokens = [
+            Tok("code", "/"),
+            Tok("text", " followed by "),
+            Tok("var", "segments"),
+            Tok("text", "[0]"),
+        ]
+        self.assertEqual(
+            expr_compiler._infer_tokens_type(str_tokens, {"segments": "segments", "_ty_segments": "List String"}, 1),
+            "String",
+        )
+
+        # `<var>b1</var> followed by <var>b2</var>` with `b1, b2 : UInt8` -> `"List UInt8"`
+        byte_tokens = [
+            Tok("var", "b1"),
+            Tok("text", " followed by "),
+            Tok("var", "b2"),
+        ]
+        self.assertEqual(
+            expr_compiler._infer_tokens_type(
+                byte_tokens,
+                {"b1": "b1", "_ty_b1": "UInt8", "b2": "b2", "_ty_b2": "UInt8"},
+                1,
+            ),
+            "List UInt8",
         )
 
 

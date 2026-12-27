@@ -1277,7 +1277,13 @@ Recognized `Termination:` forms:
    Also accepts `the [code point] length of <var>input</var> [+ N] − <var>position</var>`.
    When `length` or `code point length` is an `<a>` link to a compiled length function, `bikeshed2lean` emits calls to that linked function in the termination proof in `Generated.lean`.
 
-6. **Direct decreasing variable** *(supports `Nat` and signed `Int`, emitting `.toNat` for `Int` variables compared with `< 0` or annotated `lean-type="Int"`)*:
+6. **Linked termination rank function** *(calls a compiled measure function on `<var>obj</var>` and an optional second `<var>arg</var>` via `on`, `for`, or `of`)*:
+   ```markdown
+   Note: Termination: each continuing iteration strictly decreases <var>processor</var>'s [=remaining work=] on <var>input</var>.
+   ```
+   Also accepts `each iteration` and omits `on <var>input</var>` for single-argument measures.
+
+7. **Direct decreasing variable** *(supports `Nat` and signed `Int`, emitting `.toNat` for `Int` variables compared with `< 0` or annotated `lean-type="Int"`)*:
    ```markdown
    Note: Termination: each iteration strictly decreases <var>remaining</var>.
    ```
@@ -1319,7 +1325,7 @@ Supply `lean-name="<Type>.Invariant"` on a type's primary invariant group (and e
 
 <p>A [=base gadget=]'s <dfn lean-invariant for="base gadget" lean-name="BaseGadgetInvariant">invariants</dfn> are:</p>
 <ul>
-  <li>All of <a for="gadget">invariants</a>.</li>
+  <li>All of a [=gadget=]'s <a for="gadget">invariants</a>.</li>
   <li><p class="invariant" id="inv-base-gadget-path">Given <var>g</var> (a [=gadget=]), if <var>g</var>'s [=gadget/kind=] is "<code>local</code>", then <var>g</var>'s [=gadget/payload=] is a non-empty [=list=].</p></li>
 </ul>
 ```
@@ -1379,7 +1385,7 @@ Building on `digit rune` and `alnum rune` from [Section 2.3](#23-set):
 1. **Annotate the theorem in `widget.bs`:**
 
    ```html
-   <p class="theorem" id="theorem-digit-alnum" lean>Every [=digit rune=] is an [=alnum rune=].</p>
+   <p class="theorem" id="theorem-digit-alnum" lean-name="digitRune_is_alnumRune">For any <var>char</var> (a [=digit rune=]), <var>char</var> is an [=alnum rune=].</p>
    ```
 
 2. **Create `lean/Widget/Spec.lean`** from the [Section 3.4 template](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout), add `public import Widget.Spec` and `public import Widget.Solution` to `lean/Widget.lean` ([Section 3.4](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout) template), and create `lean/Widget/Solution.lean`:
@@ -1439,16 +1445,12 @@ When a `.theorem` block omits an explicit `id`, Bikeshed automatically synthesiz
 give the theorem an explicit `id` (non-empty and whitespace-free) if links to it should survive wording edits:
 
 - **Prose compilation (primary path, aiming for `0` `lean-signature` annotations):**
-  Each prose `.theorem` block compiles through a unified first-order-logic proposition compiler (sharing its `Prop` combinator core with `.invariant` blocks) into one `public theorem ... := by sorry` obligation in `<NS>/Challenge.lean` with an auto-generated name (unless overridden with `lean-name`).
+  Each prose `.theorem` block compiles through a unified first-order-logic proposition compiler (sharing its `Prop` combinator core with `.invariant` blocks) into one `public theorem ... := by sorry` obligation in `<NS>/Challenge.lean` (omitting `lean-name` derives a `lowerCamelCase` name from the block's `id`).
   A prose `<div class="theorem">` may use a lead-in `<p>` plus `<ul class="brief">` conjunct bullets for multi-part conclusions.
   Supported prose forms include:
   - **Universal quantifiers & post-var typing (`For any ...`):**
     `For any <var>x</var> (a [=type=]), ...` (using `is` for equational theorems, `let <var>r</var> be the result of running [=algo=] ...` for local bindings, and `(updating <var>p</var> to <var>p'</var> ...)` for tuple-out-parameter algorithms).
     Implications in theorems and invariants require explicit `if <cond>, then <prop>` (comma-only `if <cond>, <prop>` fails closed).
-  - **Subtype containment, return preservation, and left inverses:**
-    `Every [=A=] is a(n) [=B=].` → `<lowerCamel(A)>_is_<lowerCamel(B)>`;
-    `Applying [=f=] to a(n) [=A=] returns a(n) [=B=].` → `<f>_preserves_<lowerCamel(A)>` / `<f>_returns_<lowerCamel(B)>`;
-    `[=f=] is a left inverse of [=g=] ...` → `<f>_inverts_<g>`.
   - **Precondition-guarded state-machine & parser theorems:**
     `Whenever the preconditions of [=parser=] hold, let <var>result</var> be the result of running [=parser=]; ...`
     (automatically threading the parser's state-machine preconditions and invariant witnesses without duplicating them in prose, and projecting state-machine results with `Bikeshed2Lean.StateMachineResult.toParseOutcome`).

@@ -212,6 +212,58 @@ class ExprCompiler:
                     return lhs, rhs
         return None
 
+    @staticmethod
+    def _has_top_level_binder(expr: str) -> bool:
+        """Return True if `expr` contains a depth-0 Lean binder (`∀`, `∃`, `fun`, `let`) outside brackets."""
+        depth = 0
+        idx = 0
+        length = len(expr)
+        while idx < length:
+            ch = expr[idx]
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                if ch in ("∀", "∃"):
+                    return True
+                for kw in ("fun", "let"):
+                    kw_len = len(kw)
+                    if expr.startswith(kw, idx):
+                        prev_ok = idx == 0 or not (expr[idx - 1].isalnum() or expr[idx - 1] in ("_", "'"))
+                        next_idx = idx + kw_len
+                        next_ok = next_idx == length or not (expr[next_idx].isalnum() or expr[next_idx] in ("_", "'"))
+                        if prev_ok and next_ok:
+                            return True
+            idx += 1
+        return False
+
+    @staticmethod
+    def _split_followed_by_segments(tokens: list[Tok]) -> list[list[Tok]]:
+        """Split a token list into operand segments separated by `,? followed by`."""
+        segments: list[list[Tok]] = []
+        cur: list[Tok] = []
+        pat = re.compile(r",?\s*\bfollowed\s+by\b\s*", re.I)
+        for token in tokens:
+            if token.kind != "text":
+                cur.append(token)
+                continue
+            pos = 0
+            for match in pat.finditer(token.val):
+                pre = token.val[pos : match.start()].strip().rstrip(",").strip()
+                if pre:
+                    cur.append(Tok("text", pre))
+                if cur:
+                    segments.append(cur)
+                    cur = []
+                pos = match.end()
+            remaining = token.val[pos:].strip()
+            if remaining:
+                cur.append(Tok("text", remaining))
+        if cur:
+            segments.append(cur)
+        return segments
+
     def _coerce_call_arg_basic(self, arg_expr: str, arg_type: str, exp_type: str) -> tuple[str, str]:
         """Coerce `UIntN -> Nat` and `TypeA/TypeB -> Sum TypeA TypeB` at call sites."""
         exp_clean = exp_type.strip()
@@ -277,20 +329,20 @@ class ExprCompiler:
             return "String"
         # String/byte/sequence concatenation `<e1>, followed by <e2>...`
         if "followed by" in text:
-            for token in clean:
-                if token.kind == "var":
-                    operand_type = self._var_type(token.val, env)
-                elif token.kind == "ref":
-                    ref_symbol = self.registry.resolve_token(token, line, required=False)
-                    operand_type = (ref_symbol.return_type or ref_symbol.type) if ref_symbol is not None else ""
-                else:
-                    continue
-                if operand_type and (
-                    seq_like_elem_type(operand_type, self.registry) is not None
-                    or list_elem_type(operand_type, self.registry) is not None
+            segments = self._split_followed_by_segments(clean)
+            if len(segments) >= 2:
+                segment_types = [self._infer_tokens_type(segment, env, line) for segment in segments]
+                for segment_type in segment_types:
+                    if segment_type and (
+                        seq_like_elem_type(segment_type, self.registry) is not None
+                        or list_elem_type(segment_type, self.registry) is not None
+                    ):
+                        return segment_type
+                if any(segment_type == "UInt8" for segment_type in segment_types) or any(
+                    token.kind == "byte" for token in clean
                 ):
-                    return operand_type
-            return "List UInt8" if any(token.kind == "byte" for token in clean) else "String"
+                    return "List UInt8"
+                return "String"
         # `... converted to a[n] <type>`
         if "converted to" in full_text:
             after_conv = self._tokens_after_regex(clean, r"\bconverted\s+to\b")
@@ -2760,27 +2812,7 @@ class ExprCompiler:
         return n_bytes >= 2
 
     def _try_compile_followed_by(self, tokens: list[Tok], env: dict[str, str], line: int) -> str | None:
-        segments: list[list[Tok]] = []
-        cur: list[Tok] = []
-        pat = re.compile(r",?\s*\bfollowed\s+by\b\s*", re.I)
-        for token in tokens:
-            if token.kind != "text":
-                cur.append(token)
-                continue
-            pos = 0
-            for match in pat.finditer(token.val):
-                pre = token.val[pos : match.start()].strip().rstrip(",").strip()
-                if pre:
-                    cur.append(Tok("text", pre))
-                if cur:
-                    segments.append(cur)
-                    cur = []
-                pos = match.end()
-            remaining = token.val[pos:].strip()
-            if remaining:
-                cur.append(Tok("text", remaining))
-        if cur:
-            segments.append(cur)
+        segments = self._split_followed_by_segments(tokens)
         if len(segments) < 2:
             return None
         seg_infos = [(segment, self._infer_tokens_type(segment, env, line)) for segment in segments]
@@ -3805,8 +3837,12 @@ class ExprCompiler:
                     return f"({term})"
         # 2b. Implication `A → B` where `B` is syntactically reflexive (`X = X`)
         cleaned_goal = self._strip_outer_parens(goal)
-        imp_parts = self._split_top_level_op(cleaned_goal, "→")
-        if imp_parts is not None:
+        imp_parts = (
+            self._split_top_level_op(cleaned_goal, "→")
+            if self._split_top_level_op(cleaned_goal, "↔") is None
+            else None
+        )
+        if imp_parts is not None and not self._has_top_level_binder(imp_parts[0]):
             rhs_clean = self._strip_outer_parens(imp_parts[1])
             eq_parts = self._split_top_level_op(rhs_clean, "=")
             if eq_parts is not None and eq_parts[0] == eq_parts[1] and eq_parts[0]:
