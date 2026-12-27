@@ -4156,13 +4156,14 @@ class TestPass23TheoremChallengeAndComparator(unittest.TestCase):
                 r"/-- Empty pack is empty\.\nCompiled from `thm-demo\.bs`:L\d+ \(`#thm-sig-1`\)\. -/\npublic theorem zero_arg_prop",
             )
 
-            # Dependent proof witness from earlier sentence is threaded automatically.
+            # Dependent proof witness from earlier sentence is threaded automatically,
+            # and same-spec `lean-manual` symbols inside `namespace ThmDemo` emit unqualified names.
             self.assertIn(
-                "public theorem unpackTiny_inverts_packTiny (input : TinyText) : ThmDemo.unpackTiny (ThmDemo.packTiny input) (packTiny_returns_tinyBytes input) = input := by",
+                "public theorem unpackTiny_inverts_packTiny (input : TinyText) : unpackTiny (packTiny input) (packTiny_returns_tinyBytes input) = input := by",
                 challenge_text,
             )
             self.assertIn(
-                "public theorem checkedEmit_isTiny (flag : Bool) (input : String) (h_assert_1 : flag = true) : let result := (ThmDemo.checkedEmit flag input h_assert_1); isTinyString result.val = true := by",
+                "public theorem checkedEmit_isTiny (flag : Bool) (input : String) (h_assert_1 : flag = true) : let result := (checkedEmit flag input h_assert_1); isTinyString result.val = true := by",
                 challenge_text,
             )
             self.assertIn(
@@ -6731,7 +6732,7 @@ end InvGrp
         self.assertNotIn("phantom-state", manifest["symbols"])
         self.assertNotIn("def manualMachine", lean_code)
         self.assertIn(
-            "public theorem manualNormalize_returns_smallString (input : String) (mode : Bool) : isSmallString (P41Misc.manualNormalize input mode) = true := by",
+            "public theorem manualNormalize_returns_smallString (input : String) (mode : Bool) : isSmallString (manualNormalize input mode) = true := by",
             challenge_lean,
         )
 
@@ -7709,6 +7710,168 @@ class TestWave3dInvariantsAndUnifiedPropCompiler(unittest.TestCase):
         with self.assertRaises(CompileError) as ctx:
             compile_spec_text(bad_inv, source_name="bad-p20.bs")
         self.assertIn("Given", str(ctx.exception))
+
+
+class TestWave4aFixups(unittest.TestCase):
+    """Spec-agnostic regression tests covering all Wave 4a compiler fixups (#1-#10)."""
+
+    def test_wave4a_section_inheritance_ret_clauses_slice_p12a_p26_theorems_and_manual_assert(self) -> None:
+        bs_source = make_spec(
+            """
+<section lean>
+<h2>Text and Carriers</h2>
+<p>A <dfn export id="t-glyph" lean-kind="type" lean-manual="W4a.GlyphStr">string</dfn> is a sequence of glyphs.</p>
+<p>A <dfn export id="t-cp" lean-kind="type" lean-manual="Char">code point</dfn> is a character.</p>
+<p>A <dfn export id="t-byte" lean-kind="type" lean-manual="UInt8">byte</dfn> is an 8-bit integer.</p>
+<p>A <dfn export id="t-bseq" lean-kind="type" lean-manual="List UInt8">byte sequence</dfn> is a sequence of bytes.</p>
+<p>A <dfn export id="set-small-byte">small byte</dfn> is a [=byte=] in the range 0x00 to 0x7F, inclusive.</p>
+<p>A <dfn export id="set-small-cp">small code point</dfn> is a [=code point=] in the range U+0000 to U+007F, inclusive.</p>
+<p>A <dfn export id="pred-small-str" lean-refined-type="SmallStr" lean-params="{StrType CharType : Type} [StringLike StrType CharType] [CharLike CharType] (input : StrType)">small string</dfn> is a [=string=] whose [=code points=] are all [=small code points=].</p>
+
+<!-- #5: StringLike return substitution for registered string carrier and List <carrier> -->
+<div algorithm>
+<p>To <dfn export id="op-echo-str" lean-params="{StrType CharType : Type} [StringLike StrType CharType] (input : StrType)">echo string</dfn> <var>input</var> (a [=string=]), run these steps. They return a [=string=].</p>
+<ol>
+  <li>Return <var>input</var>.</li>
+</ol>
+</div>
+
+<div algorithm>
+<p>To <dfn export id="op-split-str" lean-params="{StrType CharType : Type} [StringLike StrType CharType] [CharLike CharType] (input : StrType) (delim : CharType)">split text</dfn> <var>input</var> (a [=string=]) on <var>delim</var> (a [=code point=]), run these steps. They return a [=list=] of [=strings=].</p>
+<ol>
+  <li>Let <var>out</var> be « <var>input</var> ».</li>
+  <li>Return <var>out</var>.</li>
+</ol>
+</div>
+
+<!-- #4: Off-by-one slice before `is` with closing `)` -->
+<div algorithm>
+<p>The <dfn export id="op-sub-len">segment</dfn> from <var>start</var> (a nonnegative integer) with length <var>len</var> (a nonnegative integer) within <var>text</var> (a [=string=]) is determined as follows. They return a [=string=].</p>
+<ol>
+  <li>Return <var>text</var>.</li>
+</ol>
+</div>
+
+<p>The <dfn export id="op-sub-pos" lt="segment by positions">segment</dfn> from <var>start</var> (a nonnegative integer) to <var>end</var> (a nonnegative integer) within <var>text</var> (a [=string=]) is the [=segment=] from <var>start</var> with length <var>end</var> &minus; <var>start</var> within <var>text</var>. They return a [=string=].</p>
+
+<!-- #10: Pass 1b5 infers leading Assert: precondition on lean-manual <ol> algorithms -->
+<div algorithm>
+<p>To <dfn export id="op-manual-decode" lean-manual="W4a.decodeSmall">decode small</dfn> <var>input</var> (a [=byte sequence=]), run these steps. They return a [=small string=].</p>
+<ol>
+  <li><p>Assert: all bytes in <var>input</var> are [=small bytes=].</p></li>
+  <li><p>Return <var>input</var>.</p></li>
+</ol>
+</div>
+
+<p>To <dfn export id="op-manual-encode" lean-manual="W4a.encodeSmall">encode small</dfn> <var>input</var> (a [=small string=]): return a [=byte sequence=].</p>
+
+<!-- #9: Theorems: type_binders + proof_binders, bounded ∀, hyp_env precondition, unqualified same-spec manual -->
+<p class="theorem" id="thm-split-small" lean-name="splitText_preserves_small">For any <var>input</var> (a [=small string=]) and <var>delim</var> (a [=code point=]), for every <var>tok</var> in the result of running [=split text=] on <var>input</var> and <var>delim</var>, <var>tok</var> is a [=small string=].</p>
+<p class="theorem" id="thm-decode-roundtrip" lean-name="encodeSmall_inverts_decodeSmall">For any <var>input</var> (a [=byte sequence=]) such that all bytes in <var>input</var> are [=small bytes=], the result of running [=encode small=] on the result of running [=decode small=] on <var>input</var> = <var>input</var>.</p>
+</section>
+
+<section lean>
+<h2>Containers</h2>
+<p>A <dfn export id="t-list" lean-kind="type" lean-manual="List">list</dfn> is a finite sequence of <dfn export for="list,bag,belt" id="t-item" lt="item" lean-ignore>items</dfn>.</p>
+<p>A <dfn export id="t-bag" lt="bag" lean-kind="type" lean-manual="List" lean-type="Type → Type">bag</dfn> is a deduplicated list.</p>
+<p>A <dfn export id="t-belt" lt="belt" lean-kind="type" lean-manual="W4a.Belt" lean-type="Type → Type">belt</dfn> is a FIFO list.</p>
+<p>A <dfn export id="t-ledger" lt="ledger" lean-kind="type" lean-manual="W4a.Ledger" lean-type="Type → Type → Type">ledger</dfn> is an ordered mapping.</p>
+<p lean-ignore>To <dfn export for="list" id="op-iter" lt="iterate|for each">iterate</dfn> over a list, use "For each".</p>
+<p>To <dfn export for="list" id="op-list-append" lean-effect="mut-self" lean-manual="W4a.listAppend" lean-params="{Elem : Type} (list : List Elem) (item : Elem)" lean-ret="List Elem">append</dfn> <var>item</var> to <var>list</var>.</p>
+<p>To <dfn export for="list" id="op-list-prepend" lean-effect="mut-self" lean-manual="W4a.listPrepend" lean-params="{Elem : Type} (list : List Elem) (item : Elem)" lean-ret="List Elem">prepend</dfn> <var>item</var> to <var>list</var>.</p>
+<p>A [=list=] <dfn export for="list,bag" id="op-list-contains" lean-manual="W4a.listContains" lean-params="{Elem : Type} [BEq Elem] (list : List Elem) (item : Elem)" lean-ret="Bool" lt="contain|contains">contains</dfn> an item.</p>
+<p>A [=list=]'s <dfn export for="list,bag,belt" id="op-list-size" lean-manual="W4a.listSize" lean-params="{Elem : Type} (list : List Elem)" lean-ret="Nat">size</dfn> is its length.</p>
+
+<!-- #7: Bare container receiver on subject-first predicate -->
+<p>A [=list=] <dfn export for="list,belt" id="op-list-empty" lt="is empty|is not empty">is empty</dfn> if its [=list/size=] is 0.</p>
+
+<!-- #2 + #7: `They return` after earlier `return`, preserve `[Inhabited Elem]`, never pass `Elem` as value arg -->
+<div algorithm>
+<p>To <dfn export for="list" id="op-list-slice" lean-needs-inhabited="Elem">slice</dfn> <var>list</var> (a [=list=] of <var>Elem</var>), run these steps. They return a [=list=] of <var>Elem</var>.</p>
+<ol>
+  <li>Return <var>list</var>.</li>
+</ol>
+</div>
+<p>To <dfn export for="list" id="op-list-clone" lean-needs-inhabited="Elem">clone</dfn> <var>list</var> (a [=list=] of <var>Elem</var>) is to return a [=list/slice=] of <var>list</var>. They return a [=list=] of <var>Elem</var>.</p>
+
+<!-- #3 + #6: `<p>` `for each` with `They return ...` reaches #12b and stops header scan on `for each` ref -->
+<p>To <dfn export for="list" id="op-list-reverse">reverse</dfn> <var>list</var> (a [=list=] of <var>Elem</var>) is to create a new [=list=] <var>reversed</var> and, [=list/for each=] <var>item</var> of <var>list</var>, [=list/prepend=] <var>item</var> to <var>reversed</var>. They return a [=list=] of <var>Elem</var>.</p>
+
+<!-- #8: `queueDequeue` returns `(some item, belt)` matching `Option Elem × Belt Elem` -->
+<div algorithm>
+<p>To <dfn export for="belt" id="op-belt-dequeue" lean-effect="mut-self" lean-needs-inhabited="Elem">dequeue</dfn> from <var>belt</var> (a [=belt=] of <var>Elem</var>), run these steps. They return nothing or an <var>Elem</var> item.</p>
+<ol>
+  <li>If <var>belt</var> [=belt/is empty=], then return nothing.</li>
+  <li>Let <var>item</var> be <var>belt</var>'s first [=belt/item=].</li>
+  <li>Remove <var>belt</var>'s first [=belt/item=].</li>
+  <li>Return <var>item</var>.</li>
+</ol>
+</div>
+
+<!-- #7: Subject-first possessive (`ledger`'s size) + bare 2-arg container predicate -->
+<p>To <dfn export for="ledger" id="op-ledger-keys" lean-manual="W4a.ledgerKeys" lean-params="{Key Value : Type} (ledger : Ledger Key Value)" lean-ret="List Key">get the keys</dfn> of <var>ledger</var>.</p>
+<p>A [=ledger=]'s <dfn export for="ledger" id="op-ledger-size" lean-ret="Nat">size</dfn> is the [=list/size=] of the result of running [=ledger/get the keys=] on the ledger.</p>
+<p>A [=ledger=] <dfn export for="ledger" id="op-ledger-empty" lt="is empty">is empty</dfn> if its [=ledger/size=] is 0.</p>
+</section>
+
+<!-- #1 + #8: Section-inherited `lean-needs-equality` reflected onto non-generic dfn + `bagAppend` receiver-first mut-self inline if -->
+<section lean lean-needs-equality="Elem">
+<h2>Bags</h2>
+<p>To <dfn export for="bag" id="op-bag-append" lean-effect="mut-self">append</dfn> <var>item</var> (of type <var>Elem</var>) to <var>bag</var> (a [=bag=] of <var>Elem</var>): if <var>bag</var> does not [=bag/contain=] <var>item</var>, then [=list/append=] <var>item</var> to <var>bag</var>.</p>
+<p>The <dfn export id="op-span" lean-manual="W4a.spanRange">span</dfn> <var>n</var> (a nonnegative integer) to <var>m</var> (a nonnegative integer) returns a [=list=] of nonnegative integers.</p>
+</section>
+""",
+            shortname="w4a-demo",
+            extra_meta="Lean-Namespace: W4a\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="w4a-demo.bs")
+        try:
+            lean_code, manifest = compiler.compile()
+            challenge_lean = compiler.render_challenge()
+        finally:
+            compiler.close()
+
+        # #1: Section-inherited `lean-needs-equality="Elem"` did not error on `op-span` (no `Elem`).
+        self.assertIn("op-span", manifest["symbols"])
+        # #2 + #7: `listClone` preserves `[Inhabited Elem]`, returns `List Elem`, and does NOT pass `Elem` as value arg.
+        self.assertIn("def listClone {Elem : Type} [Inhabited Elem] (list : List Elem) : List Elem :=", lean_code)
+        self.assertIn("listSlice list", lean_code)
+        self.assertNotIn("listSlice list Elem", lean_code)
+        # #3 + #6: `listReverse` reaches #12b (not #11b) and does not pull `item`/`reversed` into params.
+        self.assertIn("def listReverse {Elem : Type} (list : List Elem) : List Elem :=", lean_code)
+        # #4: `segmentByPositions` does not fail with `Unbalanced '('`.
+        self.assertIn("def segmentByPositions (start : Nat) (end_ : Nat) (text : GlyphStr) : GlyphStr :=", lean_code)
+        # #5: `echoString` returns `StrType`, `splitText` returns `List StrType`.
+        self.assertIn("def echoString {StrType : Type} {CharType : Type} [StringLike StrType CharType] (input : StrType) : StrType :=", lean_code)
+        self.assertIn("def splitText {StrType : Type} {CharType : Type} [StringLike StrType CharType] [CharLike CharType] (input : StrType) (_delim : CharType) : List StrType :=", lean_code)
+        # #7: Subject-first container predicate & possessive size infer implicit type vars.
+        self.assertIn("def listIsEmpty {Elem : Type} (value : List Elem) : Bool :=", lean_code)
+        self.assertIn("def ledgerSize {Key : Type} {Value : Type} (ledger : Ledger Key Value) : Nat :=", lean_code)
+        self.assertIn("def ledgerIsEmpty {Key : Type} {Value : Type} (value : Ledger Key Value) : Bool :=", lean_code)
+        # #8: `bagAppend` has receiver-first order `(bag : List Elem) (item : Elem)`, `[BEq Elem]`, and returns `bag` (not `item`).
+        self.assertIn("def bagAppend {Elem : Type} [BEq Elem] (bag : List Elem) (item : Elem) : List Elem :=", lean_code)
+        self.assertIn("return bag", lean_code)
+        self.assertNotIn("return item", lean_code.split("def bagAppend", 1)[1].split("def ", 1)[0])
+        # #8: `beltDequeue` returns `(some item, belt)` matching `(Option Elem) × (Belt Elem)`.
+        belt_block = lean_code.split("def beltDequeue", 1)[1].split("def ", 1)[0]
+        self.assertIn("some (item)", belt_block)
+        self.assertIn("(none, belt)", belt_block)
+        # #9: `type_binders + proof_binders` order, bounded `∀`, `precondition` hyp reuse, unqualified same-spec manual.
+        self.assertIn(
+            "public theorem splitText_preserves_small (input : String) (delim : Char) (inputValid : isSmallString input = true) : ∀ tok ∈ splitText input delim, isSmallString tok = true := by",
+            challenge_lean,
+        )
+        self.assertIn(
+            "public theorem encodeSmall_inverts_decodeSmall (input : List UInt8) (precondition : (input).all isSmallByte = true) : encodeSmall (decodeSmall input precondition) = input := by",
+            challenge_lean,
+        )
+        self.assertNotIn("W4a.encodeSmall", challenge_lean)
+        self.assertNotIn("W4a.decodeSmall", challenge_lean)
+        # #10: Pass 1b5 inferred leading `Assert:` proof param on `lean-manual` `<ol>` algorithm `decodeSmall`.
+        decode_params = manifest["symbols"]["op-manual-decode"]["params"]
+        self.assertEqual(len(decode_params), 2)
+        self.assertEqual(decode_params[1]["name"], "precondition")
+        self.assertIn("isSmallByte", decode_params[1]["type"])
 
 
 if __name__ == "__main__":

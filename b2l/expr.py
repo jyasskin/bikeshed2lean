@@ -137,6 +137,21 @@ class ExprCompiler:
                 out[j] = wrapper_symbol.refined_base
         return out
 
+    def _container_elem_type(self, owner_type: str) -> str:
+        """Infer element type from `List E`, list-backed aliases, or single-parameter container types (e.g. `Queue Elem`)."""
+        elem = list_elem_type(owner_type, self.registry)
+        if elem:
+            return elem
+        s = owner_type.strip()
+        if s.startswith("(") and s.endswith(")"):
+            s = s[1:-1].strip()
+        parts = s.split(None, 1)
+        if len(parts) == 2 and parts[0] not in ("Option", "Sum", "Except"):
+            sym = self.registry.find_by_type_name(parts[0]) or self.registry.by_local_name.get(parts[0].split(".")[-1])
+            if sym is not None and sym.kind == "type":
+                return parts[1].strip()
+        return ""
+
     def _infer_tokens_type(self, tokens: list[Tok], env: dict[str, str], line: int) -> str:
         """Best-effort Lean type inference for an expression token sequence (used for Option/UInt coercions)."""
         clean = [token for token in tokens if token.kind != "text" or token.val.strip(" .")]
@@ -316,12 +331,22 @@ class ExprCompiler:
                 ref_symbol = self.registry.resolve_token(last_token, line, required=False)
                 if ref_symbol is not None:
                     return ref_symbol.return_type or ref_symbol.type
+                poss_tail = self._tokens_after_regex(clean, r"'s\b")
+                poss_text = " ".join(t.val.lower() for t in poss_tail if t.kind in ("text", "ref")).strip()
+                if poss_text in ("last item", "first item"):
+                    owner_tokens = self._tokens_before_regex(clean, r"'s\b")
+                    owner_type = self._infer_tokens_type(owner_tokens, env, line) if owner_tokens else ""
+                    if owner_type.startswith("Option "):
+                        owner_type = owner_type[len("Option ") :].strip()
+                    elem = self._container_elem_type(owner_type)
+                    if elem:
+                        return elem
             if last_token.kind == "text":
                 lt = re.sub(r"^'s\s+", "", last_token.val.strip().lower())
                 if lt in ("size", "length", "code point length", "value"):
                     return "Nat"
                 if lt in ("last item", "first item") or re.match(r"^\[[^\]]+\]$", lt):
-                    # Infer element type of `<owner>'s last item` / `<owner>'s [idx]` (supports `List E` and 2-variant sum types)
+                    # Infer element type of `<owner>'s last item` / `<owner>'s [idx]` (supports `List E`, 1-arg containers, and 2-variant sum types)
                     owner_tokens = self._tokens_before_regex(clean, r"'s\b")
                     owner_type = self._infer_tokens_type(owner_tokens, env, line) if owner_tokens else ""
                     if owner_type.startswith("Option "):
@@ -331,8 +356,9 @@ class ExprCompiler:
                         field_symbol = self.registry.resolve_token(clean[-2], line, required=False)
                         if field_symbol is not None and (field_symbol.return_type or field_symbol.type):
                             owner_type = field_symbol.return_type or field_symbol.type
-                    if owner_type.startswith("List "):
-                        return owner_type[5:].strip()
+                    elem = self._container_elem_type(owner_type)
+                    if elem:
+                        return elem
                     other_symbol = self.registry.find_sum_type(owner_type) if owner_type else None
                     if other_symbol is not None and other_symbol.ctors:
                         list_ctor = next((ctor for ctor in other_symbol.ctors if ctor.is_list and (ctor.payload_type or "").startswith("List ")), None)
@@ -350,8 +376,9 @@ class ExprCompiler:
             owner_type = self._infer_tokens_type(seq_tokens, env, line) if seq_tokens else ""
             if owner_type.startswith("Option "):
                 owner_type = owner_type[len("Option ") :].strip()
-            if owner_type.startswith("List "):
-                return owner_type[5:].strip()
+            elem = self._container_elem_type(owner_type)
+            if elem:
+                return elem
             other_symbol = self.registry.find_sum_type(owner_type) if owner_type else None
             if other_symbol is not None and other_symbol.ctors:
                 list_ctor = next((ctor for ctor in other_symbol.ctors if ctor.is_list and (ctor.payload_type or "").startswith("List ")), None)
@@ -2804,12 +2831,12 @@ class ExprCompiler:
             seq_like_elem_type_val = seq_like_elem_type(eff_type, self.registry)
             if seq_like_elem_type_val is not None:
                 return f"((Bikeshed2Lean.SeqLike.toList {self._atom_arg(eff_expr)}).getLast!)", seq_like_elem_type_val
-            return f"({eff_expr}.getLast!)", (eff_type[5:].strip() if eff_type.startswith("List ") else "")
+            return f"({eff_expr}.getLast!)", self._container_elem_type(eff_type)
         if prop_text == "first item":
             seq_like_elem_type_val = seq_like_elem_type(eff_type, self.registry)
             if seq_like_elem_type_val is not None:
                 return f"((Bikeshed2Lean.SeqLike.toList {self._atom_arg(eff_expr)}).head!)", seq_like_elem_type_val
-            return f"({eff_expr}.head!)", (eff_type[5:].strip() if eff_type.startswith("List ") else "")
+            return f"({eff_expr}.head!)", self._container_elem_type(eff_type)
         if prop_text == "first two code points":
             return f"(String.ofList ({eff_expr}.toList.take 2))", "String"
         ordinal_match = re.match(r"^(first|second|third|fourth|fifth)\s+code\s+point$", prop_text)
@@ -3064,6 +3091,9 @@ class ExprCompiler:
                     i += 2
                     continue
             if token.kind == "var":
+                if env.get(f"_type_var_{sanitize_ident(token.val)}") == "1":
+                    i += 1
+                    continue
                 arg_expr = self._var_expr(token.val, env)
                 arg_type = self._var_type(token.val, env)
                 if pos_idx < len(explicit_param_list):
@@ -3338,6 +3368,33 @@ class ExprCompiler:
         goal = proof_type
         for param_name, aexpr in param_map.items():
             goal = re.sub(rf"\b{re.escape(param_name)}\b", aexpr, goal)
+        # 0. Check in-scope proposition hypotheses (`_prop_<name>`) and theorem witnesses (`_witness_<idx>`) before tactic fallback.
+        def _norm_prop(prop: str) -> str:
+            s = re.sub(r"\s+", " ", self._strip_outer_parens(prop)).strip()
+            s = re.sub(r"\(\s*([A-Za-z_][A-Za-z0-9_'.]*)\s*\)", r"\1", s)
+            if self.registry.namespace:
+                s = re.sub(rf"\b{re.escape(self.registry.namespace)}\.", "", s)
+            return s
+
+        norm_goal = _norm_prop(goal)
+        for env_key, env_val in env.items():
+            if env_key.startswith("_prop_") and _norm_prop(env_val) == norm_goal:
+                return env_key[len("_prop_") :]
+        if ".all " in goal:
+            goal_all_tail = goal.split(".all ", 1)[-1].strip()
+            for env_key, env_val in env.items():
+                if not env_key.startswith("_witness_"):
+                    continue
+                w_parts = env_val.split("|", 2)
+                if len(w_parts) != 3:
+                    continue
+                w_name, w_arg_ty, w_template = w_parts
+                if ".all " in w_template and w_template.split(".all ", 1)[-1].strip() == goal_all_tail:
+                    for v_k, v_e in env.items():
+                        if v_k.startswith("_"):
+                            continue
+                        if env.get(f"_ty_{v_k}", "").split(".")[-1] == w_arg_ty.split(".")[-1]:
+                            return f"({w_name} {v_e})"
         # 1. Non-empty check `Bikeshed2Lean.isIdentical (<x>) ("") = false` (or `(<x>).val ≠ ""`)
         #    when `x` comes from a wrapper type carrying `.nonEmpty` or a local non-empty hypothesis
         ident_goal = self._extract_is_identical_eq(goal)

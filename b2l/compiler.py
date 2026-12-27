@@ -21,6 +21,7 @@ from .codegen import (
     ImperativeCompiler,
     _infer_declarative_subject_type,
     _infer_params_from_tokens,
+    _instantiate_bare_container_type,
     _resolve_clause_type,
     _resolve_plain_type_phrase,
     _resolve_symbol_as_lean_type,
@@ -941,8 +942,8 @@ class SpecCompiler:
         # Pass 1b4: Propagate `context_params` across ALL algorithms, state machines, setters, and grammar rules
         self._propagate_all_context_params()
 
-        # Pass 1b5: Pre-register leading `Assert:` proof parameters on regular `<ol>` algorithms so forward callers see them
-        for algo_entry in self._algo_entries:
+        # Pass 1b5: Pre-register leading `Assert:` proof parameters on regular and `lean-manual` `<ol>` algorithms so forward callers see them
+        for algo_entry in self._algo_entries + self._manual_algo_entries:
             symbol = algo_entry.symbol
             if algo_entry.ol_el is None or symbol.kind == "state-machine" or symbol.effect == "state-machine":
                 continue
@@ -2343,8 +2344,18 @@ class SpecCompiler:
                     existing_insts.add(inst_ty)
                     to_add.append(ParamSpec(name="", type=inst_ty, instance=True))
 
-        _collect(direct_eq if direct_eq is not None else inherited_eq, is_direct=(direct_eq is not None), tc_name="BEq", attr_name="lean-needs-equality")
-        _collect(direct_inh if direct_inh is not None else inherited_inh, is_direct=(direct_inh is not None), tc_name="Inhabited", attr_name="lean-needs-inhabited")
+        _collect(
+            direct_eq if direct_eq is not None else inherited_eq,
+            is_direct=(direct_eq is not None and direct_eq != inherited_eq),
+            tc_name="BEq",
+            attr_name="lean-needs-equality",
+        )
+        _collect(
+            direct_inh if direct_inh is not None else inherited_inh,
+            is_direct=(direct_inh is not None and direct_inh != inherited_inh),
+            tc_name="Inhabited",
+            attr_name="lean-needs-inhabited",
+        )
         if not to_add:
             return
         insert_at = 0
@@ -2399,11 +2410,22 @@ class SpecCompiler:
                                     if resolved_symbol is not None and (resolved_symbol.type or resolved_symbol.return_type or resolved_symbol.member_of):
                                         subj_type = resolved_symbol.type or resolved_symbol.return_type or resolved_symbol.member_of
                                         break
-                    symbol.params = list(symbol.context_params) + [ParamSpec(name="value", type=subj_type or "String")]
+                    impl_prefix, applied_subj = _instantiate_bare_container_type(subj_type or "String", self.registry)
+                    symbol.params = impl_prefix + list(symbol.context_params) + [ParamSpec(name="value", type=applied_subj)]
                 elif not entry.is_manual and symbol.kind == "algorithm" and entry.ol_el is None and entry.inline_tokens is None:
                     subj_type = _infer_declarative_subject_type(tokens, symbol.id, self.registry, entry.line)
                     if subj_type:
-                        symbol.params = list(symbol.context_params) + [ParamSpec(name="input", type=subj_type)]
+                        impl_prefix, applied_subj = _instantiate_bare_container_type(subj_type, self.registry)
+                        dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == symbol.id), -1)
+                        recv_name = "input"
+                        if dfn_idx > 0:
+                            for pre_tok in tokens[:dfn_idx]:
+                                if pre_tok.kind == "ref":
+                                    words = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", pre_tok.val)
+                                    if words:
+                                        recv_name = sanitize_ident(words[-1].lower())
+                                    break
+                        symbol.params = impl_prefix + list(symbol.context_params) + [ParamSpec(name=recv_name, type=applied_subj)]
 
             header_text = " ".join(t.val.lower() for t in tokens if t.kind == "text")
             if re.search(r"\bsetter\s+steps\b", header_text):
@@ -2484,7 +2506,7 @@ class SpecCompiler:
         dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn" and token.meta.get("id") == entry.symbol.id), -1)
         if dfn_idx < 0:
             return None
-        after_comma = ExprCompiler._tokens_after_regex(tokens[dfn_idx + 1 :], r",")
+        after_comma = ExprCompiler._tokens_after_regex(tokens[dfn_idx + 1 :], r":") or ExprCompiler._tokens_after_regex(tokens[dfn_idx + 1 :], r",")
         if not after_comma:
             return None
         sent1: list[Tok] = []
@@ -2836,7 +2858,13 @@ class SpecCompiler:
         # Sentence-level `They return <T>.` / `which return <T>:` / `returns <T>` / declarative `return ...`
         is_they_return = bool(re.search(r"\bthey\s+return\b", text_only))
         is_which_return = bool(re.search(r"\bwhich\s+return\b", text_only))
-        after_ret = ExprCompiler._tokens_after_regex(tokens, r"\b(?:they\s+return|which\s+return|returns|return)\b")
+        if is_they_return:
+            ret_pat = r"\bthey\s+return\b"
+        elif is_which_return:
+            ret_pat = r"\bwhich\s+return\b"
+        else:
+            ret_pat = r"\b(?:returns|return)\b"
+        after_ret = ExprCompiler._tokens_after_regex(tokens, ret_pat)
         if not after_ret:
             return None
         # Slice to end of sentence (`.` or `:`); `They return <T>` must end with `.`, never `:`.
@@ -2966,9 +2994,27 @@ class SpecCompiler:
                 lean_type, _ = _resolve_plain_type_phrase(plain, self.registry, allow_parameterized=False)
         if not lean_type:
             return None
-        # Substitute `String` -> `StrType` under `[StringLike StrType CharType]` (P11 Part 1).
-        if lean_type == "String" and len(sl_map) == 1:
-            return next(iter(sl_map))
+        # Substitute `String` (or any registered `StringLike`-compatible string carrier type) -> `StrType`
+        # and `List <that>` -> `List StrType` under `[StringLike StrType CharType]` (P11 Part 1).
+        if len(sl_map) == 1:
+            str_var = next(iter(sl_map))
+            string_carriers: set[str] = {"String"}
+            for (_, text_key), syms in self.registry.by_text.items():
+                if text_key == "string":
+                    for s in syms:
+                        if s.kind == "type" and not s.refined_type:
+                            carrier = _resolve_symbol_as_lean_type(s, self.registry)
+                            if carrier:
+                                string_carriers.add(carrier)
+                                string_carriers.add(carrier.split(".")[-1])
+            if lean_type in string_carriers or lean_type.split(".")[-1] in string_carriers:
+                return str_var
+            if lean_type.startswith("List "):
+                inner = lean_type[len("List ") :].strip()
+                if inner.startswith("(") and inner.endswith(")"):
+                    inner = inner[1:-1].strip()
+                if inner in string_carriers or inner.split(".")[-1] in string_carriers:
+                    return f"List {str_var}"
         # Fail closed on untyped bare container return types (e.g. `They return a <a>list</a>.` without `of <T>`).
         if is_bare_type_ctor(lean_type, self.registry):
             raise CompileError(

@@ -34,6 +34,7 @@ from .symbols import (
     explicit_params,
     extract_text_typeclasses,
     is_proof_param,
+    list_elem_type,
     seq_like_elem_type,
 )
 
@@ -430,7 +431,27 @@ class _BinderInfo:
     pred_sym: Symbol | None = None
     grammar_sym: Symbol | None = None
     refined_sym: Symbol | None = None
-    extra_hyp: str | None = None
+
+
+def _unqualify_same_spec_manual(text: str, registry: SymbolRegistry, namespace: str | None) -> str:
+    """Inside `namespace <NS>`, render same-spec `lean-manual` symbols without the redundant `<NS>.` prefix."""
+    if not namespace:
+        return text
+    prefix = f"{namespace}."
+    manuals = sorted(
+        {
+            sym.manual
+            for sym in registry.local_symbols.values()
+            if sym.manual and sym.manual.startswith(prefix)
+        },
+        key=len,
+        reverse=True,
+    )
+    out = text
+    for manual_name in manuals:
+        unqual = manual_name[len(prefix) :]
+        out = re.sub(rf"\b{re.escape(manual_name)}\b", unqual, out)
+    return out
 
 
 class PropCompiler:
@@ -544,9 +565,17 @@ class PropCompiler:
             if sm_field:
                 return f"(Bikeshed2Lean.StateMachineResult.toParseOutcome (·.{sm_field}) {env.get(v_name, sanitize_ident(v_name))})"
 
-        compiled = self.expr.compile_expr(clean, env, line)
-        # If `compiled` called a function that requires a proof arg (from `hyp_env` or `witnesses`), append it if missing.
-        # Also support generic `And.left` invariant projection when `hyp_env` holds a superset invariant.
+        call_env = dict(env)
+        if hyp_env:
+            for h_key, h_val in hyp_env.items():
+                if h_key.startswith("_prop_") or h_key.startswith("_inv_"):
+                    call_env[h_key] = h_val
+        for w_idx, w in enumerate(self.witnesses):
+            call_env[f"_witness_{w_idx}"] = f"{w.theorem_name}|{w.arg_type}|{w.prop_template}"
+
+        compiled = self.expr.compile_expr(clean, call_env, line)
+        # If `compiled` called a function that requires a proof arg (e.g. via nested call where `compile_expr`
+        # did not invoke `synthesize_call_proof_arg`), thread `_WitnessRecord` or `inv_clause_deps` projection.
         if hyp_env is not None or self.witnesses:
             hyps_map = hyp_env or {}
             for token in clean:
@@ -573,7 +602,10 @@ class PropCompiler:
                             if matched_witness:
                                 break
                     if matched_witness and matched_witness not in compiled:
-                        if compiled.startswith("(") and compiled.endswith(")"):
+                        tactic_m = re.search(r"\(by\s+first\s*\|[^)]+\)", compiled)
+                        if tactic_m is not None:
+                            compiled = compiled[: tactic_m.start()] + matched_witness + compiled[tactic_m.end() :]
+                        elif compiled.startswith("(") and compiled.endswith(")"):
                             compiled = f"{compiled[:-1]} {matched_witness})"
                         else:
                             compiled = f"({compiled} {matched_witness})"
@@ -587,7 +619,10 @@ class PropCompiler:
                                 have_inv = h_key[len("_inv_") :].split(":", 1)[0]
                                 proj = _project_invariant_hyp(self.registry, have_inv, want_inv, h_expr)
                                 if proj is not None and proj not in compiled:
-                                    if compiled.startswith("(") and compiled.endswith(")"):
+                                    tactic_m = re.search(r"\(by\s+first\s*\|[^)]+\)", compiled)
+                                    if tactic_m is not None:
+                                        compiled = compiled[: tactic_m.start()] + proj + compiled[tactic_m.end() :]
+                                    elif compiled.startswith("(") and compiled.endswith(")"):
                                         compiled = f"{compiled[:-1]} {proj})"
                                     else:
                                         compiled = f"({compiled} {proj})"
@@ -618,6 +653,33 @@ class PropCompiler:
             semi_parts = _split_top_level_regex(clean, re.compile(r";\s*"), maxsplit=1)
             if len(semi_parts) == 2 and semi_parts[0] and semi_parts[1]:
                 return self._compile_let_prop(semi_parts[0], semi_parts[1], env, line, hyps)
+
+        # 2b. Bounded universal quantification: `for every <var>x</var> in <seq>, <prop>`
+        if re.match(r"^for\s+(?:every|each|all)\b", plain):
+            comma_parts = _split_top_level_regex(clean, re.compile(r",\s*"), maxsplit=1)
+            if len(comma_parts) == 2 and comma_parts[0] and comma_parts[1]:
+                in_parts = _split_top_level_regex(comma_parts[0], re.compile(r"\b(?:in|of)\b", re.I), maxsplit=1)
+                if len(in_parts) == 2 and in_parts[0] and in_parts[1]:
+                    q_var = next((t for t in in_parts[0] if t.kind == "var"), None)
+                    if q_var is not None:
+                        seq_expr = _strip_outer_parens(
+                            self._compile_expr_with_witnesses(in_parts[1], env, line, hyp_env=hyps)
+                        )
+                        seq_ty = self.expr._infer_tokens_type(in_parts[1], env, line)
+                        elem_ty = list_elem_type(seq_ty, self.registry) or ""
+                        if not elem_ty and seq_like_elem_type(seq_ty, self.registry) is not None:
+                            elem_ty = seq_like_elem_type(seq_ty, self.registry) or ""
+                            seq_arg = f"({seq_expr})" if " " in seq_expr else seq_expr
+                            seq_expr = f"Bikeshed2Lean.SeqLike.toList {seq_arg}"
+                        lean_q = sanitize_ident(q_var.val)
+                        inner_env = dict(env)
+                        inner_env[q_var.val] = lean_q
+                        inner_env[lean_q] = lean_q
+                        if elem_ty:
+                            inner_env[f"_ty_{q_var.val}"] = elem_ty
+                            inner_env[f"_ty_{lean_q}"] = elem_ty
+                        body_prop = self.compile_prop(comma_parts[1], inner_env, line, hyp_env=hyps)
+                        return f"∀ {lean_q} ∈ {seq_expr}, {body_prop}"
 
         # 3. Equivalence: `<A> if and only if <B>`
         iff_parts = _split_top_level_regex(clean, re.compile(r",?\s*\bif\s+and\s+only\s+if\b", re.I), maxsplit=1)
@@ -1219,7 +1281,12 @@ class PropCompiler:
         body_start_idx = 0
         for idx, part in enumerate(comma_parts):
             p_plain = " ".join(t.val.lower() for t in part if t.kind == "text").strip()
-            has_binder = any(t.kind == "var" for t in part) and "(" in p_plain and ")" in p_plain
+            has_binder = (
+                any(t.kind == "var" for t in part)
+                and "(" in p_plain
+                and ")" in p_plain
+                and not re.match(r"^for\s+(?:every|each|all)\b", p_plain)
+            )
             if idx == 0 or (has_binder and not self._looks_like_clause(part)):
                 # Split `<a> and <b>` inside a single chunk
                 for sub in _split_top_level_regex(part, re.compile(r"\band\b", re.I)):
@@ -1259,7 +1326,8 @@ class PropCompiler:
 
         env: dict[str, str] = {}
         hyps: dict[str, str] = {}
-        sig_binders: list[str] = []
+        type_binders: list[str] = []
+        proof_binders: list[str] = []
         parsed_binders: list[_BinderInfo] = []
         for chunk in binder_chunks:
             binfo = self.parse_binder_item(chunk, line)
@@ -1277,46 +1345,54 @@ class PropCompiler:
                 env[binfo.var_name] = binfo.lean_var
                 env[f"_ty_{binfo.var_name}"] = carrier
                 env[f"_ty_{binfo.lean_var}"] = carrier
-                sig_binders.append(f"({binfo.lean_var} : {carrier})")
+                type_binders.append(f"({binfo.lean_var} : {carrier})")
                 hyp_name = f"{binfo.lean_var}Valid"
-                sig_binders.append(f"({hyp_name} : {pred_fn} {binfo.lean_var} = true)")
+                hyp_prop = f"{pred_fn} {binfo.lean_var} = true"
+                proof_binders.append(f"({hyp_name} : {hyp_prop})")
                 hyps[f"_pred_{pred_fn}:{binfo.lean_var}"] = hyp_name
+                hyps[f"_prop_{hyp_name}"] = hyp_prop
             elif binfo.pred_sym is not None and binfo.refined_sym is None:
                 carrier = _pred_carrier_type(binfo.pred_sym)
                 pred_fn = self.registry.ref_for_lean(binfo.pred_sym)
                 env[binfo.var_name] = binfo.lean_var
                 env[f"_ty_{binfo.var_name}"] = carrier
                 env[f"_ty_{binfo.lean_var}"] = carrier
-                sig_binders.append(f"({binfo.lean_var} : {carrier})")
+                type_binders.append(f"({binfo.lean_var} : {carrier})")
                 hyp_name = f"{binfo.lean_var}Valid"
-                sig_binders.append(f"({hyp_name} : {pred_fn} {binfo.lean_var} = true)")
+                hyp_prop = f"{pred_fn} {binfo.lean_var} = true"
+                proof_binders.append(f"({hyp_name} : {hyp_prop})")
                 hyps[f"_pred_{pred_fn}:{binfo.lean_var}"] = hyp_name
+                hyps[f"_prop_{hyp_name}"] = hyp_prop
             elif binfo.grammar_sym is not None:
                 g_fn = self.registry.ref_for_lean(binfo.grammar_sym)
                 env[binfo.var_name] = binfo.lean_var
                 env[f"_ty_{binfo.var_name}"] = "String"
                 env[f"_ty_{binfo.lean_var}"] = "String"
-                sig_binders.append(f"({binfo.lean_var} : String)")
+                type_binders.append(f"({binfo.lean_var} : String)")
                 hyp_name = f"{binfo.lean_var}Valid"
-                sig_binders.append(f"({hyp_name} : {g_fn} {binfo.lean_var})")
+                hyp_prop = f"{g_fn} {binfo.lean_var}"
+                proof_binders.append(f"({hyp_name} : {hyp_prop})")
                 hyps[f"_gram_{g_fn}:{binfo.lean_var}"] = hyp_name
+                hyps[f"_prop_{hyp_name}"] = hyp_prop
             else:
                 env[binfo.var_name] = binfo.lean_var
                 env[f"_ty_{binfo.var_name}"] = binfo.lean_type
                 env[f"_ty_{binfo.lean_var}"] = binfo.lean_type
-                sig_binders.append(f"({binfo.lean_var} : {binfo.lean_type})")
+                type_binders.append(f"({binfo.lean_var} : {binfo.lean_type})")
 
         for h_idx, h_chunk in enumerate(hyp_chunks):
             h_prop = self.compile_prop(h_chunk, env, line, hyp_env=hyps)
             h_name = f"h{h_idx + 1}" if len(hyp_chunks) > 1 else "precondition"
-            sig_binders.append(f"({h_name} : {h_prop})")
+            proof_binders.append(f"({h_name} : {h_prop})")
+            hyps[f"_prop_{h_name}"] = h_prop
             # Record invariant hypotheses for `inv_clause_deps` projection (`P19`)
             m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", h_prop.strip())
             if m_inv:
                 hyps[f"_inv_{m_inv.group(1)}:{m_inv.group(2)}"] = h_name
 
+        sig_binders = type_binders + proof_binders
         body_prop = self.compile_prop(body_toks, env, line, hyp_env=hyps)
-        signature = f"{' '.join(sig_binders)} : {body_prop}"
+        signature = _unqualify_same_spec_manual(f"{' '.join(sig_binders)} : {body_prop}", self.registry, namespace)
 
         # Record `_WitnessRecord` if this theorem proves `.all <pred> = true` for a single arg
         if len(parsed_binders) == 1 and ".all " in body_prop and body_prop.endswith("= true"):
@@ -1384,6 +1460,7 @@ class PropCompiler:
             env[f"_ty_{param.name}"] = param.type
             env[f"_ty_{clean_name}"] = param.type
             if is_proof_param(param):
+                hyps[f"_prop_{clean_name}"] = param.type
                 m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", param.type.strip())
                 if m_inv:
                     hyps[f"_inv_{m_inv.group(1)}:{m_inv.group(2)}"] = clean_name
@@ -1405,7 +1482,11 @@ class PropCompiler:
                     if meta.get("primary_env_type"):
                         env[f"_sm_env_type_{res_var.val}"] = str(meta["primary_env_type"])
                 body_prop = self.compile_prop(semi_parts[1], env, line, hyp_env=hyps)
-                signature = f"{' '.join(binders)} : let {lean_res} := {fn_call}; {body_prop}"
+                signature = _unqualify_same_spec_manual(
+                    f"{' '.join(binders)} : let {lean_res} := {fn_call}; {body_prop}",
+                    self.registry,
+                    namespace,
+                )
                 return CompiledTheorem(
                     name=name,
                     lean_name=bs_lean.qualifyLeanName(name, namespace),
@@ -1417,7 +1498,8 @@ class PropCompiler:
                 )
 
         body_prop = self.compile_prop(tail_toks, env, line, hyp_env=hyps)
-        signature = f"{' '.join(binders)} : {body_prop}" if binders else f": {body_prop}"
+        raw_sig = f"{' '.join(binders)} : {body_prop}" if binders else f": {body_prop}"
+        signature = _unqualify_same_spec_manual(raw_sig, self.registry, namespace)
         return CompiledTheorem(
             name=name,
             lean_name=bs_lean.qualifyLeanName(name, namespace),

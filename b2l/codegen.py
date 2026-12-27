@@ -1434,47 +1434,7 @@ class ImperativeCompiler:
                 if assemble_prod and src_type_check and "×" in src_type_check:
                     assemble_prod = False
                     effective_return_type = self.ret_type
-                dst_ref = self.registry.find_refined_type(effective_return_type)
-                if dst_ref is not None and (dst_ref.refined_base or "String") == "String":
-                    src_type = src_type_check
-                    if src_type.split(".")[-1] != dst_ref.refined_type:
-                        src_ref = self.registry.find_refined_type(src_type)
-                        base_expr = f"({val_expr}).val" if src_ref is not None else val_expr
-                        all_proof = next((header_p for header_p in self.proof_params if ".all " in header_p.type), None)
-                        if all_proof is not None and not base_expr.startswith('"'):
-                            header_p = all_proof
-                            callees: list[str] = []
-                            for token in expr_tokens:
-                                if token.kind == "ref":
-                                    cs = self.registry.resolve_token(token, line, required=False)
-                                    if cs is not None and cs.spec == self.registry.current_spec and cs.kind == "algorithm":
-                                        if cs.local_name not in callees:
-                                            callees.append(cs.local_name)
-                            pred_roots = self.registry.extract_local_pred_names(header_p.type) + [self.registry.ref_for_lean(dst_ref)]
-                            _, full_preds = _refinement_simp_items(self.registry, pred_roots)
-                            simp_items: list[str] = callees + full_preds
-                            simp_items.extend(
-                                [
-                                    "String.toList_ofList",
-                                    "List.all_eq_true",
-                                    "List.mem_map",
-                                    "Bikeshed2Lean.uint8_le_iff_toNat",
-                                    "Bool.and_eq_true",
-                                    "decide_eq_true_eq",
-                                ]
-                            )
-                            val_expr = (
-                                f"⟨{base_expr}, by "
-                                f"simp only [{', '.join(simp_items)}] at {header_p.name} ⊢; "
-                                f"rintro _ ⟨byte, byteMem, rfl⟩; "
-                                f"rw [Bikeshed2Lean.char_ofNat_uint8_toNat]; "
-                                f"have byteValid := {header_p.name} byte byteMem; "
-                                f"simp at byteValid; omega⟩"
-                            )
-                        else:
-                            val_expr = _coerce_rhs_to_type(val_expr, expr_tokens, effective_return_type, env, self.expr, line)
-                else:
-                    val_expr = _coerce_rhs_to_type(val_expr, expr_tokens, effective_return_type, env, self.expr, line)
+                val_expr = _coerce_rhs_to_type(val_expr, expr_tokens, effective_return_type, env, self.expr, line)
             if assemble_prod:
                 trailing = self._match_trailing_return_slots(ret_parts[1:], env)
                 if trailing is not None:
@@ -5107,7 +5067,7 @@ class ImperativeCompiler:
         do_ctx: _DoContext,
         refresh_ptr: bool = False,
     ) -> list[str]:
-        """Match a `LoopOutcome` from `forEachSkipLoop`, `forEachLoopM`, or `let rec loop`, writing back any outer `let mut` vars."""
+        """Match a `LoopOutcome` from `forEachLoopM` or `let rec loop`, writing back any outer `let mut` vars."""
         ok_pat, post_assigns, next_env = self._build_loop_ok_pat(mut_vars, rest, env, do_ctx=do_ctx, refresh_ptr=refresh_ptr)
         out.append(f"match {scrutinee} with")
         if self._while_rec is not None:
@@ -7722,6 +7682,18 @@ def compile_declarative_definition(
     explicit_params_str = el_attr(dfn_el, "data-lean-params") or el_attr(p_el, "data-lean-params")
     explicit_ret = el_attr(dfn_el, "data-lean-ret") or el_attr(p_el, "data-lean-ret")
 
+    def _resolve_decl_params(fallback_tokens: list[Tok]) -> list[ParamSpec]:
+        if explicit_params_str:
+            return parse_lean_params(explicit_params_str)
+        if symbol.params:
+            return list(symbol.params)
+        return _infer_params_from_tokens(fallback_tokens, registry, line)
+
+    def _mark_type_vars(env_map: dict[str, str], param_list: list[ParamSpec]) -> None:
+        for param in param_list:
+            if param.implicit and param.name and param.type == "Type":
+                env_map[f"_type_var_{param.name}"] = "1"
+
     # 2a. Non-empty refined subtype predicate (`A <dfn>X</dfn> is a non-empty <BaseType>.`, P24)
     if re.search(r"\bis\s+a\s+non-?empty\b", text_only):
         after_ne = ExprCompiler._tokens_after_regex(tokens, r"\bnon-?empty\b")
@@ -7778,14 +7750,23 @@ def compile_declarative_definition(
         ]
 
     # 11b. Single-sentence `return <expr>`
-    if re.search(r"\breturn\b", text_only):
-        after_ret = ExprCompiler._tokens_after_regex(tokens, r"\breturn\b")
-        params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_tokens(tokens, registry, line)
+    if re.search(r"(?<!they )(?<!which )\breturn\b", text_only):
+        after_ret_all = ExprCompiler._tokens_after_regex(tokens, r"(?<!they )(?<!which )\breturn\b")
+        after_ret: list[Tok] = []
+        for token in after_ret_all:
+            if token.kind == "text" and "." in token.val:
+                pre_dot = token.val.split(".", 1)[0].strip()
+                if pre_dot:
+                    after_ret.append(Tok("text", pre_dot))
+                break
+            after_ret.append(token)
+        params = _resolve_decl_params(tokens)
         return_type = explicit_ret or symbol.return_type or ""
         env = {param.name: param.name for param in params if not param.implicit and not param.instance}
         for param in params:
             if not param.implicit and not param.instance:
                 env[f"_ty_{param.name}"] = param.type
+        _mark_type_vars(env, params)
         init_text_typeclass_env(env, params, return_type)
         expr_compiler = ExprCompiler(registry, source)
         expr_expr = expr_compiler.compile_expr(after_ret, env, line)
@@ -7803,7 +7784,7 @@ def compile_declarative_definition(
 
     # 12b. One-sentence standalone `<p>` `for each` creation/mutation (P02 keeps 7 standalone `<p>` `for each` defs)
     if re.search(r"\bfor\s+each\b", full_text):
-        params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_tokens(tokens, registry, line)
+        params = _resolve_decl_params(tokens)
         exp_params = [param for param in params if not param.implicit and not param.instance]
         if exp_params:
             fe_idx = next(
@@ -7887,12 +7868,12 @@ def compile_declarative_definition(
     # 13a/13b. One-sentence `mut-pos` / `mut-self` wrapper (`To <dfn> ... given <args>, <stmt>.`)
     effective_decl = el_attr(dfn_el, "data-lean-effect") or el_attr(p_el, "data-lean-effect") or symbol.effect
     if effective_decl in ("mut-pos", "mut-self"):
-        params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_tokens(tokens, registry, line)
+        params = _resolve_decl_params(tokens)
         exp_params = [param for param in params if not param.implicit and not param.instance]
         if exp_params:
             dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn"), 0)
             after_dfn = tokens[dfn_idx + 1 :]
-            after_comma = ExprCompiler._tokens_after_regex(after_dfn, r",")
+            after_comma = ExprCompiler._tokens_after_regex(after_dfn, r":") or ExprCompiler._tokens_after_regex(after_dfn, r",")
             sent1: list[Tok] = []
             for token in after_comma:
                 if token.kind == "text" and "." in token.val:
@@ -7965,7 +7946,7 @@ def compile_declarative_definition(
     # 14. Single-sentence predicate: `A <T> [<var>] <dfn> ... if <cond>`
     if re.search(r"\bif\b", text_only):
         after_if = ExprCompiler._tokens_after_regex(tokens, r"\bif\b")
-        params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_tokens(tokens, registry, line)
+        params = _resolve_decl_params(tokens)
         if not params:
             dfn_idx = next((i for i, token in enumerate(tokens) if token.kind == "dfn"), len(tokens))
             lean_type = "String"
@@ -7978,12 +7959,14 @@ def compile_declarative_definition(
                     if resolved_symbol is not None and resolved_symbol.kind in ("type", "struct", "enum"):
                         lean_type = registry.ref_for_lean(resolved_symbol)
                         break
-            params = [ParamSpec(name="value", type=lean_type)]
+            impl_prefix, applied_ty = _instantiate_bare_container_type(lean_type, registry)
+            params = impl_prefix + [ParamSpec(name="value", type=applied_ty)]
         p_var = next((param.name for param in params if not param.implicit and not param.instance), "value")
         env = {param.name: param.name for param in params if not param.implicit and not param.instance}
         for param in params:
             if not param.implicit and not param.instance:
                 env[f"_ty_{param.name}"] = param.type
+        _mark_type_vars(env, params)
         init_text_typeclass_env(env, params, "Bool")
         cond_tokens = _substitute_its(after_if, p_var)
         expr_compiler = ExprCompiler(registry, source)
@@ -8021,11 +8004,14 @@ def compile_declarative_definition(
                     break
                 is_sent.append(token)
             if is_sent:
-                params = parse_lean_params(explicit_params_str) if explicit_params_str else _infer_params_from_tokens(tokens[: dfn_idx + len(after_dfn) - len(after_is) + 1], registry, line)
+                before_is = ExprCompiler._tokens_before_regex(after_dfn, r"\bis\b")
+                header_slice = tokens[: dfn_idx + 1] + before_is
+                params = _resolve_decl_params(header_slice)
                 exp_params = [param for param in params if not param.implicit and not param.instance]
                 env = {param.name: param.name for param in exp_params}
                 for param in exp_params:
                     env[f"_ty_{param.name}"] = param.type
+                _mark_type_vars(env, params)
                 return_type = explicit_ret or symbol.return_type or ""
                 init_text_typeclass_env(env, params, return_type)
                 expr_compiler = ExprCompiler(registry, source)
@@ -8147,7 +8133,7 @@ def _resolve_plain_type_phrase(raw: str, registry: SymbolRegistry, *, allow_para
         return "Bool", None
     if re.search(r"\bstring\b", cleaned):
         return "String", None
-    if re.search(r"\bnon-?negative\s+integer\b", cleaned):
+    if re.search(r"\bnon-?negative\s+integers?\b", cleaned):
         return "Nat", None
     return "", None
 
@@ -8205,6 +8191,19 @@ def _type_ctor_arity(lean_type: str, registry: SymbolRegistry) -> int:
         if non_inst:
             return len(non_inst)
     return 1
+
+
+def _instantiate_bare_container_type(lean_type: str, registry: SymbolRegistry) -> tuple[list[ParamSpec], str]:
+    """Instantiate a bare generic container type (`List` -> `{Elem : Type}`, `List Elem`; 2-arg -> `{Key : Type} {Value : Type}`, `<Map> Key Value`)."""
+    arity = _type_ctor_arity(lean_type, registry)
+    if arity == 1:
+        return [ParamSpec(name="Elem", type="Type", implicit=True)], f"{lean_type} Elem"
+    if arity == 2:
+        return [
+            ParamSpec(name="Key", type="Type", implicit=True),
+            ParamSpec(name="Value", type="Type", implicit=True),
+        ], f"{lean_type} Key Value"
+    return [], lean_type
 
 
 def _record_type_var(raw_name: str, type_vars: list[str] | None, *, allowed_type_vars: set[str] | None, line: int) -> str:
@@ -8504,7 +8503,7 @@ def _slice_header_param_tokens(tokens: list[Tok]) -> list[Tok]:
     seen_dfn = any(t.kind == "dfn" for t in tokens)
     passed_dfn = not seen_dfn
     body_split_re = re.compile(
-        r"(?:\.(?:\s|$)|:|,\s*(?:for\s+each|return|set|let|append|prepend|remove|replace|run\s+(?:the|these))\b|\b(?:is\s+to|which\s+return|they\s+return)\b)",
+        r"(?:\.(?:\s|$)|:|,\s*(?:for\s+each|return|set|let|append|prepend|remove|replace|run\s+(?:the|these)|create\s+a\s+new)\b|\b(?:is\s+to|is\s+the\s+result\s+of|which\s+return|they\s+return)\b)",
         flags=re.I,
     )
     if_split_re = re.compile(r"\bif\b", flags=re.I)
@@ -8513,6 +8512,11 @@ def _slice_header_param_tokens(tokens: list[Tok]) -> list[Tok]:
             passed_dfn = True
             out.append(token)
             continue
+        if token.kind == "ref" and depth == 0 and passed_dfn:
+            norm_val = re.sub(r"\s+", " ", token.val.strip().lower())
+            norm_lt = re.sub(r"\s+", " ", token.lt.strip().lower())
+            if norm_val == "for each" or norm_lt == "for each":
+                break
         if token.kind != "text":
             out.append(token)
             continue
