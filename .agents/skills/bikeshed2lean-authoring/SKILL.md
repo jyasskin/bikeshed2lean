@@ -25,7 +25,7 @@ Consult [docs/AUTHORING.md](../../../docs/AUTHORING.md) and [docs/decisions/READ
 
 ## Invariants, Theorems, and Challenge Verification
 
-- **Strict 1-per-block rule:** Keep strictly 1 theorem per `.theorem` block and 1 invariant per `.invariant` block, with no descendant `lean*` attributes inside them (besides pure `<var>` type annotations where supported).
+- **Strict 1-per-block rule:** Keep strictly 1 theorem per `.theorem` block and 1 invariant per `.invariant` block, with no descendant `lean*` attributes inside them.
   Use explicit `Given <var>x</var> (a [=T=]), ...` binders in invariants (`T → Prop`) and `For any <var>x</var> (a [=T=]), ...` / `∃!` `"there exists a unique"` parse-tree prose in theorems, aiming for **0** `lean-signature` attributes.
 - **Grouping & heading outline:** Group related invariants via `<dfn lean-invariant for=...>` + `<ul>` of links/inline invariants.
   Place any theorem summary subsection `<h4 id=...-theorems>` only at the **end** of its parent `<h3>` so HTML heading outline generation does not swallow subsequent algorithms.

@@ -1460,7 +1460,7 @@ def _check_no_invariant_descendant_opt_in(
     ignored_classes: frozenset[str],
     source: str,
 ) -> None:
-    """Reject Lean opt-in attributes on strict descendants of a `.invariant` block (except pure `<var lean-type=...>`)."""
+    """Reject Lean opt-in attributes on strict descendants of a `.invariant` block."""
 
     def walk(node: Element) -> None:
         for child in node.children:
@@ -1469,24 +1469,12 @@ def _check_no_invariant_descendant_opt_in(
             if el_has_attr(child, "data-lean-ignore") or is_ignored(child, ignored_classes):
                 continue
             if el_has_lean_attr(child):
-                lean_keys: set[str] = set()
-                if child.rareBs:
-                    lean_keys.update(
-                        attr_name for attr_name in child.rareBs if attr_name == "bs-lean" or attr_name.startswith("bs-lean-")
-                    )
-                if child.attrs:
-                    lean_keys.update(
-                        attr_name
-                        for attr_name in child.attrs
-                        if attr_name in ("data-lean", "lean") or attr_name.startswith(("data-lean-", "lean-"))
-                    )
-                if not (child.tag == "var" and lean_keys <= {"bs-lean-type", "data-lean-type", "lean-type"}):
-                    raise CompileError(
-                        f"Lean opt-in attributes are not allowed on `<{child.tag}>` inside a `.invariant` block; "
-                        "split multiple invariants into separate `.invariant` blocks.",
-                        source=source,
-                        line=el_line(child) or el_line(invariant_el),
-                    )
+                raise CompileError(
+                    f"Lean opt-in attributes are not allowed on `<{child.tag}>` inside a `.invariant` block; "
+                    "split multiple invariants into separate `.invariant` blocks.",
+                    source=source,
+                    line=el_line(child) or el_line(invariant_el),
+                )
             walk(child)
 
     walk(invariant_el)

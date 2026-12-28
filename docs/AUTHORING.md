@@ -336,7 +336,7 @@ When a build fails, the failing stage tells you who acts and which escape hatch 
 
 | Stage & Owner | Command | Typical Failures | Fix / Escape Hatch |
 | --- | --- | --- | --- |
-| **1. HTML build** *(Spec editor)* | `bikeshed spec <spec>.bs <spec>.html` | Unknown `lean-*` typo, invalid [`lean-kind`](#41-valid-author-input-attributes)/[`lean-effect`](#41-valid-author-input-attributes), `Lean-Root`/`Lean-Import` syntax error, scoped `lean-params`/`lean-type` without `lean-kind`, invalid `lean-signature`, Lean opt-in attributes on descendants of `.theorem`/`.invariant`, empty or whitespace-containing `id` on an opted-in `.theorem` or non-ignored `.invariant`. | Fix attribute spelling/placement or metadata; Bikeshed never runs Lean. |
+| **1. HTML build** *(Spec editor)* | `bikeshed spec <spec>.bs <spec>.html` | Unknown `lean-*` typo, invalid [`lean-kind`](#41-valid-author-input-attributes)/[`lean-effect`](#41-valid-author-input-attributes), `Lean-Root`/`Lean-Import` syntax error, scoped `lean-params`/`lean-type` without `lean-kind`, `lean-type` on `<var>`, invalid `lean-signature`, Lean opt-in attributes on descendants of `.theorem`/`.invariant`, empty or whitespace-containing `id` on an opted-in `.theorem` or non-ignored `.invariant`. | Fix attribute spelling/placement or metadata; Bikeshed never runs Lean. |
 | **2. Compiler & HTML check** *(Spec editor)* | `lake --dir lean env bikeshed2lean --input <spec>.bs [--check]` | Exit `1` (`CompileError: <file>:<line>: ...`): unrecognized prose/step/invariant/theorem, multiple theorems or invariants in one block, cyclic `<dfn lean-invariant>` group, unresolved link, missing [`Termination:` note](#31-termination-notes), missing normative citation for `Lean-Import`, HTML/manifest mismatch, or `--check` drift. | Split into one theorem/invariant per block, fix links, or add a `Termination:` note; use `lean-ignore`, `lean-manual` ([`Prelude.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout)), or `lean-name` + `lean-signature`; re-run without `--check` on drift. |
 | **3. Lean typecheck** *(Proof engineer)* | `lake --dir lean build` | Type mismatch, unprovable `Assert:` / termination step, or any Lean warning (`warningAsError = true`). | Add a `lean-type` / `lean-ret` / `lean-params` hint, adjust [`Prelude.lean` / `Spec.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout), or fix the warning. |
 | **4. Proof audit** *(Proof engineer)* | `(cd lean && lake comparator)` | Exit `1`: theorem statement mismatch between `Challenge.lean` and [`Solution.lean`](#34-writing-lean-manual-bindings-preludelean-vs-speclean-and-the-5-layer-module-layout), forbidden axiom, or `sorry` in `Solution.lean`. Exit `2`: missing `lean/lake-manifest.json` or `bubblewrap` unavailable. | Align `Solution.lean` theorem statements verbatim with `Challenge.lean` and finish proofs cleanly. On exit `2`, see the [Section 3.3 note](#33-normative-theorem-blocks-challengelean-and-lake-comparator). |
@@ -1074,7 +1074,6 @@ def stepTracker (st : StepTracker) : Nat × StepTracker := ...
 | `lean-effect` *(Proof engineer for `mut-queue`)* | Calling convention (`pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, `mut-queue`). | Inferred for all except `mut-queue` and in-place mutations without `, in place,` / `updating <var>`; optional override. |
 | `lean-context-params` | Ambient parameters threaded into this function and all callers. | Propagated transitively; **explicit** only at the root declaration (usually a `lean-manual` oracle helper). |
 | `lean-state-type` | Local state struct name for bare field reads/writes. | Inferred from sibling `<dl>` struct or unique bare local struct field refs; optional override. |
-| `lean-type` *(on `<var>`)* | Overrides a local or parameter `<var>`'s type (e.g. `lean-type="Int"` for signed countdowns). | Optional override. |
 | `lean-elem-fn` *(Proof engineer)* | Also emits the element-level helper on range-shift sequence transforms. | **Explicit** when the helper is desired. |
 | `lean-ignore` *(on `<li>`)* | Skips an individual step inside `<ol>`. | Optional opt-out. |
 
@@ -1283,7 +1282,7 @@ Recognized `Termination:` forms:
    ```
    Also accepts `each iteration` and omits `on <var>input</var>` for single-argument measures.
 
-7. **Direct decreasing variable** *(supports `Nat` and signed `Int`, emitting `.toNat` for `Int` variables compared with `< 0` or annotated `lean-type="Int"`)*:
+7. **Direct decreasing variable** *(supports `Nat` and signed `Int`, emitting `.toNat` for `Int` variables compared with `< 0`)*:
    ```markdown
    Note: Termination: each iteration strictly decreases <var>remaining</var>.
    ```
@@ -1306,7 +1305,7 @@ Invariant: Given <var>g</var> (a [=gadget=]), if <var>g</var> [=gadget/is reserv
   Each non-ignored `.invariant` block must state a single invariant (a single `<p>` or a `<div class="invariant">` with a `Given ...` lead-in `<p>` and `<ul class="brief">` conjunct bullets).
   When a `.invariant` block omits an explicit `id`, Bikeshed automatically synthesizes a content-hashed `invariant-<8hex>` `id`;
   give the block an explicit `id` (non-empty and whitespace-free) if links to it should survive wording edits.
-  Lean opt-in attributes are not allowed on strict descendants of `.invariant` blocks (except pure `<var lean-type="...">`).
+  Lean opt-in attributes are not allowed on strict descendants of `.invariant` blocks.
   Explanatory `, i.e., ...` glosses are stripped automatically, so editors can keep human-readable clarifications alongside normative prose.
 - Add `<p class="invariant" lean>` to make `bikeshed2lean` error when the block's subject does not resolve to an opted-in local type.
 - Add `lean-ignore` to an individual `.invariant` block (or an enclosing heading/section) to skip a prose-only invariant.
@@ -1439,7 +1438,7 @@ Building on `digit rune` and `alnum rune` from [Section 2.3](#23-set):
 #### Theorem Compilation Rules
 
 Opt individual `.theorem` blocks in explicitly via `lean`, `lean-name`, or `lean-signature` **directly on `<p class="theorem">` or `<div class="theorem">`** (strictly **one theorem per `.theorem` block**).
-Lean opt-in attributes are not allowed on strict descendants of `.theorem` blocks (except pure `<var lean-type="...">`);
+Lean opt-in attributes are not allowed on strict descendants of `.theorem` blocks;
 split multiple theorems into separate `.theorem` blocks.
 When a `.theorem` block omits an explicit `id`, Bikeshed automatically synthesizes a content-hashed `theorem-<8hex>` `id` (like `.example`), which changes whenever the theorem's wording changes;
 give the theorem an explicit `id` (non-empty and whitespace-free) if links to it should survive wording edits:
@@ -1778,7 +1777,7 @@ and computes three derived-only public HTML attributes automatically on opted-in
 | `lean-ret` | `data-lean-ret` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | Yes from `They return` / `which return` prose (including `lean-manual` `<p>` defs); explicit for refined upgrades or polymorphic/dependent returns | Return payload type expression. |
 | `lean-effect` | `data-lean-effect` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` | Yes (except `mut-queue`, non-`pure` `lean-manual`, and in-place mutations without `, in place,` / `updating <var>`) | Calling convention: `pure`, `option`, `except`, `parse`, `state-machine`, `mut-pos`, `mut-self`, or `mut-queue`. |
 | `lean-aliasing` | `data-lean-aliasing` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>`, `<section>`, `<h2>`–`<h6>` *(inherited onto callables only)* | Optional (required as `both` on `mut-self` algorithms under `Lean-Aliasing: explicit-in-place-algorithms`) | Callable aliasing contract: `no-aliasing`, `alias-via-store` *(fails closed)*, or `both`. |
-| `lean-type` | `data-lean-type` | `<dfn>`, `<hN dfn>`, `<var>`, `<p>`, `<td>`, `<th>`, `<table>`, `<dl>`, `<div algorithm>`; plus `<section>`, non-`<dfn>` `<h2>`–`<h6>`, non-algorithm `<div>` *(require an active `lean-kind`)* | Defaults from context/prose | Explicit element, field, constant, `<var>`, or `List`-backed alias type. |
+| `lean-type` | `data-lean-type` | `<dfn>`, `<hN dfn>`, `<p>`, `<td>`, `<th>`, `<table>`, `<dl>`, `<div algorithm>`; plus `<section>`, non-`<dfn>` `<h2>`–`<h6>`, non-algorithm `<div>` *(require an active `lean-kind`)* | Defaults from context/prose | Explicit element, field, constant, or `List`-backed alias type. |
 | `lean-value-type` | `data-lean-value-type` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | Yes (from `lean-refined-type` or `optionally with a <T>` constructor prose) | Lean value type when referenced in type position. |
 | `lean-refined-type` | `data-lean-refined-type` | `<dfn>`, `<hN dfn>`, `<div algorithm>`, `<p>` | No (opt-in feature) | Generates a proof-carrying refinement `structure <Ident>` alongside a predicate/set. |
 | `lean-ctor` | `data-lean-ctor` | `<dfn>`, `<dt>` *(state-machine states)* | Yes (acronym/suffix-aware lowerCamelCase, 3-segment manual targets, stripping shared suffix on `sum` and `state` on state machines) | Explicit Lean constructor identifier. |

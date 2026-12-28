@@ -625,7 +625,28 @@ class SpecCompiler:
                             source=self.source_name,
                         )
 
+    def _validate_var_attrs(self) -> None:
+        for el in self.loaded.root.iterElements():
+            if el.tag != "var":
+                continue
+            bad_attr: str | None = None
+            if el.attrs:
+                for attr_name in ("lean-type", "data-lean-type"):
+                    if attr_name in el.attrs:
+                        bad_attr = attr_name
+                        break
+            if bad_attr is None and el.rareBs and "bs-lean-type" in el.rareBs:
+                bad_attr = "lean-type"
+            if bad_attr is not None:
+                raise CompileError(
+                    f"Attribute '{bad_attr}' is not supported on `<var>`; "
+                    "place type annotations on defining elements or algorithm `lean-params` instead.",
+                    source=self.source_name,
+                    line=el_line(el),
+                )
+
     def compile(self) -> tuple[str, dict[str, Any]]:
+        self._validate_var_attrs()
         self._validate_aliasing()
         self._validate_normative_imports()
         self._pass1_discover()

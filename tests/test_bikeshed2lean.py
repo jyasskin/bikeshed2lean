@@ -2417,7 +2417,7 @@ class TestOptionalBareLean(unittest.TestCase):
 <p>An <dfn export id="alpha-rune">alpha rune</dfn> is U+0061 (a).</p>
 
 <h2 id="s-out">Opted-Out Section</h2>
-<p>Unrecognized prose with <var lean-type="Nat">x</var> and <dfn><var lean-type="Nat">y</var></dfn> must stay ignored.</p>
+<p>Unrecognized prose with <var>x</var> and <dfn><var>y</var></dfn> must stay ignored.</p>
 <p lean-ignore>Explicitly ignored prose must also stay ignored.</p>
 <p>A <dfn export id="direct-rune" lean-kind="set" lean-type="Char">direct rune</dfn> is U+0062 (b).</p>
 <p lean-kind="const" lean-type="Nat" lean-name="paraNum">The <dfn export id="para-num">para number</dfn> is 9.</p>
@@ -2472,6 +2472,46 @@ class TestOptionalBareLean(unittest.TestCase):
             self.assertIn(expected, lean_code)
         self.assertEqual(manifest["symbols"]["uk-three"]["lean_name"], "SynthOpt.UlKind.three")
         typecheck_lean(lean_code)
+
+    def test_var_lean_type_fails_closed(self) -> None:
+        bs_source = make_spec(
+            """
+<div algorithm="bad var type" lean-name="badVarType" lean-ret="Nat">
+  <p>To <dfn export id="op-bad-var">bad var</dfn> given <var lean-type="Nat">x</var>:</p>
+  <ol><li>Return <var>x</var>.</li></ol>
+</div>
+""",
+            extra_meta="Lean-Namespace: SynthVarErr\n",
+        )
+        with self.assertRaises(CompileError) as src_ctx:
+            compile_spec_text(bs_source)
+        self.assertIn("not supported on <var>", str(src_ctx.exception))
+
+        # Even if a DOM bypasses Bikeshed validation with `data-lean-type`, raw `lean-type`,
+        # or `bs-lean-type` (`rareBs`) on `<var>`, `SpecCompiler.compile()` fails closed with `CompileError`.
+        base_source = make_spec(
+            """
+<div algorithm="var type guard" lean-name="varTypeGuard" lean-params="(x : Nat)" lean-ret="Nat">
+  <p>To <dfn export id="op-var-guard">var guard</dfn> given <var>x</var>:</p>
+  <ol><li>Return <var>x</var>.</li></ol>
+</div>
+""",
+            extra_meta="Lean-Namespace: SynthVarGuard\n",
+        )
+        for bad_attr, expected_reported in (
+            ("data-lean-type", "data-lean-type"),
+            ("lean-type", "lean-type"),
+            ("bs-lean-type", "lean-type"),
+        ):
+            compiler = SpecCompiler(content=base_source, source_name="synthetic.bs")
+            try:
+                var_el = next(el for el in compiler.loaded.root.iterElements() if el.tag == "var")
+                var_el.set(bad_attr, "Nat")
+                with self.assertRaises(CompileError) as ctx:
+                    compiler.compile()
+                self.assertIn(expected_reported, str(ctx.exception))
+            finally:
+                compiler.loaded.spec.close()
 
 
 class TestPackagingAndCliResolution(unittest.TestCase):

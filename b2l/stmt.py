@@ -1002,10 +1002,10 @@ class ImperativeParser:
     def _parse_let_stmt(self, tokens: list[Tok], line: int) -> Stmt:
         rest = self._strip_prefix_suffix(tokens, r"^let(?:\s+|$)", r"$")
         lhs, rhs = self._split_keyword_pair(rest, "be", line)
-        vars_ = [(token.val, token.meta.get("data-lean-type")) for token in lhs if token.kind == "var"]
+        vars_ = [token.val for token in lhs if token.kind == "var"]
         if not vars_:
             raise CompileError(f"No `<var>` on LHS of Let: {tokens_to_str(tokens)}", source=self.source, line=line)
-        return Stmt("let", {"vars": [v for v, _ in vars_], "var_types": {v: lean_type for v, lean_type in vars_ if lean_type}, "expr": rhs}, line)
+        return Stmt("let", {"vars": vars_, "expr": rhs}, line)
 
     def _parse_set_stmt(self, tokens: list[Tok], line: int, *, already_stripped: bool = False) -> list[Stmt]:
         rest = tokens if already_stripped else self._strip_prefix_suffix(tokens, r"^set(?:\s+|$)", r"$")

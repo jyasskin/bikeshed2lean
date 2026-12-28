@@ -1593,7 +1593,7 @@ class ImperativeCompiler:
         effective_return_type = ret_parts[0] if assemble_prod else self.ret_type
         if val_expr is not None:
             if expr_tokens is not None and effective_return_type and effective_return_type not in ("Unit", ""):
-                src_type_check = self.expr._infer_tokens_type(expr_tokens, env, line) or self._infer_expr_type(expr_tokens, env, None)
+                src_type_check = self.expr._infer_tokens_type(expr_tokens, env, line) or self._infer_expr_type(expr_tokens, env)
                 if assemble_prod and src_type_check and "×" in src_type_check:
                     assemble_prod = False
                     effective_return_type = self.ret_type
@@ -1676,10 +1676,9 @@ class ImperativeCompiler:
         return self.ret_type
 
     def _is_dead_none_let(self, stmt: Stmt, rest: list[Stmt]) -> str | None:
-        """Return the variable name if `stmt` is an untyped `let x := none` unconditionally overwritten by an immediately following `if`/`else`."""
+        """Return the variable name if `stmt` is `let x := none` unconditionally overwritten by an immediately following `if`/`else`."""
         vars_: list[str] = stmt.data.get("vars", [])
-        var_types: dict[str, str] = stmt.data.get("var_types", {})
-        if len(vars_) != 1 or var_types.get(vars_[0]):
+        if len(vars_) != 1:
             return None
         expr_tokens: list[Tok] = stmt.data.get("expr", [])
         text = " ".join(token.val.lower() for token in expr_tokens if token.kind in ("text", "ref")).strip(" .")
@@ -2300,7 +2299,7 @@ class ImperativeCompiler:
         char_only_simps = [simp_item for simp_item in full_simps if simp_item != self.registry.ref_for_lean(target_refined) and simp_item != "Bikeshed2Lean.StringLike.toChars_string"]
         outer_simps_str = ", ".join(outer_simps)
         char_simps_str = ", ".join(char_only_simps + ["Bool.and_eq_true", "decide_eq_true_eq"])
-        val_type = self.expr._infer_tokens_type(expr_tokens, env, line) or self._infer_expr_type(expr_tokens, env, None)
+        val_type = self.expr._infer_tokens_type(expr_tokens, env, line) or self._infer_expr_type(expr_tokens, env)
         val_refined = self.registry.find_refined_type(val_type)
 
         # Case 0: Multi-part `++` chains (`":" ++ x.val`, `"[" ++ y.val ++ "]"`) are always plain `String` expressions;
@@ -2622,9 +2621,7 @@ class ImperativeCompiler:
             return self.expr.compile_expr(tokens, next_env, line)
         return self.expr.compile_expr(tokens, env, line)
 
-    def _infer_expr_type(self, tokens: list[Tok], env: dict[str, str], explicit_type: str | None) -> str:
-        if explicit_type:
-            return explicit_type
+    def _infer_expr_type(self, tokens: list[Tok], env: dict[str, str]) -> str:
         text = re.sub(r"^(?:the|a|an)\s+", "", " ".join(token.val.lower() for token in tokens if token.kind == "text").strip())
         full_text = re.sub(r"^(?:the|a|an)\s+", "", " ".join(token.val.lower() for token in tokens if token.kind in ("text", "ref")).strip())
         if "position variable" in full_text or "pointer for" in full_text or "smallest index" in text:
@@ -2685,7 +2682,6 @@ class ImperativeCompiler:
         do_ctx: _DoContext,
     ) -> list[str]:
         vars_: list[str] = stmt.data["vars"]
-        var_types: dict[str, str] = stmt.data.get("var_types", {})
         expr_tokens: list[Tok] = stmt.data["expr"]
         line = stmt.line
         next_env = dict(env)
@@ -2822,7 +2818,7 @@ class ImperativeCompiler:
             if opt_symbol is not None:
                 call_expr = self.expr.compile_expr(expr_tokens, env, line)
                 lean_var = sanitize_ident(vars_[0])
-                opt_ret_type = self._infer_expr_type(expr_tokens, env, None) or opt_symbol.return_type
+                opt_ret_type = self._infer_expr_type(expr_tokens, env) or opt_symbol.return_type
                 if opt_ret_type.startswith("Option "):
                     opt_ret_type = opt_ret_type[len("Option ") :].strip()
                 if (
@@ -2894,7 +2890,7 @@ class ImperativeCompiler:
                 return lines
 
         # Check if RHS calls a tuple-returning function whose trailing slots update in-scope vars/state
-        if len(vars_) == 1 and not var_types.get(vars_[0]):
+        if len(vars_) == 1:
             call_symbol = self._find_primary_call_symbol(expr_tokens, line)
             if call_symbol is not None:
                 unpacked = self._try_compile_tuple_unpack(
@@ -2910,8 +2906,7 @@ class ImperativeCompiler:
                     return unpacked
 
         # Check if any declared variable is compared with `< 0` in `rest` -> use `Int` arithmetic!
-        uses_negative = self._vars_compared_below_zero(set(vars_), rest)
-        force_int = uses_negative or any(lean_type == "Int" for lean_type in var_types.values())
+        force_int = self._vars_compared_below_zero(set(vars_), rest)
         rhs_expr = self._compile_expr_with_int_hint(expr_tokens, env, line, force_int=force_int)
 
         # Record struct-field alias (`Let f be x's field`) or slot alias (`Let x be this's slot`) for write-back!
@@ -2971,7 +2966,7 @@ class ImperativeCompiler:
         for v in vars_:
             lean_v = sanitize_ident(v)
             v_type = "Int" if force_int else (
-                self._infer_expr_type(expr_tokens, env, var_types.get(v))
+                self._infer_expr_type(expr_tokens, env)
                 or self.expr._infer_tokens_type(expr_tokens, env, line)
             )
             if self.effect == "parse":
@@ -3207,7 +3202,7 @@ class ImperativeCompiler:
             return None
         return_type = (
             self.expr._infer_tokens_type(expr_tokens, env, line)
-            or self._infer_expr_type(expr_tokens, env, None)
+            or self._infer_expr_type(expr_tokens, env)
             or call_symbol.return_type
         )
         ret_parts = split_product_type(return_type) if return_type else []
@@ -3674,7 +3669,7 @@ class ImperativeCompiler:
         if target_type:
             next_env[f"_ty_{new_v}"] = target_type
         else:
-            inf_type = self.expr._infer_tokens_type(expr_tokens, env, line) or self._infer_expr_type(expr_tokens, env, None)
+            inf_type = self.expr._infer_tokens_type(expr_tokens, env, line) or self._infer_expr_type(expr_tokens, env)
             if inf_type:
                 next_env[f"_ty_{v}"] = inf_type
                 next_env[f"_ty_{new_v}"] = inf_type
@@ -5795,18 +5790,16 @@ class ImperativeCompiler:
         cur_env = dict(env)
         for stmt in stmts:
             if stmt.kind == "let":
-                var_types = stmt.data.get("var_types", {})
                 expr_tokens = stmt.data.get("expr", [])
-                inferred = self._infer_expr_type(expr_tokens, cur_env, None) or self.expr._infer_tokens_type(expr_tokens, cur_env, line)
-                for v in stmt.data.get("vars", []):
-                    value_type = var_types.get(v) or inferred
-                    if value_type:
-                        cur_env[f"_ty_{v}"] = value_type
+                inferred = self._infer_expr_type(expr_tokens, cur_env) or self.expr._infer_tokens_type(expr_tokens, cur_env, line)
+                if inferred:
+                    for v in stmt.data.get("vars", []):
+                        cur_env[f"_ty_{v}"] = inferred
             elif stmt.kind == "set":
                 target = stmt.data.get("target", [])
                 if len(target) == 1 and target[0].kind == "var" and target[0].val == var_name:
                     expr_tokens = stmt.data.get("expr", [])
-                    expr_type = self.expr._infer_tokens_type(expr_tokens, cur_env, line) or self._infer_expr_type(expr_tokens, cur_env, None)
+                    expr_type = self.expr._infer_tokens_type(expr_tokens, cur_env, line) or self._infer_expr_type(expr_tokens, cur_env)
                     if expr_type:
                         if expr_type.startswith("Option "):
                             inner = expr_type[len("Option ") :].strip()
@@ -6237,7 +6230,7 @@ class ImperativeCompiler:
             updated_env = dict(env)
             for v in vars_:
                 lean_var = sanitize_ident(v)
-                v_type = self._infer_expr_type(expr_tokens, env, stmt.data.get("var_types", {}).get(v)) or self.expr._infer_tokens_type(expr_tokens, env, line)
+                v_type = self._infer_expr_type(expr_tokens, env) or self.expr._infer_tokens_type(expr_tokens, env, line)
                 if ssa:
                     # Plain `let` preserves definitional equality for downstream `Assert:` proof synthesis
                     lines.append(f"let {lean_var} := {rhs_expr}")
@@ -6255,7 +6248,7 @@ class ImperativeCompiler:
             target_tokens = stmt.data["target"]
             append_symbol: Symbol | None = stmt.data.get("sym")
             val_expr = self.expr.compile_expr(expr_tokens, env, line)
-            val_type = self.expr._infer_tokens_type(expr_tokens, env, line) or self._infer_expr_type(expr_tokens, env, None)
+            val_type = self.expr._infer_tokens_type(expr_tokens, env, line) or self._infer_expr_type(expr_tokens, env)
             if val_type == "Option Char":
                 val_expr = f"({val_expr}.getD '\\x00')"
                 val_type = "Char"
@@ -7068,21 +7061,19 @@ def compile_state_machine_algorithm(
                 field_name = sanitize_ident(v)
                 if field_name in env_field_names:
                     continue
-                field_type = prev_stmt.data.get("var_types", {}).get(v)
-                if not field_type:
-                    struct_match = re.match(r"^\(\{\}\s*:\s*([^)]+)\)$", rhs_expr.strip())
-                    if struct_match:
-                        field_type = struct_match.group(1).strip()
-                    elif rhs_expr in ("true", "false"):
-                        field_type = "Bool"
-                    elif rhs_expr == '""':
-                        field_type = "String"
-                    elif rhs_expr.isdigit():
-                        field_type = "Nat"
-                    elif rhs_expr == "[]":
-                        field_type = "List Char"
-                    else:
-                        field_type = "String"
+                struct_match = re.match(r"^\(\{\}\s*:\s*([^)]+)\)$", rhs_expr.strip())
+                if struct_match:
+                    field_type = struct_match.group(1).strip()
+                elif rhs_expr in ("true", "false"):
+                    field_type = "Bool"
+                elif rhs_expr == '""':
+                    field_type = "String"
+                elif rhs_expr.isdigit():
+                    field_type = "Nat"
+                elif rhs_expr == "[]":
+                    field_type = "List Char"
+                else:
+                    field_type = "String"
                 env_fields.append((field_name, field_type, rhs_expr))
                 env_field_names.add(field_name)
                 env_field_types[field_name] = field_type
@@ -8094,7 +8085,7 @@ def compile_declarative_definition(
                     if char_var:
                         ret_var = char_var
                         init_expr = [Tok("text", "an empty"), c_ref] if c_ref is not None else [Tok("text", "empty list")]
-                        pre_stmts.append(Stmt("let", {"vars": [char_var], "expr": init_expr, "var_types": {}}, line))
+                        pre_stmts.append(Stmt("let", {"vars": [char_var], "expr": init_expr}, line))
                 elif re.search(r"\bas\b", after_dfn_text):
                     before_as = ExprCompiler._tokens_before_regex(after_dfn_pre, r"\bas\b")
                     after_as = ExprCompiler._tokens_after_regex(after_dfn_pre, r"\bas\b")
@@ -8102,7 +8093,7 @@ def compile_declarative_definition(
                     clone_tokens = ExprCompiler._tokens_after_regex(before_as, r"\bresult\s+of\b") or before_as
                     if char_var and clone_tokens:
                         ret_var = char_var
-                        pre_stmts.append(Stmt("let", {"vars": [char_var], "expr": clone_tokens, "var_types": {}}, line))
+                        pre_stmts.append(Stmt("let", {"vars": [char_var], "expr": clone_tokens}, line))
 
                 imp_parser = ImperativeParser(registry, ignored_classes, source)
                 fe_stmts: list[Stmt] = []
@@ -8870,7 +8861,7 @@ def _infer_params_from_tokens(
         if v in seen:
             continue
         seen.add(v)
-        lean_type = token.meta.get("data-lean-type") or ""
+        lean_type = ""
         is_opt = False
 
         # Collect preceding parameter clause tokens up to previous `<var>` / `<dfn>` / clause separator
@@ -8893,11 +8884,10 @@ def _infer_params_from_tokens(
         if paren_info is not None:
             inner_tokens, end_idx, tail_after_close_paren = paren_info
             skip_var_indices.update(range(idx + 1, end_idx + 1))
-            if not lean_type:
-                paren_type, paren_opt = _resolve_paren_type(inner_tokens, registry, line, type_vars=type_vars)
-                if paren_type:
-                    lean_type = paren_type
-                    is_opt = paren_opt
+            paren_type, paren_opt = _resolve_paren_type(inner_tokens, registry, line, type_vars=type_vars)
+            if paren_type:
+                lean_type = paren_type
+                is_opt = paren_opt
             if clause:
                 if not lean_type:
                     lean_type, clause_opt = _resolve_clause_type(clause, registry, line, type_vars=type_vars)
@@ -8907,10 +8897,8 @@ def _infer_params_from_tokens(
             after_text: str | None = tail_after_close_paren
             after_next_tok_idx = end_idx + 1
         else:
-            if not lean_type and clause:
+            if clause:
                 lean_type, is_opt = _resolve_clause_type(clause, registry, line, type_vars=type_vars)
-            elif clause:
-                is_opt = any(clause_token.kind == "text" and "optional" in clause_token.val.lower() for clause_token in clause)
             # Check for post-var `of <var>Elem</var>` or `from <var>K</var> to <var>V</var>` outside parens (e.g. `An <a>ordered set</a> |set| of |Elem|`)
             if (
                 lean_type

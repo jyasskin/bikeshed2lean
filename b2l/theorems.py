@@ -1892,21 +1892,6 @@ def _check_no_descendant_lean_opt_in(
             if el_has_attr(child, "data-lean-ignore") or is_ignored(child, non_theorem_ignored):
                 continue
             if el_has_lean_attr(child):
-                if child.tag == "var":
-                    extra_attrs = [
-                        attr_name
-                        for attr_name in (child.attrs or {})
-                        if (attr_name in ("data-lean", "lean") or attr_name.startswith(("data-lean-", "lean-")))
-                        and attr_name not in ("data-lean-type", "lean-type", "data-lean-ignore", "lean-ignore")
-                    ] + [
-                        attr_name
-                        for attr_name in (child.rareBs or {})
-                        if (attr_name == "bs-lean" or attr_name.startswith("bs-lean-"))
-                        and attr_name not in ("bs-lean-type", "bs-lean-ignore")
-                    ]
-                    if not extra_attrs:
-                        walk(child)
-                        continue
                 raise CompileError(
                     "Lean opt-in attributes are not allowed on descendants of a `.theorem` block; "
                     "place them directly on the `.theorem` element (one theorem per block).",
