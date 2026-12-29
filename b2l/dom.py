@@ -156,20 +156,16 @@ def el_has_lean_attr(el: Element) -> bool:
 
 
 def is_ignored(el: Element, ignored_classes: frozenset[str] = IGNORED_CLASSES) -> bool:
-    if el.tag in ("script", "style", "pre"):
-        return True
-    if el.tag == "a" and el_attr(el, "data-link-type") == "biblio":
-        return True
     if el_has_attr(el, "data-lean-ignore"):
         return True
-    return bool(el_classes(el) & ignored_classes)
+    return is_note_ignored(el, ignored_classes)
 
 
 def is_note_ignored(el: Element, ignored_classes: frozenset[str] = IGNORED_CLASSES) -> bool:
     """Like `is_ignored`, used for skipping non-normative subtrees (not `data-lean-ignore`)."""
     if el.tag in ("script", "style", "pre"):
         return True
-    if el.tag == "a" and el_attr(el, "data-link-type") == "biblio":
+    if el.tag == "a" and (el_attr(el, "data-link-type") == "biblio" or "self-link" in el_classes(el)):
         return True
     return bool(el_classes(el) & ignored_classes)
 
@@ -535,8 +531,6 @@ def tokenize_inline(
             else:
                 raw.append(Tok("dfn", clean_whitespace(el_text(n, ignored_classes)), _element_meta(n)))
         elif child_tag == "a":
-            if n.classes and "self-link" in n.classes:
-                return
             raw.append(Tok("ref", clean_whitespace(el_text(n, ignored_classes)), _element_meta(n)))
         elif child_tag == "code":
             if _has_semantic_child(n):

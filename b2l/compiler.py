@@ -1372,8 +1372,6 @@ class SpecCompiler:
                     clause_deps.append((idx, item.group_symbol.local_name))
                 elif item.invariant_el is not None:
                     for anchor_el in find_all(item.invariant_el, "a", self.ignored):
-                        if anchor_el.classes and "self-link" in anchor_el.classes:
-                            continue
                         ref_symbol = self.registry.resolve_href(anchor_el.get("href") or "")
                         if ref_symbol is not None and ref_symbol.kind == "invariant" and ref_symbol.id in group_by_id:
                             add_dep(group.symbol.id, ref_symbol.id)

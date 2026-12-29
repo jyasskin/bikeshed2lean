@@ -6724,6 +6724,70 @@ end InvGrp
 """
         typecheck_lean(lean_code, checks=checks)
 
+    def test_invariant_and_theorem_self_links_ignored_by_compiler(self) -> None:
+        bs_source = make_spec(
+            """
+<section id="s-types" lean>
+<h2>Types</h2>
+<p>A <dfn export id="t-str" lean-kind="type" lean-manual="String">string</dfn> holds text.</p>
+<p>A <dfn export id="t-num" lean-kind="type" lean-manual="Nat">count</dfn> is a nonnegative integer.</p>
+<p>A <dfn export id="t-widget" lean-kind="struct" lean-name="Widget">widget</dfn> is a struct. It has the following items:</p>
+<dl>
+  <dt><dfn export for="widget" id="f-widget-code">code</dfn></dt>
+  <dd>A [=count=].</dd>
+  <dt><dfn export for="widget" id="f-widget-label">label</dfn></dt>
+  <dd>A [=string=].</dd>
+</dl>
+</section>
+
+<section id="s-inv">
+<h2>Invariants and Theorems with Self-Links</h2>
+
+<div class="invariant" id="inv-bulleted">
+  <p>Given <var>w</var> (a [=widget=]):</p>
+  <ul class="brief">
+    <li><var>w</var>'s [=widget/code=] is not 0;</li>
+    <li><var>w</var>'s [=widget/label=] is not the empty string.</li>
+  </ul>
+</div>
+
+<p>A [=widget=]'s <dfn lean-invariant for="widget" lean-name="Widget.Invariant">widget invariants</dfn> are:</p>
+<ul>
+  <li id="li-inv-wrap"><p class="invariant" id="inv-li-inner">Given <var>w</var> (a [=widget=]), <var>w</var>'s [=widget/code=] is not 0.</p></li>
+  <li><a href="#inv-bulleted">The bulleted widget invariants</a>.</li>
+</ul>
+
+<p class="theorem" id="thm-selflink" lean-name="widgetInvariant_code_nz">For any <var>w</var> (a [=widget=]) such that <var>w</var> satisfies the [=widget/widget invariants=], <var>w</var>'s [=widget/code=] is not 0.</p>
+</section>
+""",
+            shortname="sl-inv",
+            extra_meta="Lean-Namespace: SlInv\n",
+        )
+        compiler = SpecCompiler(content=bs_source, source_name="sl-inv.bs")
+        try:
+            lean_code, _manifest = compiler.compile()
+            ch_code = compiler.render_challenge()
+            html_out = compiler.loaded.spec.serialize() or ""
+        finally:
+            compiler.close()
+
+        self.assertIn('<a class="self-link" href="#inv-bulleted"></a>', html_out)
+        self.assertIn('<a class="self-link" href="#li-inv-wrap"></a>', html_out)
+        self.assertIn('<a class="self-link" href="#inv-li-inner"></a>', html_out)
+        self.assertIn('<a class="self-link" href="#thm-selflink"></a>', html_out)
+        self.assertIn("def Widget.Invariant", lean_code)
+        self.assertIn("record.code ≠ 0", lean_code)
+        self.assertIn('record.label ≠ ""', lean_code)
+        self.assertIn("public theorem widgetInvariant_code_nz", ch_code)
+        self.assertIn("`#thm-selflink`", ch_code)
+
+        checks = """
+namespace SlInv
+example (w : Widget) (h : Widget.Invariant w) : w.code ≠ 0 := h.left
+end SlInv
+"""
+        typecheck_lean(lean_code, checks=checks)
+
     def test_manual_algo_div_and_pattern3b_parenthetical(self) -> None:
         bs_source = make_spec(
             """
