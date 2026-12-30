@@ -44,3 +44,10 @@ In other coding harnesses, pass the linked Markdown file directly as the prompt 
 
 - **Python naming readability:** For significant changes in `b2l/` or companion Bikeshed Python code, ask a fresh subagent moderately familiar with Bikeshed source and web specifications (not Lean or project conventions) to inspect representative 80–120-line slices and flag any names that are not self-explanatory (outside existing conventions in unpatched Bikeshed).
 - **Adversarial verification (`adversarial-critic`):** Run `adversarial-critic` on significant compiler, runtime, Bikeshed, or multi-spec changes to independently execute checks rather than trusting implementer summaries.
+- **Read-only reviewer verification:** Build `lean/.lake/build/` (and any downloaded test caches) in a writable workspace before spawning read-only reviewers that execute commands.
+  If a read-only reviewer hits errors due to a read-only workspace (or to avoid writing caches, bytecode, or rendered HTML into the repository tree),
+  have it use:
+  - `PYTHONDONTWRITEBYTECODE=1` (or `-B` for `python`),
+  - `--no-incremental --cache-dir=/dev/null` for `mypy` (keeping `MYPYPATH` pointing to the patched Bikeshed checkout when needed),
+  - `--no-build` for `lake`, and
+  - an output path inside `${TMPDIR:-/tmp}` (or `/dev/null`) for `bikeshed`.
