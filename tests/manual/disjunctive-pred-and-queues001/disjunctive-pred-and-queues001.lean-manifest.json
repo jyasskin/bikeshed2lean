@@ -1019,7 +1019,8 @@
         },
         {
           "name": "precondition",
-          "type": "Bikeshed2Lean.isIdentical (m) (ModeTag.fallback) = false \u2227 isWideMode m = false"
+          "type": "Bikeshed2Lean.isIdentical (m) (ModeTag.fallback) = false \u2227 isWideMode m = false",
+          "default": "by b2l_assert"
         }
       ],
       "return_type": "Driver Char UInt8",

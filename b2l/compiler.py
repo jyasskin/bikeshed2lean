@@ -27,6 +27,7 @@ from .codegen import (
     _resolve_symbol_as_lean_type,
     _resolve_this_slot,
     _slice_header_param_tokens,
+    body_uses_ambient_tactics,
     compile_assert_prop,
     compile_declarative_definition,
     compile_state_machine_algorithm,
@@ -286,7 +287,6 @@ class SpecCompiler:
         self._algo_entries: list[_AlgoEntry] = []
         self._manual_algo_entries: list[_AlgoEntry] = []
         self._equality_algo_divs: dict[str, Element] = {}  # anon algo sym.id -> header <p>
-        self._pred_dep_els: list[tuple[Symbol, Element]] = []
         self.compiled_theorems: list[CompiledTheorem] = []
 
     def close(self) -> None:
@@ -298,56 +298,6 @@ class SpecCompiler:
     def _emit_block(self, lines: list[str]) -> None:
         if lines:
             self._blocks.append(list(lines))
-            self._update_pred_deps_from_emitted(lines)
-
-    def _update_pred_deps_from_emitted(self, lines: list[str]) -> None:
-        """Replace heuristic HTML `pred_deps` with exact body-referenced `set`/`predicate`/`alias`/`lookup-table` deps."""
-        def_re = re.compile(r"^(?:@\[[^\]]*\]\s*)*def\s+([A-Za-z_][A-Za-z0-9_'.]*)\b(.*)")
-        known_preds: set[str] = set()
-        for symbol in self.registry.local_symbols.values():
-            if symbol.kind in ("set", "predicate", "alias", "lookup-table", "invariant"):
-                known_preds.add(symbol.local_name)
-        for symbol in self.registry.by_lean_name.values():
-            if symbol.kind in ("set", "predicate", "alias", "lookup-table", "invariant"):
-                known_preds.add(self.registry.ref_for_lean(symbol))
-
-        idx = 0
-        while idx < len(lines):
-            match = def_re.match(lines[idx].strip())
-            if not match:
-                idx += 1
-                continue
-            name = match.group(1)
-            local_symbol = self.registry.by_local_name.get(name)
-            is_trackable = (
-                (local_symbol is not None and local_symbol.kind in ("set", "predicate", "alias", "lookup-table", "invariant"))
-                or name.endswith(".Invariant")
-            )
-            if not is_trackable:
-                idx += 1
-                continue
-            # Collect RHS body text strictly AFTER `:=` (or after `=>` for pattern-matching `def`s)
-            body_parts: list[str] = []
-            seen_assign = ":=" in lines[idx]
-            if seen_assign:
-                body_parts.append(lines[idx].split(":=", 1)[1])
-            j = idx + 1
-            while j < len(lines) and lines[j].strip() != "" and (lines[j].startswith(" ") or lines[j].startswith("\t") or lines[j].startswith("|")):
-                if seen_assign:
-                    body_parts.append(lines[j])
-                elif ":=" in lines[j]:
-                    seen_assign = True
-                    body_parts.append(lines[j].split(":=", 1)[1])
-                elif lines[j].lstrip().startswith("|") and "=>" in lines[j]:
-                    body_parts.append(lines[j].split("=>", 1)[1])
-                j += 1
-            body_text = "\n".join(body_parts)
-            exact_deps: list[str] = []
-            for token in re.findall(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*", body_text):
-                if token != name and token in known_preds and token not in exact_deps:
-                    exact_deps.append(token)
-            self.registry.pred_deps[name] = exact_deps
-            idx = j
 
     def _flush_blocks_topologically(self) -> None:
         """Emit collected top-level Lean blocks in dependency order, keeping document order as tie-breaker."""
@@ -1001,22 +951,9 @@ class SpecCompiler:
                     if pred_name in used_pnames:
                         pred_name = f"precondition{idx_a + 1}"
                     used_pnames.add(pred_name)
-                    new_proof_params.append(ParamSpec(name=pred_name, type=info.prop))
+                    new_proof_params.append(ParamSpec(name=pred_name, type=info.prop, default="by b2l_assert"))
                     existing_proof_norm.add(info.prop.replace(" ", ""))
             symbol.params = existing_val_params + existing_proof_params + new_proof_params
-
-        # Pass 1c: Initial set/predicate deps (later refined to exact Lean-body deps in `_update_pred_deps_from_emitted`)
-        for pred_symbol, para_el in self._pred_dep_els:
-            deps: list[str] = []
-            for algo_el in find_all(para_el, "a", self.ignored):
-                href = algo_el.get("href") or ""
-                resolved_symbol = self.registry.resolve_href(href)
-                if resolved_symbol is not None and resolved_symbol.kind in ("set", "predicate") and not resolved_symbol.refined_type:
-                    dep_name = self.registry.ref_for_lean(resolved_symbol)
-                    if dep_name != pred_symbol.local_name and dep_name not in deps:
-                        deps.append(dep_name)
-            if deps:
-                self.registry.record_pred_deps(pred_symbol.local_name, deps)
 
     def _is_local_invariant_subject(self, symbol: Symbol | None) -> bool:
         if symbol is None or symbol.spec != self.loaded.shortname:
@@ -1364,12 +1301,10 @@ class SpecCompiler:
             items, _ = self._parse_invariant_group_items(group, claimed_invariant_ids)
             group.items = items
             subject_type = invariant_type_ref_name(group.subject, self.registry)
-            clause_deps: list[tuple[int, str]] = []
-            for idx, item in enumerate(group.items):
+            for item in group.items:
                 if item.kind == "group_ref":
                     assert item.group_symbol is not None
                     add_dep(group.symbol.id, item.group_symbol.id)
-                    clause_deps.append((idx, item.group_symbol.local_name))
                 elif item.invariant_el is not None:
                     for anchor_el in find_all(item.invariant_el, "a", self.ignored):
                         ref_symbol = self.registry.resolve_href(anchor_el.get("href") or "")
@@ -1377,9 +1312,6 @@ class SpecCompiler:
                             add_dep(group.symbol.id, ref_symbol.id)
             group.symbol.unit_meta = dict(group.symbol.unit_meta or {})
             group.symbol.unit_meta["inv_subject_type"] = group.subject.local_name
-            group.symbol.unit_meta["inv_clause_count"] = len(group.items)
-            if clause_deps:
-                group.symbol.unit_meta["inv_clause_deps"] = clause_deps
             group.symbol.params = [
                 ParamSpec(name="record" if group.subject.kind == "struct" else "value", type=subject_type)
             ]
@@ -1865,8 +1797,6 @@ class SpecCompiler:
             symbol.member_of = None
         if manual is not None and kind == "type" and not symbol.refined_type:
             self._wrapper_type_els.append((symbol, p_el, dfn))
-        if manual is None and kind in ("set", "predicate"):
-            self._pred_dep_els.append((symbol, p_el))
         state_type = (
             el_attr(dfn, "data-lean-state-type")
             or el_attr(container_el, "data-lean-state-type")
@@ -3239,7 +3169,6 @@ class SpecCompiler:
                 struct_symbol_pre.fields = inferred_field_specs
 
         # Compile and queue all invariant groups and unclaimed `<Type>.Invariant` blocks up front so
-        # `reg.pred_deps` / `reg.inv_clause_deps` are populated before state machines and algorithms compile;
         # `_flush_blocks_topologically()` orders them AFTER all referenced helpers/grammars and BEFORE callers.
         unclaimed_sum_invs = [
             pair for pair in self._type_invariants.values() if pair[0].kind != "struct"
@@ -3889,7 +3818,7 @@ class SpecCompiler:
                     if pred_name in used_pnames:
                         pred_name = f"precondition{idx_a + 1}"
                     used_pnames.add(pred_name)
-                    assert_params.append(ParamSpec(name=pred_name, type=info.prop))
+                    assert_params.append(ParamSpec(name=pred_name, type=info.prop, default="by b2l_assert"))
                     existing_proof_norm[normalized_param] = pred_name
                     assert_pnames.append(pred_name)
                 else:
@@ -3921,8 +3850,7 @@ class SpecCompiler:
                     if not param.implicit and not param.instance and not is_proof_param(param):
                         if param.type.split(".")[-1] == invariant_struct_name and param.name in sm_passed_vars:
                             head_name = f"{param.name}Valid"
-                            hinv_params.append(ParamSpec(name=head_name, type=f"{invariant_struct_fn} {param.name}"))
-                            invariant_extra_env[f"_inv_hyp_{param.name}"] = head_name
+                            hinv_params.append(ParamSpec(name=head_name, type=f"{invariant_struct_fn} {param.name}", default="by b2l_assert"))
             params = explicit_context_params + [wrapper_param] + value_param_list + hinv_params
             symbol.params = params
 
@@ -4044,7 +3972,7 @@ class SpecCompiler:
                 )
                 body_lines = imp_compiler.compile_body(stmts, init_env, init_types)
                 body_joined = "\n".join(body_lines)
-                eff_parse_binders = self._format_effective_binders(fn_params, body_joined, extra_used={input_param})
+                eff_parse_binders = self._format_effective_binders(fn_params, body_joined, extra_used={input_param}, registry=self.registry)
                 out = [
                     doc_comment,
                     f"def {fn_name} {eff_parse_binders} : {full_ret} :=",
@@ -4075,7 +4003,7 @@ class SpecCompiler:
                 symbol.type = format_function_type(fn_params, full_ret)
             body_lines = imp_compiler.compile_body(stmts, init_env, init_types)
             body_joined = "\n".join(body_lines)
-            eff_binders = self._format_effective_binders(fn_params, body_joined)
+            eff_binders = self._format_effective_binders(fn_params, body_joined, registry=self.registry)
             out = [
                 doc_comment,
                 *format_def_body(
@@ -4113,9 +4041,7 @@ class SpecCompiler:
                             out.append(f"    {assert_pred_fn} ({fn_name} {lem_args}) = {expected_bool_str} := by")
                             out.append(f"  have := {h_pre_src}")
                             out.append(f"  unfold {fn_name}")
-                            out.append(
-                                f"  repeat (first | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure]; done)) | (focus (simp_all +zetaDelta [Id.run, pure, Pure.pure, {assert_pred_fn}]; done)) | (focus split))"
-                            )
+                            out.append("  b2l_preserves")
                             symbol.unit_meta = dict(symbol.unit_meta or {})
                             symbol.unit_meta["preserves_lemma"] = (lem_name, assert_pred_fn, expected_bool_str)
                         break
@@ -4161,12 +4087,17 @@ class SpecCompiler:
         body_joined: str,
         *,
         extra_used: set[str] | None = None,
+        registry: SymbolRegistry | None = None,
     ) -> str:
-        """Prefix unused explicit parameters with `_`, preserving params referenced by later binder types."""
+        """Prefix unused explicit parameters with `_`, preserving params referenced by later binder types or ambient tactics."""
         used_extra = set(extra_used or ())
+        ambient_tactics = registry is not None and body_uses_ambient_tactics(body_joined, registry)
         parts: list[str] = []
         for idx, param in enumerate(fn_params):
             if param.implicit or param.instance or param.name.startswith("_"):
+                parts.append(param.to_lean_binder())
+                continue
+            if is_proof_param(param) and ambient_tactics:
                 parts.append(param.to_lean_binder())
                 continue
             used_in_body = SpecCompiler._param_is_read_in_body(param.name, body_joined) or (param.name in used_extra)

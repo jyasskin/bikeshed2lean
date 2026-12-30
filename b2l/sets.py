@@ -426,9 +426,10 @@ def compile_set(
     symbol.return_type = "Bool"
     symbol.type = format_function_type(params, "Bool")
     binders = format_params_signature(params)
+    attr = "@[b2l_refine] " if symbol.refined_type else "@[b2l_pred] "
     return [
         f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-        f"def {symbol.local_name} {binders} : Bool :=",
+        f"{attr}def {symbol.local_name} {binders} : Bool :=",
         f"  {expr}",
     ]
 
@@ -520,7 +521,7 @@ def compile_set_family(
         lines.append("")
         lines.append(f"instance : Bikeshed2Lean.ValueIdentity {family_name} where")
     lines.append("")
-    lines.append(f"def {family_name}.contains : {family_name} → {elem_type} → Bool")
+    lines.append(f"@[b2l_pred] def {family_name}.contains : {family_name} → {elem_type} → Bool")
     for symbol, ctor in members:
         lines.append(f"  | .{ctor} => {symbol.local_name}")
     return lines
@@ -895,7 +896,7 @@ def compile_lookup_table(
         val_symbol.return_type = val_type
         val_symbol.type = f"{key_type} → {val_type}"
         out.append(f"/-- Compiled from `{source}`:L{line} (`#{val_symbol.id}`). -/")
-        out.append(f"def {val_symbol.local_name} (key : {key_type}) : {val_type} :=")
+        out.append(f"@[b2l_pred] def {val_symbol.local_name} (key : {key_type}) : {val_type} :=")
         out.append(f"  match {key_match_expr} with")
         for k_text, v_text, rline in rows:
             k_lit = _format_table_val(k_text, key_fmt_type, rline, source)
@@ -919,7 +920,7 @@ def compile_lookup_table(
         key_symbol.return_type = "Bool"
         key_symbol.type = f"{key_type} → Bool"
         out.append(f"/-- Compiled from `{source}`:L{line} (`#{key_symbol.id}`). -/")
-        out.append(f"def {key_symbol.local_name} (key : {key_type}) : Bool :=")
+        out.append(f"@[b2l_pred] def {key_symbol.local_name} (key : {key_type}) : Bool :=")
         checks = [
             f"{key_match_expr} == {_format_table_val(k_text, key_fmt_type, rline, source)}"
             for k_text, _, rline in rows
@@ -1566,35 +1567,6 @@ def _extract_single_invariant_sentence(
     return invariant_id, sentences[0]
 
 
-def _record_invariant_deps(
-    invariant_name: str,
-    clauses_with_text: list[str],
-    registry: SymbolRegistry,
-) -> None:
-    """Record full and per-clause local predicate dependencies for `inv_name`."""
-    trackable = [
-        local_symbol.local_name
-        for local_symbol in registry.local_symbols.values()
-        if local_symbol.kind in ("set", "predicate", "alias", "lookup-table", "invariant")
-        and local_symbol.local_name != invariant_name
-    ]
-    all_deps: list[str] = []
-    clause_entries: list[tuple[str, list[str]]] = []
-    for clause in clauses_with_text:
-        clause_deps: list[str] = []
-        for local_name_val in trackable:
-            if re.search(rf"\b{re.escape(local_name_val)}\b", clause):
-                if local_name_val not in clause_deps:
-                    clause_deps.append(local_name_val)
-                if local_name_val not in all_deps:
-                    all_deps.append(local_name_val)
-        clause_entries.append((clause, clause_deps))
-    if all_deps:
-        registry.record_pred_deps(invariant_name, all_deps)
-    if clause_entries:
-        registry.inv_clause_deps[invariant_name] = clause_entries
-
-
 def invariant_subject_tokens(invariant_el: Element, ignored_classes: frozenset[str]) -> list[Tok]:
     """Collect inline tokens from `invariant_el` (descending into `<p>`/`<li>` for `<div class=invariant>` or block `<li>`)."""
     if invariant_el.tag in ("div", "li"):
@@ -1848,7 +1820,6 @@ def compile_sum_invariant(
     first_line = el_line(invariant_els[0])
     ctors = sum_symbol.ctors or []
     ctor_clauses: dict[str, list[str]] = {}
-    all_clause_strs: list[str] = []
     anchor_ids: list[str] = []
 
     for invariant_el in invariant_els:
@@ -1857,16 +1828,14 @@ def compile_sum_invariant(
         )
         anchor_ids.append(invariant_id)
         ctor_clauses.setdefault(ctor_name, []).extend(clause_props)
-        all_clause_strs.extend(clause_props)
 
     invariant_name = f"{sum_symbol.local_name}.Invariant"
     sum_symbol.invariant_fn = invariant_name
     sum_type = invariant_type_ref_name(sum_symbol, registry)
-    _record_invariant_deps(invariant_name, all_clause_strs, registry)
     anchors_str = ", ".join(f"`#{anchor_id}`" for anchor_id in anchor_ids)
     return [
         f"/-- Well-formedness invariant for `{sum_symbol.local_name}`, compiled from `{source}`:L{first_line} ({anchors_str}). -/",
-        f"def {invariant_name} : {sum_type} → Prop",
+        f"@[b2l_inv] def {invariant_name} : {sum_type} → Prop",
         *_emit_sum_match_arms(ctors, ctor_clauses),
     ]
 
@@ -1893,11 +1862,10 @@ def compile_struct_invariant(
     invariant_name = f"{struct_symbol.local_name}.Invariant"
     struct_symbol.invariant_fn = invariant_name
     body = " ∧ ".join(clauses)
-    _record_invariant_deps(invariant_name, clauses, registry)
     anchors_str = ", ".join(f"`#{anchor_id}`" for anchor_id in anchor_ids)
     return [
         f"/-- Well-formedness invariant for `{struct_symbol.local_name}`, compiled from `{source}`:L{first_line} ({anchors_str}). -/",
-        f"def {invariant_name} (record : {struct_symbol.local_name}) : Prop :=",
+        f"@[b2l_inv] def {invariant_name} (record : {struct_symbol.local_name}) : Prop :=",
         f"  {body}",
     ]
 
@@ -1940,11 +1908,10 @@ def compile_invariant_group(
                 source_anchors.append(f"#{invariant_id}")
 
         body = " ∧ ".join(clauses)
-        _record_invariant_deps(invariant_name, clauses, registry)
         anchors_str = ", ".join(f"`{anchor}`" for anchor in source_anchors)
         return [
             f"/-- Invariant `{invariant_name}` for `{subject_symbol.local_name}`, compiled from `{source}`:L{group_line} (`#{group_symbol.id}`; clauses: {anchors_str}). -/",
-            f"def {invariant_name} (record : {subject_type}) : Prop :=",
+            f"@[b2l_inv] def {invariant_name} (record : {subject_type}) : Prop :=",
             f"  {body}",
         ]
 
@@ -1952,7 +1919,6 @@ def compile_invariant_group(
     ctors = subject_symbol.ctors or []
     ctor_clauses: dict[str, list[str]] = {}
     group_ref_calls: list[str] = []
-    all_clause_strs: list[str] = []
     source_anchors = []
 
     for item in items:
@@ -1961,7 +1927,6 @@ def compile_invariant_group(
             ref_fn = registry.ref_for_lean(item.group_symbol)
             call_expr = f"{ref_fn} value"
             group_ref_calls.append(call_expr)
-            all_clause_strs.append(call_expr)
             source_anchors.append(f"#{item.anchor_id}")
         else:
             assert item.invariant_el is not None
@@ -1969,10 +1934,8 @@ def compile_invariant_group(
                 item.invariant_el, subject_symbol, registry, ignored_classes, source
             )
             ctor_clauses.setdefault(ctor_name, []).extend(clause_props)
-            all_clause_strs.extend(clause_props)
             source_anchors.append(f"#{invariant_id}")
 
-    _record_invariant_deps(invariant_name, all_clause_strs, registry)
     anchors_str = ", ".join(f"`{anchor}`" for anchor in source_anchors)
     doc_line = (
         f"/-- Invariant `{invariant_name}` for `{subject_symbol.local_name}`, "
@@ -1982,18 +1945,18 @@ def compile_invariant_group(
     if not group_ref_calls:
         return [
             doc_line,
-            f"def {invariant_name} : {subject_type} → Prop",
+            f"@[b2l_inv] def {invariant_name} : {subject_type} → Prop",
             *_emit_sum_match_arms(ctors, ctor_clauses),
         ]
     if not ctor_clauses:
         return [
             doc_line,
-            f"def {invariant_name} (value : {subject_type}) : Prop :=",
+            f"@[b2l_inv] def {invariant_name} (value : {subject_type}) : Prop :=",
             f"  {' ∧ '.join(group_ref_calls)}",
         ]
     return [
         doc_line,
-        f"def {invariant_name} (value : {subject_type}) : Prop :=",
+        f"@[b2l_inv] def {invariant_name} (value : {subject_type}) : Prop :=",
         f"  {' ∧ '.join(group_ref_calls)} ∧",
         "  (match value with",
         *_emit_sum_match_arms(ctors, ctor_clauses, indent="  "),
@@ -2055,10 +2018,10 @@ def compile_unit(
         symbol.type = "String → Bool"
         return [
             f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-            f"def {helper_name} (chars : List Char) : Bool :=",
+            f"@[b2l_pred] def {helper_name} (chars : List Char) : Bool :=",
             f"  Bikeshed2Lean.hasPairMatching {esc_ch} {pred_ref} chars",
             "",
-            f"def {symbol.local_name} (str : String) : Bool :=",
+            f"@[b2l_pred] def {symbol.local_name} (str : String) : Bool :=",
             f"  {helper_name} str.toList",
         ]
 
@@ -2091,7 +2054,7 @@ def compile_unit(
         symbol.type = "(Char → Bool) → List Char → Bool"
         return [
             f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-            f"def {symbol.local_name} (excluded : Char → Bool) (chars : List Char) : Bool :=",
+            f"@[b2l_pred] def {symbol.local_name} (excluded : Char → Bool) (chars : List Char) : Bool :=",
             f"  Bikeshed2Lean.matchesEscapedUnits {single_ref} {lean_char(escaped_code_point)} {esc_pred_ref} excluded chars",
         ]
 
@@ -2300,7 +2263,12 @@ def compile_alias(
         call_expr = f"!({call_expr})"
 
     ret_part = f" : {symbol.return_type}" if symbol.return_type else ""
-    signature = f"def {symbol.local_name}" + (f" {binders}" if binders else "") + f"{ret_part} :="
+    attr = (
+        "@[b2l_refine] "
+        if symbol.refined_type
+        else ("@[b2l_pred] " if symbol.return_type == "Bool" or target_symbol.kind in ("predicate", "set", "lookup-table") else "")
+    )
+    signature = f"{attr}def {symbol.local_name}" + (f" {binders}" if binders else "") + f"{ret_part} :="
     return [
         f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
         signature,

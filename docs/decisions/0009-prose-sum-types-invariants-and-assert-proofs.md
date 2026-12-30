@@ -25,7 +25,7 @@ In earlier passes, manual sum types required `lean-pred` and `lean-ret-wrap` ann
     For invariant-carrying state machines, `b2l` automatically emits the `Nonempty <driver>_Invariants` (`<driver>_state_assertions_hold`) challenge obligation without requiring a prose `.theorem` block.
   - Every `Assert:` inside an opted-in algorithm or state machine compiles fail-closed in all three contexts:
     1. Leading algorithm `Assert:` steps become Lean proof parameters (with automatic preservation lemmas on `mut-self` operations).
-    2. Mid-algorithm `Assert:` steps become `have` proof obligations (including closed `set-family` inclusion over imported manifests via `"pred_deps"`).
+    2. Mid-algorithm `Assert:` steps become `have` proof obligations (including closed `set-family` inclusion over imported manifests; `"pred_deps"` in manifests was later replaced by scoped `@[b2l_*]` attributes in [ADR 0013](0013-lean-side-proof-discharge-and-autoparam.md)).
     3. State-machine `<ol>` leading and per-state `<dd>` leading `Assert:` steps become `<driver>_initPre`, `<driver>_stateAssert`, and `<driver>_inv`.
   - State machines carrying struct invariants or `Assert:` preconditions compile to state-indexed `StepM` handlers `(env : Env) (hinv : <driver>_inv .<state> env) : StepM ...`, using SSA `env` tracking with strongest-postcondition `if` joins and `False.elim` in impossible sum arms, driven by `Bikeshed2Lean.runStateMachineInv` parameterized over a proven `InvWitness` bundle (`<driver>_InvBundle`) whose postcondition theorem `runStateMachineInv_post` guarantees `<Struct>.Invariant` on every return.
 

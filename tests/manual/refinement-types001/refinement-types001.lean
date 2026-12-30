@@ -21,11 +21,11 @@ def decodeWide (input : List UInt8) : String := Id.run do
   return output
 
 /-- Compiled from `refinement-types001.bs`:L36 (`#r-narrow-atom`). -/
-def isNarrowAtom {C : Type} [CharLike C] (c : C) : Bool :=
+@[b2l_pred] def isNarrowAtom {C : Type} [CharLike C] (c : C) : Bool :=
   (0x0000 ≤ CharLike.toNat c && CharLike.toNat c ≤ 0x007F)
 
 /-- Compiled from `refinement-types001.bs`:L39 (`#r-narrow-seq`). -/
-def isNarrowSeq {S : Type} {C : Type} [StringLike S C] [CharLike C] (s : S) : Bool :=
+@[b2l_refine] def isNarrowSeq {S : Type} {C : Type} [StringLike S C] [CharLike C] (s : S) : Bool :=
   (StringLike.toChars s).all (fun char => isNarrowAtom char)
 
 /-- Refinement type compiled from `refinement-types001.bs`:L39 (`#r-narrow-seq`). -/
@@ -55,7 +55,7 @@ def NarrowSeq.of? (value : String) : Option NarrowSeq :=
   str.val.toList
 
 /-- Compiled from `refinement-types001.bs`:L40 (`#r-wide-seq`). -/
-def isWideSeq {S : Type} {C : Type} [StringLike S C] [CharLike C] (s : S) : Bool :=
+@[b2l_refine] def isWideSeq {S : Type} {C : Type} [StringLike S C] [CharLike C] (s : S) : Bool :=
   (StringLike.toChars s).all (fun char => (0x0000 ≤ CharLike.toNat char && CharLike.toNat char ≤ 0x00FF))
 
 /-- Refinement type compiled from `refinement-types001.bs`:L40 (`#r-wide-seq`). -/
@@ -93,7 +93,7 @@ def encodeWide (input : WideSeq) : List UInt8 := Id.run do
 
 /-- Compiled from `refinement-types001.bs`:L56 (`#r-encode-narrow`). -/
 def encodeNarrow (input : NarrowSeq) : List UInt8 :=
-  (encodeWide (⟨(input).val, by have validProof := (input).valid; simp only [isNarrowSeq, isWideSeq, isNarrowAtom, Bikeshed2Lean.StringLike.toChars_string, Bikeshed2Lean.CharLike.toNat_char, List.all_eq_true, Bool.and_eq_true, decide_eq_true_eq] at validProof ⊢; intro char charMem; have := validProof char charMem; omega⟩ : WideSeq))
+  (encodeWide (⟨(input).val, by b2l_refine⟩ : WideSeq))
 
 end SynthRef
 

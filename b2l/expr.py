@@ -55,6 +55,12 @@ class ExprCompiler:
         self.registry = registry
         self.source = source
         self.active_state_type = active_state_type
+        # Dependent `if` proof names consumed by `by b2l_refine` proofs (kept out of general regex scans).
+        self._consumed_branch_hyps: set[str] = set()
+
+    def _record_consumed_branch_hyps(self, hyp_expr: str) -> None:
+        for match in re.findall(r"\b(?:innerBranchCondition|branchCondition\d*)\b", hyp_expr):
+            self._consumed_branch_hyps.add(match)
 
     def _var_expr(self, name: str, env: dict[str, str]) -> str:
         if name in env:
@@ -1013,7 +1019,8 @@ class ExprCompiler:
                 if ref_symbol is not None and ref_symbol.kind in ("predicate", "alias", "algorithm") and ref_symbol.return_type == "Bool":
                     context_names = {context_param.name for context_param in ref_symbol.context_params}
                     explicit_param_list = [param for param in ref_symbol.params if not param.implicit and not param.instance and not is_proof_param(param) and param.name not in context_names]
-                    proof_params = [param for param in ref_symbol.params if not param.implicit and not param.instance and is_proof_param(param)]
+                    explicit_proofs = self._explicit_proof_args(ref_symbol)
+                    proof_suffix = (" " + " ".join(explicit_proofs)) if explicit_proofs else ""
                     context_args = [env[context_param.name] for context_param in ref_symbol.context_params if context_param.name in env]
                     context_prefix = (" ".join(context_args) + " ") if context_args else ""
                     if len(explicit_param_list) == 1 and idx == len(tokens) - 1:
@@ -1039,16 +1046,11 @@ class ExprCompiler:
                             lhs_type = self._infer_tokens_type(lhs_tokens, env, line)
                             param_type = explicit_param_list[0].type
                             if lhs_type == "Option Char" and param_type == "Char":
-                                call = f"(match {lhs} with | some char => {self._function_name_for(ref_symbol)} {context_prefix}char | none => false)"
+                                call = f"(match {lhs} with | some char => {self._function_name_for(ref_symbol)} {context_prefix}char{proof_suffix} | none => false)"
                                 return f"!{call}" if negated else call
                             lhs = self._coerce_arg_for_param(lhs, lhs_tokens, ref_symbol, env, line)
                             lhs = self._maybe_refine_arg(lhs, lhs_type, ref_symbol, env)
-                            proof_args = [
-                                self.synthesize_call_proof_arg(param_part.type, {explicit_param_list[0].name: lhs}, {explicit_param_list[0].name: lhs_type}, env)
-                                for param_part in proof_params
-                            ]
-                            tail_part = (" " + " ".join(proof_args)) if proof_args else ""
-                            call = f"{self._function_name_for(ref_symbol)} {context_prefix}{lhs}{tail_part}"
+                            call = f"{self._function_name_for(ref_symbol)} {context_prefix}{lhs}{proof_suffix}"
                             return f"!({call})" if negated else call
                     required_explicit_params = [param for param in explicit_param_list if param.default is None and not param.optional]
                     if len(required_explicit_params) <= 2 <= len(explicit_param_list) and 0 < idx < len(tokens) - 1:
@@ -1082,17 +1084,8 @@ class ExprCompiler:
                             rhs, rhs_type_retry = self._coerce_narrowed_string_like(rhs, rhs_type_retry, explicit_param_list[1].type, env)
                             lhs, lhs_type_retry = self._coerce_seq_like(lhs, lhs_type_retry, explicit_param_list[0].type)
                             rhs, rhs_type_retry = self._coerce_seq_like(rhs, rhs_type_retry, explicit_param_list[1].type)
-                            proof_args = [
-                                self.synthesize_call_proof_arg(
-                                    param_part.type,
-                                    {explicit_param_list[0].name: lhs, explicit_param_list[1].name: rhs},
-                                    {explicit_param_list[0].name: lhs_type_retry, explicit_param_list[1].name: rhs_type_retry},
-                                    env,
-                                )
-                                for param_part in proof_params
-                            ]
                             extra_defs = self._trailing_local_default_args(ref_symbol, 2)
-                            tail_parts = extra_defs + proof_args
+                            tail_parts = extra_defs + explicit_proofs
                             tail_part = (" " + " ".join(tail_parts)) if tail_parts else ""
                             call = f"{self._function_name_for(ref_symbol)} {context_prefix}{lhs} {rhs}{tail_part}"
                             return f"!({call})" if negated else call
@@ -1240,73 +1233,6 @@ class ExprCompiler:
             return f"(!({lst}.isEmpty))" if negate else f"({lst}.isEmpty)"
         return f"(!({expr}.isEmpty))" if negate else f"({expr}.isEmpty)"
 
-    def impossible_sum_branch_proof(self, sum_symbol: Symbol, expr: str, env: dict[str, str]) -> str:
-        """Synthesize a spec-agnostic proof term discharging an unreachable sum-type match arm."""
-        # Collect struct predicates and transitive invariant deps separately so `first | ...` avoids unused simp args.
-        pred_defs: list[str] = []
-        invariant_roots: list[str] = []
-        active_hints = " ".join(
-            str(v)
-            for k, v in env.items()
-            if k.startswith("_sum_") or k.startswith("_proof_") or k == "_known_sum_preds"
-        )
-        for symbol in self.registry.local_symbols.values():
-            if symbol.kind == "struct" and symbol.fields and any(field.type.split(".")[-1] == sum_symbol.local_name for field in symbol.fields):
-                if symbol.invariant_fn and symbol.invariant_fn not in invariant_roots:
-                    invariant_roots.append(symbol.invariant_fn)
-                for pred_symbol in self.registry.local_symbols.values():
-                    if pred_symbol.kind in ("predicate", "alias") and pred_symbol.local_name not in pred_defs:
-                        if any(param.type.split(".")[-1] == symbol.local_name for param in pred_symbol.params):
-                            if not active_hints or pred_symbol.local_name in active_hints:
-                                pred_defs.append(pred_symbol.local_name)
-        sum_only_invariant_defs = (
-            self.registry.collect_focused_invariant_deps(invariant_roots, [sum_symbol.local_name])
-            if invariant_roots
-            else []
-        )
-        focused_invariant_defs = (
-            self.registry.collect_focused_invariant_deps(invariant_roots, [sum_symbol.local_name] + pred_defs)
-            if invariant_roots
-            else []
-        )
-        invariant_defs = self.registry.collect_transitive_pred_deps(invariant_roots) if invariant_roots else []
-        # Try bare `simp_all +zetaDelta` first, then struct predicates (with `dup_prop_hyps`), then narrowly focused
-        # invariant deps, then broader tiers so `linter.unusedSimpArgs` never triggers.
-        arms: list[str] = ["(simp_all +zetaDelta; done)"]
-        if pred_defs or invariant_defs:
-            arms.append("(dup_prop_hyps; (try simp +zetaDelta at *); simp_all +zetaDelta; done)")
-        if pred_defs:
-            arms.append(f"(simp_all +zetaDelta [{', '.join(pred_defs)}]; done)")
-            arms.append(
-                f"(dup_prop_hyps; (try simp +zetaDelta [{', '.join(pred_defs)}] at *); simp_all +zetaDelta; done)"
-            )
-        invariant_tiers: list[list[str]] = []
-        for cand_tier in (sum_only_invariant_defs, focused_invariant_defs, invariant_defs):
-            if cand_tier and cand_tier not in invariant_tiers:
-                invariant_tiers.append(cand_tier)
-        for tier in invariant_tiers:
-            # Run `dup_prop_hyps` first so forward-depended hypotheses (e.g. `_h_ro_inv_<param>` locked by a later `if`)
-            # are duplicated before `simp` runs, avoiding ghost `linter.unusedSimpArgs` from failed non-dup arms.
-            arms.append(
-                f"(dup_prop_hyps; (try simp +zetaDelta [{', '.join(tier)}] at *); simp_all +zetaDelta; done)"
-            )
-            combined = pred_defs + [defn for defn in tier if defn not in pred_defs]
-            if pred_defs and len(combined) > max(len(pred_defs), len(tier)):
-                arms.append(
-                    f"(dup_prop_hyps; (try simp +zetaDelta [{', '.join(combined)}] at *); simp_all +zetaDelta; done)"
-                )
-        close_tac = f"first | {' | '.join(arms)}" if len(arms) > 1 else "simp_all +zetaDelta"
-        opt_match = re.search(r"\(([A-Za-z_][A-Za-z0-9_']*)\.getD\s+default\)", expr)
-        if opt_match:
-            opt_v = opt_match.group(1)
-            none_close = "(first | (simp_all +zetaDelta; done) | (dup_prop_hyps; (try simp +zetaDelta at *); (try simp_all +zetaDelta); done))"
-            return (
-                f"False.elim (by cases {opt_v} with "
-                f"| none => {none_close} "
-                f"| some value => {close_tac})"
-            )
-        return f"False.elim (by {close_tac})"
-
     def project_sum_list(self, sum_symbol: Symbol, expr: str, env: dict[str, str]) -> str:
         """Project a sum-typed expression `expr : sum_sym` to its `is_list` payload with zero dummy fallback."""
         narrowed = env.get(f"_sum_list_{expr}")
@@ -1317,12 +1243,11 @@ class ExprCompiler:
         if list_ctor is None:
             return expr
         arms = [f"| .{list_ctor.ctor} items => items"]
-        proof = self.impossible_sum_branch_proof(sum_symbol, expr, env)
         for ctor in ctors:
             if ctor.ctor == list_ctor.ctor:
                 continue
             pat = f".{ctor.ctor} _" if ctor.payload_type else f".{ctor.ctor}"
-            arms.append(f"| {pat} => {proof}")
+            arms.append(f"| {pat} => False.elim (by b2l_impossible)")
         return f"(match caseProof : {expr} with {' '.join(arms)})"
 
     def _compile_contains(self, tokens: list[Tok], env: dict[str, str], line: int) -> str:
@@ -1845,26 +1770,16 @@ class ExprCompiler:
                     return self._emit_cmp(lhs_expr, rhs_ctor, negated=negated, is_equality=is_equality)
                 if ref_symbol.kind in ("set", "predicate", "lookup-table"):
                     fn = self._function_name_for(ref_symbol)
-                    context_names = {context_param.name for context_param in ref_symbol.context_params}
-                    explicit_param_list = [param for param in ref_symbol.params if not param.implicit and not param.instance and not is_proof_param(param) and param.name not in context_names]
-                    proof_params = [param for param in ref_symbol.params if not param.implicit and not param.instance and is_proof_param(param)]
+                    explicit_proofs = self._explicit_proof_args(ref_symbol)
+                    proof_suffix = (" " + " ".join(explicit_proofs)) if explicit_proofs else ""
                     context_args = [env[context_param.name] for context_param in ref_symbol.context_params if context_param.name in env]
                     context_prefix = (" ".join(context_args) + " ") if context_args else ""
                     if lhs_type == "Option Char":
-                        call = f"(match {lhs_expr} with | some char => {fn} {context_prefix}char | none => false)"
+                        call = f"(match {lhs_expr} with | some char => {fn} {context_prefix}char{proof_suffix} | none => false)"
                     else:
                         arg_expr = self._coerce_arg_for_param(lhs_expr, lhs_tokens, ref_symbol, env, line)
                         arg_expr = self._maybe_refine_arg(arg_expr, lhs_type, ref_symbol, env)
-                        proof_args = (
-                            [
-                                self.synthesize_call_proof_arg(param_part.type, {explicit_param_list[0].name: arg_expr}, {explicit_param_list[0].name: lhs_type}, env)
-                                for param_part in proof_params
-                            ]
-                            if proof_params and explicit_param_list
-                            else []
-                        )
-                        tail_part = (" " + " ".join(proof_args)) if proof_args else ""
-                        call = f"({fn} {context_prefix}{arg_expr}{tail_part})"
+                        call = f"({fn} {context_prefix}{arg_expr}{proof_suffix})"
                     return f"!{call}" if negated else call
                 if ref_symbol.ctor is not None:
                     rhs_ctor = f".{ref_symbol.ctor}"
@@ -2110,19 +2025,18 @@ class ExprCompiler:
                         ref_hyp = env.get(f"_refined_hyp_{base_expr}")
                         if ref_hyp:
                             return f"({rname}.mk {base_expr} {ref_hyp})"
-                        ne_raw = env.get(f"_nonempty_raw_hyp_{base_expr}")
-                        if ne_raw:
-                            pred_fn = self.registry.ref_for_lean(target_symbol)
-                            return f"({rname}.mk {base_expr} (by simpa [{pred_fn}, Bikeshed2Lean.isIdentical, bne_iff_ne] using {ne_raw}))"
-                        ne_hyp = env.get(f"_nonempty_hyp_{base_expr}")
-                        if ne_hyp:
-                            return f"({rname}.mk {base_expr} {ne_hyp})"
-                        return f"({rname}.mk {base_expr} (by simp_all))"
+                        for key in (f"_nonempty_hyp_{base_expr}", f"_nonempty_raw_hyp_{base_expr}"):
+                            if key in env:
+                                self._record_consumed_branch_hyps(env[key])
+                        return f"({rname}.mk {base_expr} (by b2l_refine))"
                     wname = self.registry.ref_for_lean(target_symbol)
                     nonempty_hyp = env.get(f"_nonempty_hyp_{base_expr}")
                     if nonempty_hyp:
                         return f"({wname}.mk {base_expr} {nonempty_hyp})"
-                    return f"({wname}.mk {base_expr} (by simp_all))"
+                    for key in (f"_nonempty_raw_hyp_{base_expr}", f"_refined_hyp_{base_expr}"):
+                        if key in env:
+                            self._record_consumed_branch_hyps(env[key])
+                    return f"({wname}.mk {base_expr} (by b2l_refine))"
 
         # 1. Simple literals & special keywords
         if full_text in ("given value", "the given value"):
@@ -3522,15 +3436,7 @@ class ExprCompiler:
         # For `lean-manual` combinators whose omitted trailing defaulted params reference locally compiled
         # generated symbols, emit those defaults at the call site so `Prelude.lean` stays decoupled from `Generated.lean`.
         args.extend(self._trailing_local_default_args(call_symbol, len(pos_arg_exprs)))
-
-        # Synthesize proof arguments for trailing `Assert:` proof parameters on `call_sym`
-        value_params = [param for param in explicit_param_list if not is_proof_param(param)]
-        proof_params = [param for param in explicit_param_list if is_proof_param(param)]
-        if proof_params and len(required_explicit_params) <= len(pos_arg_exprs) <= len(value_params):
-            param_map = {param.name: arg_expr for param, arg_expr in zip(value_params, pos_arg_exprs)}
-            type_map = {param.name: arg_type for param, arg_type in zip(value_params, pos_arg_types)}
-            for param_part in proof_params:
-                args.append(self.synthesize_call_proof_arg(param_part.type, param_map, type_map, env))
+        args.extend(self._explicit_proof_args(call_symbol))
 
         fn = self._function_name_for(call_symbol)
         if call_symbol.elem_fn and len(args) == 1:
@@ -3541,6 +3447,15 @@ class ExprCompiler:
         if args:
             return f"({fn} {' '.join(args)})"
         return fn
+
+    @staticmethod
+    def _explicit_proof_args(call_symbol: Symbol) -> list[str]:
+        """Emit `(by b2l_assert)` for explicit proof params that lack an `autoParam` default (e.g. `lean-manual` defs)."""
+        return [
+            "(by b2l_assert)"
+            for param in call_symbol.params
+            if not param.implicit and not param.instance and is_proof_param(param) and param.default is None
+        ]
 
     def _trailing_local_default_args(self, call_symbol: Symbol, supplied_count: int) -> list[str]:
         """Emit omitted trailing defaults on `lean-manual` symbols when they reference locally generated symbols."""
@@ -3605,306 +3520,6 @@ class ExprCompiler:
             return arg_expr
         return self._maybe_refine_expr(arg_expr, src_type, explicit_param_list[0].type, env)
 
-    @staticmethod
-    def _strip_outer_parens(s: str) -> str:
-        """Strip balanced redundant outer parentheses from a Lean expression string."""
-        s = s.strip()
-        while s.startswith("(") and s.endswith(")"):
-            depth = 0
-            balanced = True
-            for idx, ch in enumerate(s):
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0 and idx < len(s) - 1:
-                        balanced = False
-                        break
-            if not balanced or depth != 0:
-                break
-            s = s[1:-1].strip()
-        return s
-
-    @classmethod
-    def _extract_is_identical_eq(cls, s: str) -> tuple[str, str, str] | None:
-        """Parse `Bikeshed2Lean.isIdentical (<lhs>) (<rhs>) = <true|false>` into `(lhs, rhs, want)`."""
-        s = cls._strip_outer_parens(s)
-        prefix = "Bikeshed2Lean.isIdentical "
-        if not s.startswith(prefix):
-            return None
-        rest = s[len(prefix) :].strip()
-        args: list[str] = []
-        for _ in range(2):
-            if not rest.startswith("("):
-                return None
-            depth = 0
-            end = -1
-            for idx, ch in enumerate(rest):
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0:
-                        end = idx
-                        break
-            if end < 0:
-                return None
-            args.append(rest[1:end].strip())
-            rest = rest[end + 1 :].strip()
-        if rest == "= true":
-            return args[0], args[1], "true"
-        if rest == "= false":
-            return args[0], args[1], "false"
-        return None
-
-    def synthesize_call_proof_arg(
-        self,
-        proof_type: str,
-        param_map: dict[str, str],
-        type_map: dict[str, str],
-        env: dict[str, str],
-    ) -> str:
-        """Synthesize a Lean proof argument for a trailing `Assert:` proof parameter at a call site."""
-        # Substitute formal param names with actual expressions
-        goal = proof_type
-        for param_name, aexpr in param_map.items():
-            goal = re.sub(rf"\b{re.escape(param_name)}\b", aexpr, goal)
-        # 0. Check in-scope proposition hypotheses (`_prop_<name>`) and theorem witnesses (`_witness_<idx>`) before tactic fallback.
-        def _norm_prop(prop: str) -> str:
-            s = re.sub(r"\s+", " ", self._strip_outer_parens(prop)).strip()
-            s = re.sub(r"\(\s*([A-Za-z_][A-Za-z0-9_'.]*)\s*\)", r"\1", s)
-            if self.registry.namespace:
-                s = re.sub(rf"\b{re.escape(self.registry.namespace)}\.", "", s)
-            return s
-
-        norm_goal = _norm_prop(goal)
-        for env_key, env_val in env.items():
-            if env_key.startswith("_prop_") and _norm_prop(env_val) == norm_goal:
-                return env_key[len("_prop_") :]
-        if ".all " in goal:
-            goal_all_tail = goal.split(".all ", 1)[-1].strip()
-            for env_key, env_val in env.items():
-                if not env_key.startswith("_witness_"):
-                    continue
-                w_parts = env_val.split("|", 2)
-                if len(w_parts) != 3:
-                    continue
-                w_name, w_arg_ty, w_template = w_parts
-                if ".all " in w_template and w_template.split(".all ", 1)[-1].strip() == goal_all_tail:
-                    for v_k, v_e in env.items():
-                        if v_k.startswith("_"):
-                            continue
-                        if env.get(f"_ty_{v_k}", "").split(".")[-1] == w_arg_ty.split(".")[-1]:
-                            return f"({w_name} {v_e})"
-        # 1. Non-empty check `Bikeshed2Lean.isIdentical (<x>) ("") = false` (or `(<x>).val ≠ ""`)
-        #    when `x` comes from a wrapper type carrying `.nonEmpty` or a local non-empty hypothesis
-        ident_goal = self._extract_is_identical_eq(goal)
-        ne_expr: str | None = None
-        is_ident_ne = False
-        if ident_goal is not None and ident_goal[1] == '""' and ident_goal[2] == "false":
-            ne_expr = self._strip_outer_parens(ident_goal[0])
-            is_ident_ne = True
-        else:
-            nonempty_match = re.match(r"^\(?([A-Za-z_][A-Za-z0-9_'.]*)\)?\.val\s*(?:≠|!=)\s*\"\"$", goal.strip())
-            if nonempty_match:
-                ne_expr = f"{nonempty_match.group(1)}.val"
-        if ne_expr is not None:
-            x_expr = self._strip_outer_parens(ne_expr[:-4]) if ne_expr.endswith(".val") else ne_expr
-
-            def _wrap_ne(proof_expr: str) -> str:
-                if is_ident_ne:
-                    if proof_expr.startswith("(by "):
-                        return proof_expr
-                    return f"(by simpa [Bikeshed2Lean.isIdentical] using {proof_expr})"
-                return proof_expr if proof_expr.startswith("(") else f"({proof_expr})"
-
-            def _refined_ne_proof(base_expr: str, ref_sym: Symbol) -> str:
-                pred_fn = self.registry.ref_for_lean(ref_sym)
-                if is_ident_ne:
-                    return f"(by simpa [{pred_fn}, bne_iff_ne, Bikeshed2Lean.isIdentical] using {base_expr}.valid)"
-                return f"(by simpa [{pred_fn}, bne_iff_ne] using {base_expr}.valid)"
-
-            def _val_strip_chain(expr_s: str) -> list[str]:
-                chain = [expr_s]
-                cur = expr_s
-                while cur.endswith(".val"):
-                    cur = self._strip_outer_parens(cur[:-4])
-                    chain.append(cur)
-                return chain
-
-            for param_name, aexpr in param_map.items():
-                arg_clean = self._strip_outer_parens(aexpr)
-                if arg_clean in (x_expr, ne_expr) or ne_expr in _val_strip_chain(arg_clean) or arg_clean in _val_strip_chain(ne_expr):
-                    input_var_type = type_map.get(param_name, "")
-                    if self.registry.find_wrapper_type(input_var_type) is not None:
-                        base_wrapper = arg_clean[:-4] if arg_clean.endswith(".val") else arg_clean
-                        return _wrap_ne(f"{base_wrapper}.nonEmpty")
-                    if (ref_sym := self.registry.find_refined_type(input_var_type)) is not None:
-                        base_ref = arg_clean[:-4] if arg_clean.endswith(".val") else arg_clean
-                        return _refined_ne_proof(base_ref, ref_sym)
-            nonempty_hyp = env.get(f"_nonempty_hyp_{x_expr}") or env.get(f"_nonempty_hyp_{ne_expr}")
-            if nonempty_hyp:
-                return _wrap_ne(nonempty_hyp)
-            for candidate in _val_strip_chain(ne_expr):
-                cand_ty = env.get(f"_ty_{candidate}", "")
-                if self.registry.find_wrapper_type(cand_ty) is not None:
-                    return _wrap_ne(f"{candidate}.nonEmpty")
-                if (ref_sym := self.registry.find_refined_type(cand_ty)) is not None:
-                    return _refined_ne_proof(candidate, ref_sym)
-        # 2. Disjunction `A ∨ B ...` where a disjunct is syntactically reflexive
-        #    (`X = X` or `Bikeshed2Lean.isIdentical (X) (X) = true`)
-        disjs = [disjunct.strip() for disjunct in goal.split("∨")]
-        if len(disjs) >= 2:
-            for idx, disjunct in enumerate(disjs):
-                cleaned_def = self._strip_outer_parens(disjunct)
-                leaf_proof: str | None = None
-                ident_def = self._extract_is_identical_eq(cleaned_def)
-                if ident_def is not None and ident_def[2] == "true":
-                    lhs_def = self._strip_outer_parens(ident_def[0])
-                    rhs_def = self._strip_outer_parens(ident_def[1])
-                    lhs_norm = re.sub(r"^some\s+\(([A-Za-z_][A-Za-z0-9_'.]*)\)$", r"some \1", lhs_def)
-                    rhs_norm = re.sub(r"^some\s+\(([A-Za-z_][A-Za-z0-9_'.]*)\)$", r"some \1", rhs_def)
-                    if lhs_norm == rhs_norm:
-                        # Closed constructors/literals reduce definitionally (`rfl`), whereas
-                        # symbolic variables (`a : Nat`) need `simp` via `LawfulBEq`.
-                        is_closed_const = bool(
-                            re.match(
-                                r'^(?:true|false|none|\d+|"[^"]*"|\'[^\']*\'|(?:some\s+)?[A-Z][A-Za-z0-9_.\']*)$',
-                                lhs_norm,
-                            )
-                        )
-                        leaf_proof = "rfl" if is_closed_const else "(by first | rfl | simp [Bikeshed2Lean.isIdentical])"
-                else:
-                    parts = [x.strip() for x in cleaned_def.split("=", 1)]
-                    if len(parts) == 2 and parts[0] == parts[1]:
-                        leaf_proof = "rfl"
-                if leaf_proof is not None:
-                    if idx == 0:
-                        return f"(Or.inl {leaf_proof})"
-                    # Construct right-nested Or.inr ... (Or.inl leaf) / Or.inr leaf
-                    term = leaf_proof if idx == len(disjs) - 1 else f"Or.inl {leaf_proof}"
-                    for _ in range(idx):
-                        term = f"Or.inr ({term})"
-                    return f"({term})"
-        # 2b. Implication `(A) → (X = X)` with balanced parenthesized LHS and atomic RHS `X`.
-        cleaned_goal = self._strip_outer_parens(goal)
-        if cleaned_goal.startswith("(") and '"' not in cleaned_goal and "'" not in cleaned_goal and ":" not in cleaned_goal:
-            depth = 0
-            lhs_end = -1
-            for idx, ch in enumerate(cleaned_goal):
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0:
-                        lhs_end = idx
-                        break
-            if lhs_end != -1:
-                rest = cleaned_goal[lhs_end + 1 :].strip()
-                if rest.startswith("→"):
-                    rhs_clean = self._strip_outer_parens(rest[1:].strip())
-                    if re.fullmatch(r"([A-Za-z_][A-Za-z0-9_.]*|0x[0-9a-fA-F]+|\d+)\s*=\s*\1", rhs_clean):
-                        return "(fun _ => rfl)"
-        # 3. General tactic discharge using local context + struct predicates (`S.is<Ctor>` are `@[simp]`).
-        # Try bare `simp_all +zetaDelta` first so unused simp defs never trigger `linter.unusedSimpArgs`.
-        simp_defs: list[str] = []
-        join_context = env.get("_active_join_props", "")
-        for symbol in self.registry.local_symbols.values():
-            if symbol.kind == "struct" and symbol.invariant_fn and symbol.invariant_fn not in simp_defs:
-                if symbol.invariant_fn in goal:
-                    simp_defs.append(symbol.invariant_fn)
-            elif symbol.kind in ("predicate", "alias", "lookup-table") and symbol.local_name not in simp_defs:
-                if any(token in goal for token in (symbol.local_name, symbol.local_name.split(".")[-1])) or (
-                    join_context and symbol.local_name in join_context
-                ):
-                    simp_defs.append(symbol.local_name)
-        opt_match = re.search(r"\(([A-Za-z_][A-Za-z0-9_']*)\.getD\s+default\)", goal)
-        if opt_match:
-            opt_v = opt_match.group(1)
-            opt_arms = ["(simp_all +zetaDelta; done)"]
-            if simp_defs:
-                opt_arms.append(f"(simp_all +zetaDelta [{', '.join(simp_defs)}]; done)")
-            return f"(by cases {opt_v} with | none => simp_all +zetaDelta | some value => first | {' | '.join(opt_arms)})"
-        disj_close = "(apply Classical.or_iff_not_imp_left.mpr; intro _; simp_all +zetaDelta)"
-        arms: list[str] = [
-            "(simp_all +zetaDelta; done)",
-            f"((try simp_all +zetaDelta); (try split <;> simp_all +zetaDelta); (try {disj_close}); done)",
-        ]
-        if simp_defs:
-            defs_s = ", ".join(simp_defs)
-            arms.append(
-                f"((try simp_all +zetaDelta [{defs_s}]); "
-                f"(try split <;> simp_all +zetaDelta); "
-                f"(try {disj_close}); done)"
-            )
-        # Fallback for calls relying on a read-only `Option <Struct>` invariant (e.g. `base` carrying `Option.elim base True Struct.Invariant`)
-        opt_ro_vars = [v.strip() for v in env.get("_opt_struct_ro", "").split(",") if v.strip()]
-        invariant_fn_name = env.get("_h_struct_inv", "")
-        if opt_ro_vars and invariant_fn_name:
-            # Prefer narrow sum-type clause deps first (e.g. `isTagged -> isList payload`), then goal-predicate clauses, then full deps
-            sum_markers: list[str] = []
-            for local_symbol in self.registry.local_symbols.values():
-                if local_symbol.kind == "sum" and local_symbol.local_name not in sum_markers:
-                    if any(
-                        struct_symbol.kind == "struct"
-                        and struct_symbol.invariant_fn == invariant_fn_name
-                        and struct_symbol.fields
-                        and any(field.type.split(".")[-1] == local_symbol.local_name for field in struct_symbol.fields)
-                        for struct_symbol in self.registry.local_symbols.values()
-                    ):
-                        sum_markers.append(local_symbol.local_name)
-            goal_deps = self.registry.collect_focused_invariant_deps([invariant_fn_name], list(simp_defs)) if simp_defs else []
-            sum_deps = self.registry.collect_focused_invariant_deps([invariant_fn_name], sum_markers) if sum_markers else []
-            focused_deps = self.registry.collect_focused_invariant_deps([invariant_fn_name], sum_markers + list(simp_defs))
-            invariant_deps = self.registry.collect_transitive_pred_deps([invariant_fn_name])
-            dep_tiers: list[list[str]] = []
-            for cand_deps in (goal_deps, sum_deps, focused_deps, invariant_deps):
-                if not cand_deps:
-                    continue
-                merged = list(simp_defs) + [dep for dep in cand_deps if dep not in simp_defs]
-                if merged and merged not in dep_tiers:
-                    dep_tiers.append(merged)
-            dep_tiers.sort(key=len)
-            for tier in dep_tiers:
-                all_s = ", ".join(tier)
-                for override_expr in opt_ro_vars:
-                    arms.append(
-                        f"(cases {override_expr} with "
-                        f"| none => (first | (simp_all +zetaDelta; done) | (dup_prop_hyps; (try simp +zetaDelta at *); (try simp_all +zetaDelta); done)) "
-                        f"| some value => (first | (simp_all +zetaDelta [{all_s}]; done) | (dup_prop_hyps; (try simp +zetaDelta [{all_s}] at *); (try simp_all +zetaDelta); done)))"
-                    )
-        # Fallback for disjunctions containing `<lhs> = <rhs>` or `Bikeshed2Lean.isIdentical (<lhs>) (<rhs>) = ...`
-        # where `<lhs>` has custom non-`LawfulBEq` `BEq` (`cases _hc : <lhs>`)
-        first_disj = self._strip_outer_parens(disjs[0]) if disjs else goal.strip()
-        lhs_expr_fallback: str | None = None
-        ident_fb = self._extract_is_identical_eq(first_disj)
-        if ident_fb is not None:
-            candidate_lhs = self._strip_outer_parens(ident_fb[0])
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*$", candidate_lhs):
-                lhs_expr_fallback = candidate_lhs
-        else:
-            eq_lhs_match = re.match(r"^([A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*)\s*=", first_disj)
-            if eq_lhs_match:
-                lhs_expr_fallback = eq_lhs_match.group(1)
-        if lhs_expr_fallback and len(disjs) >= 2:
-            lhs_expr = lhs_expr_fallback
-            case_close_arms: list[str] = [
-                "(simp_all +zetaDelta; done)",
-                "(simp_all +zetaDelta [BEq.beq]; done)",
-            ]
-            if simp_defs:
-                defs_s = ", ".join(simp_defs)
-                case_close_arms.append(f"(simp_all +zetaDelta [{defs_s}]; done)")
-                case_close_arms.append(f"(simp_all +zetaDelta [{defs_s}, BEq.beq]; done)")
-            case_close_arms.append("(simp_all +zetaDelta [bne, BEq.beq]; done)")
-            if simp_defs:
-                defs_s = ", ".join(simp_defs)
-                case_close_arms.append(f"(simp_all +zetaDelta [{defs_s}, bne, BEq.beq]; done)")
-            arms.append(
-                f"((cases caseEq : {lhs_expr}) <;> (try simp_all +zetaDelta) <;> (try split) <;> (first | {' | '.join(case_close_arms)}))"
-            )
-        return f"(by first | {' | '.join(arms)})"
-
     def _maybe_widen_refinement(self, arg_expr: str, src_type: str, dst_type: str) -> str:
         """If `src_ty` and `dst_ty` are distinct refinement structures over `String`, synthesize a proof-carrying widening coercion."""
         src_ref = self.registry.find_refined_type(src_type)
@@ -3917,29 +3532,7 @@ class ExprCompiler:
             or (dst_ref.refined_base or "String") != "String"
         ):
             return arg_expr
-        preds = self.registry.collect_transitive_pred_deps([src_ref.local_name, dst_ref.local_name])
-        uses_sl = False
-        uses_char_like = False
-        for pred_name in preds:
-            pred_symbol = self.registry.by_local_name.get(pred_name)
-            if pred_symbol is not None:
-                string_like_map, text_tc_map = extract_text_typeclasses(pred_symbol.params)
-                if string_like_map:
-                    uses_sl = True
-                if text_tc_map:
-                    uses_char_like = True
-        simp_items: list[str] = list(preds)
-        if uses_sl:
-            simp_items.append("Bikeshed2Lean.StringLike.toChars_string")
-        if uses_char_like:
-            simp_items.append("Bikeshed2Lean.CharLike.toNat_char")
-        simp_items.extend(["List.all_eq_true", "Bool.and_eq_true", "decide_eq_true_eq"])
-        return (
-            f"(⟨({arg_expr}).val, by "
-            f"have validProof := ({arg_expr}).valid; "
-            f"simp only [{', '.join(simp_items)}] at validProof ⊢; "
-            f"intro char charMem; have := validProof char charMem; omega⟩ : {dst_type})"
-        )
+        return f"(⟨({arg_expr}).val, by b2l_refine⟩ : {dst_type})"
 
     @staticmethod
     def _split_prep_args(tokens: list[Tok]) -> list[list[Tok]]:

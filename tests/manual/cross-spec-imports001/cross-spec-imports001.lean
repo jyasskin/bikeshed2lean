@@ -16,7 +16,7 @@ namespace SynthCross
 open Bikeshed2Lean
 
 /-- Compiled from `cross-spec-imports001.bs`:L45 (`#hex-or-dash`). -/
-def isHexOrDash (char : Char) : Bool :=
+@[b2l_pred] def isHexOrDash (char : Char) : Bool :=
   UpstreamCore.isHexCp char || char == '-'
 
 /-- Compiled from `cross-spec-imports001.bs`:L48 (`#clip-record`). -/

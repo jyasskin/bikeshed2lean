@@ -30,31 +30,31 @@ def defaultTag : String :=
   "ok"
 
 /-- Compiled from `constants-and-sets001.bs`:L23 (`#digit-rune`). -/
-def isDigitRune (char : Char) : Bool :=
+@[b2l_pred] def isDigitRune (char : Char) : Bool :=
   (0x0030 ≤ char.toNat && char.toNat ≤ 0x0039)
 
 /-- Compiled from `constants-and-sets001.bs`:L24 (`#small-rune`). -/
-def isSmallRune (char : Char) : Bool :=
+@[b2l_pred] def isSmallRune (char : Char) : Bool :=
   char == '!' || isDigitRune char
 
 /-- Compiled from `constants-and-sets001.bs`:L25 (`#nonzero-digit`). -/
-def isNonzeroDigitRune (char : Char) : Bool :=
+@[b2l_pred] def isNonzeroDigitRune (char : Char) : Bool :=
   (isDigitRune char && char != '0')
 
 /-- Compiled from `constants-and-sets001.bs`:L26 (`#low-byte`). -/
-def isLowByte (byte : UInt8) : Bool :=
+@[b2l_pred] def isLowByte (byte : UInt8) : Bool :=
   (0x00 ≤ byte && byte ≤ 0x1F) || byte == 0x7F
 
 /-- Compiled from `constants-and-sets001.bs`:L27 (`#high-rune`). -/
-def isHighRune {C : Type} [CharLike C] (c : C) : Bool :=
+@[b2l_pred] def isHighRune {C : Type} [CharLike C] (c : C) : Bool :=
   CharLike.toNat c == 0x0009 || CharLike.toNat c == 0x000A || CharLike.toNat c == 0x10000
 
 /-- Compiled from `constants-and-sets001.bs`:L30 (`#base-band`). -/
-def isBaseBand (char : Char) : Bool :=
+@[b2l_pred] def isBaseBand (char : Char) : Bool :=
   isDigitRune char || char == '-'
 
 /-- Compiled from `constants-and-sets001.bs`:L31 (`#ext-band`). -/
-def isExtendedBand (char : Char) : Bool :=
+@[b2l_pred] def isExtendedBand (char : Char) : Bool :=
   isBaseBand char || char == '+'
 
 /-- Set family enum generated from `constants-and-sets001.bs` `TokenBand` set-family definitions. -/
@@ -65,12 +65,12 @@ inductive TokenBand where
 
 instance : Bikeshed2Lean.ValueIdentity TokenBand where
 
-def TokenBand.contains : TokenBand → Char → Bool
+@[b2l_pred] def TokenBand.contains : TokenBand → Char → Bool
   | .base => isBaseBand
   | .extended => isExtendedBand
 
 /-- Compiled from `constants-and-sets001.bs`:L33 (`#check-digit`). -/
-def checkDigit (char : Char) : Bool :=
+@[b2l_pred] def checkDigit (char : Char) : Bool :=
   isDigitRune char
 
 end SynthSets

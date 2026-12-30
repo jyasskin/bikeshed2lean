@@ -92,10 +92,5 @@
         "data-lean-ret": "String"
       }
     }
-  },
-  "pred_deps": {
-    "SynthCross.isHexOrDash": [
-      "UpstreamCore.isHexCp"
-    ]
   }
 }

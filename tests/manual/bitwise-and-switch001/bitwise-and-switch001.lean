@@ -15,7 +15,7 @@ namespace SynthBits
 open Bikeshed2Lean
 
 /-- Compiled from `bitwise-and-switch001.bs`:L18 (`#low-cp`). -/
-def isLowCodePoint (char : Char) : Bool :=
+@[b2l_pred] def isLowCodePoint (char : Char) : Bool :=
   (0x0000 ≤ char.toNat && char.toNat ≤ 0x007F)
 
 /-- Compiled from `bitwise-and-switch001.bs`:L29 (`#packet-encoder`). -/
@@ -37,7 +37,7 @@ def packetEncoder (_unused : Pipe Char) (cp : Option Char) : FrameOut UInt8 := I
       else
         return Bikeshed2Lean.LoopOutcome.completed (bytes, count)
     termination_by count
-    decreasing_by all_goals (try simp_all; try omega)
+    decreasing_by b2l_decreases
     match loop bytes count with
     | .earlyReturn value => return value
     | .completed (bytes, _) => return bytes

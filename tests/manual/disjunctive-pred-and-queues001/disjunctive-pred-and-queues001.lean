@@ -15,7 +15,7 @@ namespace SynthQueue
 open Bikeshed2Lean
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L39 (`#wide-mode`). -/
-def isWideMode (m : ModeTag) : Bool :=
+@[b2l_pred] def isWideMode (m : ModeTag) : Bool :=
   (Bikeshed2Lean.isIdentical (m) (ModeTag.modeB)) || (Bikeshed2Lean.isIdentical (m) (ModeTag.modeC))
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L42 (`#normalize-mode`). -/
@@ -33,7 +33,7 @@ def charToByte (c : Char) : UInt8 := Id.run do
   return (UInt8.ofNat c.toNat)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L50 (`#require-writer`). -/
-def requireWriter (m : ModeTag) (_precondition : Bikeshed2Lean.isIdentical (m) (ModeTag.fallback) = false ∧ isWideMode m = false) : Driver Char UInt8 := Id.run do
+def requireWriter (m : ModeTag) (_precondition : Bikeshed2Lean.isIdentical (m) (ModeTag.fallback) = false ∧ isWideMode m = false := by b2l_assert) : Driver Char UInt8 := Id.run do
   return (SynthQueue.Driver.mkWriterFrom m charToByte)
 
 /-- Compiled from `disjunctive-pred-and-queues001.bs`:L134 (`#run-driver`). -/

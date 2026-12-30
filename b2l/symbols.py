@@ -804,10 +804,6 @@ class SymbolRegistry:
         self.wrapper_types: dict[str, Symbol] = {}
         # Sum-type variant symbols referenced inside `<ul>` sum definitions (`variant_sym.id` -> `(parent_sum_sym, CtorSpec)`)
         self.sum_variant_by_ref_id: dict[str, tuple[Symbol, CtorSpec]] = {}
-        # Direct local set/predicate dependencies (`local_name` -> referenced local set/predicate names)
-        self.pred_deps: dict[str, list[str]] = {}
-        # Per-clause dependencies for compiled `.Invariant` defs (`inv_name` -> `[(clause_lean, [dep_names])]`)
-        self.inv_clause_deps: dict[str, list[tuple[str, list[str]]]] = {}
 
     def set_loaded_spec(self, loaded: LoadedSpec) -> None:
         self.href_to_spec.update(loaded.href_to_spec)
@@ -896,65 +892,6 @@ class SymbolRegistry:
                     return (parent, cspec)
         return None
 
-    def collect_focused_invariant_deps(self, invariant_roots: list[str], markers: list[str]) -> list[str]:
-        """Collect transitive deps only from `.Invariant` clauses matching `markers`, falling back to full deps if none match."""
-        focused_seeds: list[str] = []
-        matched_any = False
-        for root in invariant_roots:
-            clauses = self.inv_clause_deps.get(root)
-            if not clauses:
-                continue
-            for ctor_str, candidate_deps in clauses:
-                if any(marker and marker in ctor_str for marker in markers):
-                    matched_any = True
-                    for dep in candidate_deps:
-                        if dep not in focused_seeds:
-                            focused_seeds.append(dep)
-        if not matched_any:
-            return self.collect_transitive_pred_deps(invariant_roots)
-        out: list[str] = list(invariant_roots)
-        for dep in self.collect_transitive_pred_deps(focused_seeds):
-            if dep not in out:
-                out.append(dep)
-        return out
-
-    def record_pred_deps(self, pred_name: str, deps: list[str]) -> None:
-        cur = self.pred_deps.setdefault(pred_name, [])
-        for dep in deps:
-            if dep and dep != pred_name and dep not in cur:
-                cur.append(dep)
-
-    def collect_transitive_pred_deps(self, roots: list[str]) -> list[str]:
-        out: list[str] = []
-        seen: set[str] = set()
-        queue = list(roots)
-        while queue:
-            name = queue.pop(0)
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            out.append(name)
-            deps = list(self.pred_deps.get(name, []))
-            symbol = self.by_lean_name.get(name) or self.by_local_name.get(name)
-            if symbol is not None:
-                for alt in (symbol.local_name, symbol.lean_name):
-                    if alt != name:
-                        deps.extend(self.pred_deps.get(alt, []))
-            for dep in deps:
-                dep_symbol = self.by_lean_name.get(dep) or self.by_local_name.get(dep)
-                rendered = self.ref_for_lean(dep_symbol) if dep_symbol is not None else dep
-                if rendered not in seen:
-                    queue.append(rendered)
-        return out
-
-    def extract_local_pred_names(self, text: str) -> list[str]:
-        out: list[str] = []
-        for token in re.findall(r"\b[A-Za-z_][A-Za-z0-9_']*\b", text):
-            symbol = self.by_local_name.get(token)
-            if symbol is not None and symbol.spec == self.current_spec and symbol.kind in ("set", "predicate") and token not in out:
-                out.append(token)
-        return out
-
     def load_manifest(self, path: Path) -> dict[str, Any]:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -972,9 +909,6 @@ class SymbolRegistry:
             merged.setdefault("id", str(symbol_key))
             symbol = Symbol.from_dict(merged)
             self.register(symbol, is_local=False)
-        for pred_name, pdeps in (data.get("pred_deps") or {}).items():
-            if isinstance(pdeps, list):
-                self.record_pred_deps(str(pred_name), [str(dep) for dep in pdeps])
         return data
 
     def ref_for_lean(self, symbol: Symbol) -> str:
@@ -1066,20 +1000,6 @@ class SymbolRegistry:
             "imports": imports,
             "symbols": {k: v.to_dict() for k, v in self.local_symbols.items()},
         }
-        local_pdeps: dict[str, list[str]] = {}
-        for local_symbol in self.local_symbols.values():
-            raw_deps = self.pred_deps.get(local_symbol.local_name) or self.pred_deps.get(local_symbol.lean_name)
-            if raw_deps:
-                qualified_deps: list[str] = []
-                for dep in raw_deps:
-                    dep_symbol = self.by_local_name.get(dep) or self.by_lean_name.get(dep)
-                    qual_param = dep_symbol.lean_name if dep_symbol is not None else dep
-                    if qual_param not in qualified_deps:
-                        qualified_deps.append(qual_param)
-                if qualified_deps:
-                    local_pdeps[local_symbol.lean_name] = qualified_deps
-        if local_pdeps:
-            manifest["pred_deps"] = local_pdeps
         return manifest
 
 

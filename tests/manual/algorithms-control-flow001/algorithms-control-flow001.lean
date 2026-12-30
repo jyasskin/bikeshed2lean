@@ -14,15 +14,15 @@ namespace SynthFlow
 open Bikeshed2Lean
 
 /-- Compiled from `algorithms-control-flow001.bs`:L18 (`#digit-cp`). -/
-def isDigitCp (char : Char) : Bool :=
+@[b2l_pred] def isDigitCp (char : Char) : Bool :=
   (0x0030 ≤ char.toNat && char.toNat ≤ 0x0039)
 
 /-- Compiled from `algorithms-control-flow001.bs`:L19 (`#upper-cp`). -/
-def isUpperCp (char : Char) : Bool :=
+@[b2l_pred] def isUpperCp (char : Char) : Bool :=
   (0x0041 ≤ char.toNat && char.toNat ≤ 0x005A)
 
 /-- Compiled from `algorithms-control-flow001.bs`:L20 (`#lower-cp`). -/
-def isLowerCp (char : Char) : Bool :=
+@[b2l_pred] def isLowerCp (char : Char) : Bool :=
   (0x0061 ≤ char.toNat && char.toNat ≤ 0x007A)
 
 /-- Compiled from `algorithms-control-flow001.bs`:L23 (`#upper-to-lower`). -/
@@ -61,7 +61,7 @@ def countdown (n : Nat) : Nat := Id.run do
     else
       return Bikeshed2Lean.LoopOutcome.completed (rem, steps)
   termination_by rem
-  decreasing_by all_goals (try simp_all; try omega)
+  decreasing_by b2l_decreases
   match loop rem steps with
   | .earlyReturn value => return value
   | .completed (_, steps) => return steps

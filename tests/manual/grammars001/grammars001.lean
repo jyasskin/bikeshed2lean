@@ -14,11 +14,11 @@ namespace SynthGram
 open Bikeshed2Lean
 
 /-- Compiled from `grammars001.bs`:L18 (`#letter`). -/
-def isLetter (char : Char) : Bool :=
+@[b2l_pred] def isLetter (char : Char) : Bool :=
   (0x0061 ≤ char.toNat && char.toNat ≤ 0x007A)
 
 /-- Compiled from `grammars001.bs`:L19 (`#numeral`). -/
-def isNumeral (char : Char) : Bool :=
+@[b2l_pred] def isNumeral (char : Char) : Bool :=
   (0x0030 ≤ char.toNat && char.toNat ≤ 0x0039)
 
 /-- Compiled from `grammars001.bs`:L20 (`#magic-prefix`). -/
@@ -26,14 +26,14 @@ def magicPrefix : String :=
   "zap"
 
 /-- Compiled from `grammars001.bs`:L22 (`#escaped-pair`). -/
-def escapeAtomList (chars : List Char) : Bool :=
+@[b2l_pred] def escapeAtomList (chars : List Char) : Bool :=
   Bikeshed2Lean.hasPairMatching '%' isNumeral chars
 
-def escapeAtom (str : String) : Bool :=
+@[b2l_pred] def escapeAtom (str : String) : Bool :=
   escapeAtomList str.toList
 
 /-- Compiled from `grammars001.bs`:L23 (`#token-atom`). -/
-def tokenAtom (excluded : Char → Bool) (chars : List Char) : Bool :=
+@[b2l_pred] def tokenAtom (excluded : Char → Bool) (chars : List Char) : Bool :=
   Bikeshed2Lean.matchesEscapedUnits isLetter '%' isNumeral excluded chars
 
 /-- Compiled from `grammars001.bs`:L25 (`#word`). -/

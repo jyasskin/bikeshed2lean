@@ -527,22 +527,5 @@
         "data-lean-name": "SynthSets.checkDigit"
       }
     }
-  },
-  "pred_deps": {
-    "SynthSets.isSmallRune": [
-      "SynthSets.isDigitRune"
-    ],
-    "SynthSets.isNonzeroDigitRune": [
-      "SynthSets.isDigitRune"
-    ],
-    "SynthSets.isBaseBand": [
-      "SynthSets.isDigitRune"
-    ],
-    "SynthSets.isExtendedBand": [
-      "SynthSets.isBaseBand"
-    ],
-    "SynthSets.checkDigit": [
-      "SynthSets.isDigitRune"
-    ]
   }
 }

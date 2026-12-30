@@ -458,10 +458,5 @@
         "data-lean-ret": "List UInt8"
       }
     }
-  },
-  "pred_deps": {
-    "SynthRef.isNarrowSeq": [
-      "SynthRef.isNarrowAtom"
-    ]
   }
 }

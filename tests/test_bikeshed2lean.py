@@ -1795,8 +1795,8 @@ Lean-Namespace: ToyCore
             self.assertIn("@[expose] public section\n", base_lean)
             self.assertIn("open Bikeshed2Lean\n", base_lean)
             self.assertNotIn("overloads", base_manifest)
-            self.assertIn("ToyCore.isSmallString", base_manifest.get("pred_deps", {}))
-            self.assertIn("(_precondition : input.all isSmallByte = true)", base_lean)
+            self.assertIn("@[b2l_refine] def isSmallString", base_lean)
+            self.assertIn("(_precondition : input.all isSmallByte = true := by b2l_assert)", base_lean)
             self.assertEqual(
                 base_manifest["symbols"]["decode-small"]["type"],
                 "(input : List UInt8) → (input.all isSmallByte = true) → String",
@@ -2108,21 +2108,20 @@ Lean-Namespace: ToyApp
             self.assertNotIn("def parseDoc ", app_lean)
             self.assertIn("def resetDocWith (invariants : parseDocWith_Invariants) (_u0 : DocRec)", app_lean)
             self.assertNotIn("u0Valid", [lean_line for lean_line in app_lean.splitlines() if lean_line.startswith("def resetDocWith")][0])
-            self.assertIn("def updateBodyWith (invariants : parseDocWith_Invariants) (u0 : DocRec) (newValue : String) (u0Valid : DocRec.Invariant u0)", app_lean)
-            self.assertIn("def updateNoteWith (invariants : parseDocWith_Invariants) (u0 : DocRec) (newValue : String) (u0Valid : DocRec.Invariant u0)", app_lean)
+            self.assertIn("def updateBodyWith (invariants : parseDocWith_Invariants) (u0 : DocRec) (newValue : String) (u0Valid : DocRec.Invariant u0 := by b2l_assert)", app_lean)
+            self.assertIn("def updateNoteWith (invariants : parseDocWith_Invariants) (u0 : DocRec) (newValue : String) (u0Valid : DocRec.Invariant u0 := by b2l_assert)", app_lean)
             self.assertIn("def DotSegGrammar (input : String) : Prop :=", app_lean)
             self.assertIn("def CtxGrammar (base : Option DocRec) (input : String) : Prop :=", app_lean)
             # Verify polymorphic `[StringLike S C]` / `[CharLike C]` dispatch directly on `ToyCore.SmallStr` (zero overload tables!)
             self.assertIn("ToyCore.splitOn input (CharLike.ofChar '.')", app_lean)
             self.assertIn("ToyCore.toLower (⟨input,", app_lean)
             self.assertIn("Bikeshed2Lean.appendOption", app_lean)
-            self.assertIn("Bikeshed2Lean.mem_replaceAt", app_lean)
-            self.assertIn("Bikeshed2Lean.all_drop", app_lean)
+            self.assertIn("by b2l_refine", app_lean)
             self.assertIn("def encodeHexByte", app_lean)
             self.assertIn("DocRec.shorten_preserves_hasOpaque", app_lean)
-            self.assertIn("def checkNonEmpty (input : ToyCore.SmallStr) (_precondition : Bikeshed2Lean.isIdentical (input.val) (\"\") = false) : Bool :=", app_lean)
-            self.assertIn("(by simpa [Bikeshed2Lean.isIdentical] using lbl.nonEmpty)", app_lean)
-            self.assertIn("(encodeMasked AppMode.modeA input mask (Or.inl rfl))", app_lean)
+            self.assertIn("def checkNonEmpty (input : ToyCore.SmallStr) (_precondition : Bikeshed2Lean.isIdentical (input.val) (\"\") = false := by b2l_assert) : Bool :=", app_lean)
+            self.assertIn("if checkNonEmpty lbl.val then", app_lean)
+            self.assertIn("(encodeMasked AppMode.modeA input mask)", app_lean)
             self.assertIn("Bikeshed2Lean.isIdentical (stateOverride) (some DocState.body) = true", app_lean)
             self.assertNotIn("let _ := Bikeshed2Lean.isIdentical", app_lean)
             self.assertEqual(app_manifest["symbols"]["doc-path"]["kind"], "sum")
@@ -3938,8 +3937,8 @@ urlPrefix: https://example.test/corelib/; spec: corelib; type: dfn;
             self.assertIn("(fun _ => True)", app_lean)
 
             # 3. Setters keep `u0Valid : PacketRec.Invariant u0` (not `_u0Valid`)!
-            self.assertIn("def setBodyWith (invariants : parsePacketWith_Invariants) (u0 : PacketRec) (newValue : String) (u0Valid : PacketRec.Invariant u0)", app_lean)
-            self.assertIn("def setNoteWith (invariants : parsePacketWith_Invariants) (u0 : PacketRec) (newValue : String) (u0Valid : PacketRec.Invariant u0)", app_lean)
+            self.assertIn("def setBodyWith (invariants : parsePacketWith_Invariants) (u0 : PacketRec) (newValue : String) (u0Valid : PacketRec.Invariant u0 := by b2l_assert)", app_lean)
+            self.assertIn("def setNoteWith (invariants : parsePacketWith_Invariants) (u0 : PacketRec) (newValue : String) (u0Valid : PacketRec.Invariant u0 := by b2l_assert)", app_lean)
 
             # 4. Typecheck end-to-end with `-DwarningAsError=true` (including proving `¬ PacketRec.Invariant ({} : PacketRec)`!)
             prelude_manual = """
@@ -5410,21 +5409,17 @@ class TestPass32ValueIdentitySeqLikeAndStructEquality(unittest.TestCase):
         self.assertIn("decodeTiny (encodeTiny input) (encodeTiny_returns_tinyOctets input) = input", challenge_lean)
         self.assertIn("(precondition : (Bikeshed2Lean.SeqLike.toList input).all isTinyOctet = true)", challenge_lean)
         self.assertNotIn(": IdDemo.Queue", lean_code)
-        self.assertIn("(simp_all +zetaDelta [ModeFlag.isNotFast, BEq.beq]; done)", lean_code)
-        self.assertLess(
-            lean_code.index("(simp_all +zetaDelta [ModeFlag.isNotFast, BEq.beq]; done)"),
-            lean_code.index("(simp_all +zetaDelta [bne, BEq.beq]; done)"),
-        )
+        self.assertIn("@[b2l_pred] def ModeFlag.isNotFast", lean_code)
         self.assertIn(
-            "def checkedId (a : Nat) (b : Nat) (_precondition : Bikeshed2Lean.isIdentical (a) (b) = true) : Nat :=",
+            "def checkedId (a : Nat) (b : Nat) (_precondition : Bikeshed2Lean.isIdentical (a) (b) = true := by b2l_assert) : Nat :=",
             lean_code,
         )
         self.assertIn(
-            "def needPrimaryOrFlag (tag : CodecTag) (flag : ModeFlag) (_precondition : Bikeshed2Lean.isIdentical (tag) (CodecTag.primary) = true ∨ ModeFlag.isNotFast flag = false) : Bool :=",
+            "def needPrimaryOrFlag (tag : CodecTag) (flag : ModeFlag) (_precondition : Bikeshed2Lean.isIdentical (tag) (CodecTag.primary) = true ∨ ModeFlag.isNotFast flag = false := by b2l_assert) : Bool :=",
             lean_code,
         )
         self.assertIn(
-            "have : Bikeshed2Lean.isIdentical (flag) (flag) = true := by simp_all",
+            "have : Bikeshed2Lean.isIdentical (flag) (flag) = true := by b2l_assert",
             lean_code,
         )
         self.assertNotIn("let _ := Bikeshed2Lean.isIdentical", lean_code)
@@ -5579,7 +5574,7 @@ end NegId
 </div>
 """,
                 ("ValueIdentity (List Nat)",),
-                ("(_precondition : Bikeshed2Lean.isIdentical (xs) (ys) = true)",),
+                ("(_precondition : Bikeshed2Lean.isIdentical (xs) (ys) = true := by b2l_assert)",),
             ),
             (
                 "sm-dd-list-assert-is",
@@ -6350,6 +6345,14 @@ end DoLoops
   <li>Return <var>s</var>.</li>
 </ol>
 </div>
+
+<div algorithm lean-name="plainFlatGuard" lean-params="(s : String)" lean-ret="String">
+<p>To <dfn export id="op-plain-flat-guard">plain flat guard</dfn> given a string <var>s</var>:</p>
+<ol>
+  <li>If <var>s</var> is the empty string, then return failure.</li>
+  <li>Return <var>s</var>.</li>
+</ol>
+</div>
 </section>
 """,
             shortname="dep-guards",
@@ -6362,8 +6365,12 @@ end DoLoops
         self.assertIn("else\n", dep_block)
         # `flatGuard`: first guard (`s == ""`) is not needed by `rest` -> flat without `else`;
         # second guard (`!(isLoString s)`) IS needed by `return ⟨s, ...⟩` -> dependent `if branchCondition :` with `else`.
-        flat_block = lean_code.split("def flatGuard")[1]
+        flat_block = lean_code.split("def flatGuard")[1].split("def plainFlatGuard")[0]
         self.assertIn('if (Bikeshed2Lean.isIdentical (s) ("")) then\n    return none\n  if branchCondition :', flat_block)
+        # `plainFlatGuard`: no ambient tactics or proof consumers in continuation -> flattens without `else`.
+        plain_block = lean_code.split("def plainFlatGuard")[1]
+        self.assertNotIn("if branchCondition :", plain_block)
+        self.assertNotIn("else", plain_block)
 
         checks = """
 namespace DepGuards
@@ -6372,6 +6379,8 @@ example : dependentGuard "abc" = some "abc" := rfl
 example : (flatGuard "").isNone = true := rfl
 example : (flatGuard "ABC").isNone = true := rfl
 example : (flatGuard "abc").map LoStr.val = some "abc" := rfl
+example : plainFlatGuard "" = none := rfl
+example : plainFlatGuard "abc" = some "abc" := rfl
 end DepGuards
 """
         typecheck_lean(lean_code, checks=checks)
@@ -6702,10 +6711,10 @@ class TestPass41SingleBlockAndInvariantGroups(unittest.TestCase):
         self.assertIn('RouteRec.Invariant record ∧ (record.tag.val = "local" → (∃ items, record.trail = .list items ∧ items ≠ []))', lean_code)
         self.assertIn("Endpoint.Invariant value ∧", lean_code)
 
-        # Verify manifest `pred_deps` tracks invariant-to-invariant dependencies.
-        pred_deps = manifest.get("pred_deps", {})
-        self.assertIn("InvGrp.Endpoint.Invariant", pred_deps.get("InvGrp.RouteRec.Invariant", []))
-        self.assertIn("InvGrp.RouteRec.Invariant", pred_deps.get("InvGrp.BaseRouteInvariant", []))
+        # Verify invariants are tagged `@[b2l_inv]` for `b2l_assert` / `b2l_impossible`.
+        self.assertIn("@[b2l_inv] def Endpoint.Invariant", lean_code)
+        self.assertIn("@[b2l_inv] def RouteRec.Invariant", lean_code)
+        self.assertIn("@[b2l_inv] def BaseRouteInvariant", lean_code)
 
         # Typecheck generated Lean with `-DwarningAsError=true` and verify definitional alpha-equivalence!
         checks = """
@@ -7969,7 +7978,7 @@ class TestWave4aFixups(unittest.TestCase):
             challenge_lean,
         )
         self.assertIn(
-            "public theorem encodeSmall_inverts_decodeSmall (input : List UInt8) (precondition : (input).all isSmallByte = true) : encodeSmall (decodeSmall input precondition) = input := by",
+            "public theorem encodeSmall_inverts_decodeSmall (input : List UInt8) (precondition : (input).all isSmallByte = true) : encodeSmall (decodeSmall input) = input := by",
             challenge_lean,
         )
         self.assertNotIn("W4a.encodeSmall", challenge_lean)
@@ -8182,7 +8191,7 @@ class TestWave4aFixups(unittest.TestCase):
 
     def test_wave3e_prop_compiler_outcomes_bullets_sm_and_types(self) -> None:
         """Wave 3e: parser outcome clauses, bulleted `<div class=theorem>`, state-machine
-        `For any` calls with `has_inv_witness` & `_project_invariant_hyp`, `relative to <base>`
+        `For any` calls with `has_inv_witness`, `relative to <base>`
         grammar binders & `ParseTree` threading, and `a <T1> or a <T2>` -> `Sum T1 T2`."""
         bs_source = make_spec(
             """
@@ -8294,7 +8303,7 @@ class TestWave4aFixups(unittest.TestCase):
         #    `StateMachineResult.toParseOutcome (·.widget)`, and `AnchorInvariant -> Widget.Invariant` `.1` projection.
         self.assertIn("(invariants : smParseWith_Invariants)", challenge_lean)
         self.assertIn(
-            "Bikeshed2Lean.StateMachineResult.toParseOutcome (·.widget) (smParseWith invariants input base (match base, precondition with | none, _ => trivial | some _, hv => hv.1))",
+            "Bikeshed2Lean.StateMachineResult.toParseOutcome (·.widget) (smParseWith invariants input base)",
             challenge_lean,
         )
 
@@ -8547,8 +8556,8 @@ end W3fDemo
         self.assertIn("((Bikeshed2Lean.SeqLike.toList input)[(i + 1)]!)", generated_lean)
         self.assertIn("((Bikeshed2Lean.SeqLike.toList input)[(i + 2)]!)", generated_lean)
         self.assertIn("(if isValid : W3fDemo.isTagString (input) = true then W3fDemo.isSpecialTag ⟨input, isValid⟩ else false) = true", generated_lean)
-        self.assertIn("Badge.mk res (by simpa [isBadge, Bikeshed2Lean.isIdentical, bne_iff_ne] using branchCondition)", generated_lean)
-        self.assertIn("(by simpa [isBadge, bne_iff_ne, Bikeshed2Lean.isIdentical] using b.valid)", generated_lean)
+        self.assertIn("Badge.mk res (by b2l_refine)", generated_lean)
+        self.assertIn("return (requireNonempty b)", generated_lean)
         self.assertIn("⟨strictRes.val, strictRes.property⟩", generated_lean)
 
         # Actually typecheck Generated.lean AND Challenge.lean in Lean 4.36 with `-DwarningAsError=true`!
@@ -8833,50 +8842,28 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
         finally:
             compiler.close()
 
-    def test_wave5_reflexive_rhs_implication_fast_path(self) -> None:
-        """Precondition discharge returns `(fun _ => rfl)` only for `(A) → (X = X)` with atomic `X`."""
-        from b2l.expr import ExprCompiler
-        from b2l.symbols import SymbolRegistry
-
-        reg = SymbolRegistry(current_spec="w5-imp", source_name="w5-imp.bs", namespace="W5Imp")
-        expr_compiler = ExprCompiler(reg, "w5-imp.bs")
-        self.assertEqual(
-            expr_compiler.synthesize_call_proof_arg(
-                "(modeOverride = none) → (target = none)",
-                {"modeOverride": "none", "target": "none"},
-                {},
-                {},
-            ),
-            "(fun _ => rfl)",
+    def test_unprovable_assert_fails_lean_elaboration(self) -> None:
+        """Fail closed: an unprovable `Assert:` / `autoParam` precondition fails Lean elaboration cleanly."""
+        bs_source = make_spec(
+            """
+<p>To <dfn export id="op-need-eq" lean-name="needEqual" lean-ret="Nat">need equal</dfn>, given a [=nonnegative integer=] <var>a</var> and a [=nonnegative integer=] <var>b</var>:</p>
+<ol>
+  <li><p>Assert: <var>a</var> is <var>b</var>.</p></li>
+  <li><p>Return <var>a</var>.</p></li>
+</ol>
+<p>To <dfn export id="op-bad-caller" lean-name="badCaller" lean-ret="Nat">bad caller</dfn>, given a [=nonnegative integer=] <var>x</var> and a [=nonnegative integer=] <var>y</var>:</p>
+<ol>
+  <li><p>Return the result of running [=need equal=] with <var>x</var> and <var>y</var>.</p></li>
+</ol>
+""",
+            shortname="unprovable-assert",
+            extra_meta="Lean-Namespace: UnprovableAssert\n",
         )
-        self.assertEqual(
-            expr_compiler.synthesize_call_proof_arg("((a = b)) → (x = x)", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
-        self.assertEqual(
-            expr_compiler.synthesize_call_proof_arg("((a = b) → (x = x))", {}, {}, {}),
-            "(fun _ => rfl)",
-        )
-        for non_match in (
-            "∀ x, P x → x = x",
-            "P ↔ Q → x = x",
-            "if c then P else Q → x = x",
-            "P → a ∧ b = a ∧ b",
-            "P → Q → x = Q → x",
-            "P → ¬ x = ¬ x",
-            "λ x => P x → x = x",
-            "(A) → (x = x) ∧ (y = y)",
-            '(a = ") → (x = x) ∧ (" = b)',
-            "(a b : Nat) → (x = x)",
-            "(a = 'x') → (x = x)",
-            "(a = b) ∧ (x = x)",
-            "(A) → (x = y)",
-        ):
-            with self.subTest(goal=non_match):
-                self.assertNotEqual(
-                    expr_compiler.synthesize_call_proof_arg(non_match, {}, {}, {}),
-                    "(fun _ => rfl)",
-                )
+        lean_code, _, _ = compile_spec_text(bs_source, source_name="unprovable-assert.bs")
+        self.assertIn("(_precondition : Bikeshed2Lean.isIdentical (a) (b) = true := by b2l_assert)", lean_code)
+        with self.assertRaises(AssertionError) as ctx:
+            typecheck_lean(lean_code)
+        self.assertIn("could not discharge goal automatically", str(ctx.exception))
 
     def test_wave5_followed_by_segment_type_inference(self) -> None:
         """`followed by` infers each operand segment's type rather than scanning tokens flatly."""
@@ -8913,6 +8900,161 @@ return true if <var>b</var> is [=badge=] "<code>core</code>"; otherwise false.</
             ),
             "List UInt8",
         )
+
+
+class TestB2lTactics(unittest.TestCase):
+    """Focused Lean 4 unit tests for `Bikeshed2Lean.Tactics` helpers, backtracking, and diagnostics."""
+
+    def test_tactics_discharge_and_backtracking(self) -> None:
+        """Exercise scoped attributes, enum/`Option` backtracking, `b2l_refine`, `b2l_bound`, `b2l_decreases`, and `b2l_sm_init`."""
+        module_code = """module
+
+public import Bikeshed2Lean
+
+@[expose] public section
+
+open Bikeshed2Lean
+
+namespace B2lTacticTest
+
+@[b2l_pred] def isLoChar (c : Char) : Bool :=
+  0x61 ≤ c.toNat && c.toNat ≤ 0x7A
+
+@[b2l_refine] def isLoStr (s : String) : Bool :=
+  s.toList.all isLoChar
+
+@[b2l_pred] def isLowerAlpha (c : Char) : Bool :=
+  isLoChar c
+
+@[b2l_refine] def isAlphaStr (s : String) : Bool :=
+  s.toList.all isLowerAlpha
+
+structure LoStr where
+  val : String
+  valid : isLoStr val = true := by decide
+  deriving Repr
+
+structure AlphaStr where
+  val : String
+  valid : isAlphaStr val = true := by decide
+  deriving Repr
+
+inductive SmallFlag where
+  | a | b
+  deriving DecidableEq, Repr
+
+inductive BiggerFlag where
+  | x | y | z
+  deriving DecidableEq, Repr
+
+inductive SumPayload where
+  | plain (s : String)
+  | list (xs : List String)
+  deriving Repr
+
+@[b2l_pred] def SumPayload.isPlain : SumPayload → Bool
+  | .plain _ => true
+  | .list _ => false
+
+structure Gadget where
+  flag : SmallFlag := .a
+  tag : LoStr := ⟨"", rfl⟩
+  payload : SumPayload := .plain ""
+  deriving Repr
+
+@[b2l_inv] def Gadget.Invariant (g : Gadget) : Prop :=
+  g.payload.isPlain = true
+
+@[b2l_pred] def isPlainGadget (g : Gadget) : Bool :=
+  g.payload.isPlain
+
+-- Enum backtracking: 2-ctor `SmallFlag` is tried before 3-ctor `BiggerFlag`, fails on `f2`,
+-- and backtracks to `BiggerFlag`.
+theorem test_enum_backtrack (f1 : SmallFlag) (f2 : BiggerFlag)
+    (_h1 : f1 = .b) :
+    (f1 == .b && (f2 == .x || f2 == .y || f2 == .z)) = true := by
+  b2l_assert
+
+-- Option backtracking: `optA` appears first in `Option.getD`, so `b2l_try_cases_opt` must try
+-- `optA`, backtrack when `optB` still remains unsolved, and split `optB` using `hB`.
+theorem test_opt_backtrack (optA : Option Nat) (optB : Option Gadget)
+    (hB : Option.elim optB True Gadget.Invariant) :
+    optA.getD 0 = optA.getD 0 ∧ Option.elim optB True (fun g => isPlainGadget g = true) := by
+  b2l_assert
+
+-- Multi-goal preservation: `b2l_try_cases_enum` and `b2l_try_cases_opt` leave sibling goals intact
+-- (no focusing bullets, so sibling goals stay live in `getGoals`).
+theorem test_backtrack_preserves_sibling_goals (f1 : SmallFlag) (f2 : BiggerFlag)
+    (optA : Option Nat) (optB : Option Gadget)
+    (hB : Option.elim optB True Gadget.Invariant)
+    (_h1 : f1 = .b) :
+    ((f1 == .b && (f2 == .x || f2 == .y || f2 == .z)) = true) ∧
+      (optA.getD 0 = optA.getD 0 ∧ Option.elim optB True (fun g => isPlainGadget g = true)) ∧
+      True := by
+  constructor
+  b2l_assert
+  constructor
+  b2l_assert
+  exact trivial
+
+-- Scoped `@[b2l_refine]` + `@[b2l_pred]` unfolding on append, push, drop, widening, and `replaceAt`.
+def test_refine_ops (a b : LoStr) (w : AlphaStr) : LoStr :=
+  let s1 : LoStr := ⟨a.val ++ "xy" ++ b.val, by b2l_refine⟩
+  let s2 : LoStr := ⟨s1.val.push 'z', by b2l_refine⟩
+  let s3 : LoStr := ⟨String.ofList (s2.val.toList.drop 1), by b2l_refine⟩
+  let s4 : LoStr := ⟨w.val, by b2l_refine⟩
+  let s5 : LoStr := ⟨String.ofList (Bikeshed2Lean.replaceAt s4.val.toList 0 'a'), by b2l_refine⟩
+  s5
+
+-- `b2l_impossible` closes unreachable sum-type arms using `@[b2l_inv]`.
+def test_impossible (g : Gadget) (hg : Gadget.Invariant g) : String :=
+  match _caseProof : g.payload with
+  | .plain s => s
+  | .list _ => False.elim (by b2l_impossible)
+
+-- `b2l_bound` + `b2l_decreases` on recursive loop.
+def test_loop (i : Nat) (hi : i ≤ 10 := by b2l_bound) : Nat :=
+  if h : i < 10 then
+    test_loop (i + 1)
+  else
+    i
+termination_by 10 - i
+decreasing_by b2l_decreases
+
+-- `b2l_sm_init` splits `Option <Enum>` and `Option.getD` without splitting unrelated `Option`s.
+@[b2l_pred] def smInitPre (opt : Option SmallFlag) (base : Option Gadget) (gOpt : Option Gadget) : Prop :=
+  Option.elim opt True (fun o => o = .a ∨ o = .b) ∧
+  Option.elim base True Gadget.Invariant ∧
+  Gadget.Invariant (gOpt.getD {})
+
+theorem test_sm_init (base : Option Gadget) (hb : Option.elim base True Gadget.Invariant)
+    (gOpt : Option Gadget) (hg : Option.elim gOpt True Gadget.Invariant) :
+    ∀ (opt : Option SmallFlag), smInitPre opt base gOpt := by
+  intro opt
+  b2l_sm_init
+
+end B2lTacticTest
+
+end
+"""
+        typecheck_lean(module_code, checks="")
+
+    def test_tactics_clean_error_diagnostics(self) -> None:
+        """Failed `b2l_assert`, `b2l_impossible`, `b2l_refine`, and `b2l_sm_init` report clean original-goal errors."""
+        for tactic_name, decl in (
+            ("b2l_assert", "theorem badAssert (n : Nat) : n = n + 1 := by b2l_assert"),
+            ("b2l_impossible", "theorem badImpossible (n : Nat) : False := by b2l_impossible"),
+            ("b2l_refine", 'def badRefine : { s : String // s = "ok" } := ⟨"no", by b2l_refine⟩'),
+            ("b2l_sm_init", "theorem badSmInit (p : Prop) : p := by b2l_sm_init"),
+        ):
+            with self.subTest(tactic=tactic_name):
+                with self.assertRaises(AssertionError) as ctx:
+                    typecheck_lean(
+                        f"module\n\npublic import Bikeshed2Lean\n\n@[expose] public section\n\n{decl}\n\nend\n",
+                        checks="",
+                    )
+                err = str(ctx.exception)
+                self.assertIn(f"Tactic `{tactic_name}` failed: could not discharge goal automatically", err)
 
 
 if __name__ == "__main__":

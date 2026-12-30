@@ -9,6 +9,7 @@ public meta import Lean.Meta.Match.MatcherInfo
 public meta import Lean.Meta.Reduce
 public import Bikeshed2Lean.Loop
 public import Bikeshed2Lean.Parse
+public import Bikeshed2Lean.Tactics
 
 /-!
 # Polymorphic Well-Founded State-Machine Dialect (`StepM`)
@@ -766,6 +767,354 @@ theorem advancesAtMost_bind_preserves {St Err Env Result Next : Type}
 
 end
 
+/-! ## State-Indexed Invariant Progress & Driver (`InvWitness` / `runStateMachineInv`) -/
+
+@[expose] public section
+
+/-- State-indexed specialization of progress for a handler that assumes `StepInv state env`. -/
+def StateStepProgressInv {St Err Env : Type} (rank : St → Nat)
+    (StepInv : St → Env → Prop) (state : St)
+    (stepHandler : (env : Env) → StepInv state env → StepM St Err Env Unit) : Prop :=
+  ∀ machineState (stateValid : StepInv state machineState.env) nextState,
+    machineState.state = state →
+    (stepHandler machineState.env stateValid).run.run machineState = (.ok (), nextState) →
+      nextState.input = machineState.input ∧
+      (rank nextState.state < rank state ∨
+        (rank nextState.state = rank state ∧ machineState.pointer ≤ nextState.pointer))
+
+/-- Whole-machine progress for a state-indexed dispatcher that assumes `StepInv state env`. -/
+def StepProgressInv {St Err Env : Type} (rank : St → Nat)
+    (StepInv : St → Env → Prop)
+    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit) : Prop :=
+  ∀ machineState (stateValid : StepInv machineState.state machineState.env) nextState,
+    (dispatch machineState.state machineState.env stateValid).run.run machineState = (.ok (), nextState) →
+      nextState.input = machineState.input ∧
+      (rank nextState.state < rank machineState.state ∨
+        (rank nextState.state = rank machineState.state ∧ machineState.pointer ≤ nextState.pointer))
+
+/-- Derive `StateStepProgressInv` for `state` from `AdvancesAtMost` on every valid environment. -/
+theorem stateStepProgressInv_of_advancesAtMost {St Err Env : Type} (rank : St → Nat)
+    (StepInv : St → Env → Prop) (state : St)
+    (stepHandler : (env : Env) → StepInv state env → StepM St Err Env Unit)
+    (advancesProof : ∀ env (stateValid : StepInv state env),
+      AdvancesAtMost rank (rank state) (stepHandler env stateValid)) :
+    StateStepProgressInv rank StepInv state stepHandler := by
+  intro machineState stateValid nextState stateEq stepRun
+  have ⟨inputEq, stepOrder⟩ :=
+    advancesProof machineState.env stateValid machineState () nextState
+      (by rw [stateEq]; exact Nat.le_refl _) stepRun
+  refine ⟨inputEq, ?_⟩
+  rcases stepOrder with rankDrops | ⟨rankSame, _, ptrLe⟩
+  · exact Or.inl rankDrops
+  · exact Or.inr ⟨rankSame, ptrLe⟩
+
+/-- Combine per-state `StateStepProgressInv` proofs into a whole-machine `StepProgressInv` proof. -/
+theorem stepProgressInv_dispatch {St Err Env : Type} (rank : St → Nat)
+    (StepInv : St → Env → Prop)
+    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
+    (handlerProof : ∀ state, StateStepProgressInv rank StepInv state (dispatch state)) :
+    StepProgressInv rank StepInv dispatch := by
+  intro machineState stateValid nextState stepRun
+  exact handlerProof machineState.state machineState stateValid nextState rfl stepRun
+
+/-- Spec-agnostic preservation witness connecting an initial precondition `InitPre`,
+    an internal inductive invariant `StrongInv` (chosen by the manual proof), the spec-derived
+    step invariant `StepInv`, and a postcondition `PostInv` on final environments. -/
+structure InvWitness {St Err Env : Type}
+    (InitPre : St → Env → Prop)
+    (StepInv : St → Env → Prop)
+    (PostInv : Env → Prop)
+    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit) where
+  /-- Inductive invariant preserved across every step of the state machine. -/
+  StrongInv : St → Env → Prop
+  /-- Initial states satisfying `InitPre` also satisfy `StrongInv`. -/
+  init : ∀ state env, InitPre state env → StrongInv state env
+  /-- `StrongInv` implies the per-state `StepInv` required by each step handler. -/
+  weaken : ∀ state env, StrongInv state env → StepInv state env
+  /-- `StrongInv` implies the final postcondition `PostInv`. -/
+  post : ∀ state env, StrongInv state env → PostInv env
+  /-- Every non-exiting step preserves `StrongInv`. -/
+  preserve_ok : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+    (dispatch machineState.state machineState.env
+      (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.ok (), nextState) →
+      StrongInv nextState.state nextState.env
+  /-- Every normal early exit (`.done`) satisfies `PostInv` on the final environment. -/
+  preserve_done : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+    (dispatch machineState.state machineState.env
+      (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .done, nextState) →
+      PostInv nextState.env
+  /-- Every failure exit (`.fail`) satisfies `PostInv` on the final environment. -/
+  preserve_fail : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+    (dispatch machineState.state machineState.env
+      (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .fail, nextState) →
+      PostInv nextState.env
+
+/-- Recursive well-founded driver carrying a proof of `StrongInv` across state-machine steps,
+    terminating by lexicographic decrease of `(rank state, remaining input length)`. -/
+def runStateMachineInvLoop {St Err Env : Type} (rank : St → Nat)
+    {StepInv : St → Env → Prop}
+    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
+    (progressProof : StepProgressInv rank StepInv dispatch)
+    (StrongInv : St → Env → Prop)
+    (weaken : ∀ state env, StrongInv state env → StepInv state env)
+    (preserve_ok : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+      (dispatch machineState.state machineState.env
+        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.ok (), nextState) →
+        StrongInv nextState.state nextState.env)
+    (machineState : StateMachineState St Err Env)
+    (invariantHolds : StrongInv machineState.state machineState.env) :
+    StateMachineResult Err Env :=
+  match stepRun : (dispatch machineState.state machineState.env
+      (weaken machineState.state machineState.env invariantHolds)).run.run machineState with
+  | (.error .done, nextState) =>
+      { succeeded := true, env := nextState.env, errors := nextState.errors }
+  | (.error .fail, nextState) =>
+      { succeeded := false, env := nextState.env, errors := nextState.errors }
+  | (.ok (), nextState) =>
+      if atEnd : nextState.pointer ≥ (nextState.input.length : Int) then
+        { succeeded := true, env := nextState.env, errors := nextState.errors }
+      else
+        have measureDecreases : Prod.Lex (· < ·) (· < ·)
+            (rank nextState.state, (nextState.input.length - (nextState.pointer + 1)).toNat)
+            (rank machineState.state, (machineState.input.length - machineState.pointer).toNat) := by
+          have ⟨inputPreserved, stepOrder⟩ :=
+            progressProof machineState
+              (weaken machineState.state machineState.env invariantHolds) nextState stepRun
+          rw [inputPreserved] at atEnd ⊢
+          rcases stepOrder with rankDrops | ⟨rankSame, pointerLe⟩
+          · exact Prod.Lex.left _ _ rankDrops
+          · rw [rankSame]
+            exact Prod.Lex.right _ (by omega)
+        have nextInvariantHolds : StrongInv nextState.state nextState.env :=
+          preserve_ok machineState invariantHolds nextState stepRun
+        runStateMachineInvLoop rank dispatch progressProof StrongInv weaken preserve_ok
+          { nextState with pointer := nextState.pointer + 1 } nextInvariantHolds
+termination_by (rank machineState.state, (machineState.input.length - machineState.pointer).toNat)
+decreasing_by exact measureDecreases
+
+/-- Well-founded state-machine driver taking a manual `InvWitness` and initial precondition proof. -/
+def runStateMachineInv {St Err Env : Type} (rank : St → Nat)
+    {InitPre StepInv : St → Env → Prop} {PostInv : Env → Prop}
+    {dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit}
+    (progressProof : StepProgressInv rank StepInv dispatch)
+    (witness : InvWitness InitPre StepInv PostInv dispatch)
+    (machineState : StateMachineState St Err Env)
+    (initProof : InitPre machineState.state machineState.env := by b2l_sm_init) :
+    StateMachineResult Err Env :=
+  runStateMachineInvLoop rank dispatch progressProof witness.StrongInv witness.weaken
+    witness.preserve_ok machineState (witness.init machineState.state machineState.env initProof)
+
+private theorem runStateMachineInvLoop_post {St Err Env : Type} (rank : St → Nat)
+    {StepInv : St → Env → Prop} {PostInv : Env → Prop}
+    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
+    (progressProof : StepProgressInv rank StepInv dispatch)
+    (StrongInv : St → Env → Prop)
+    (weaken : ∀ state env, StrongInv state env → StepInv state env)
+    (post : ∀ state env, StrongInv state env → PostInv env)
+    (preserve_ok : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+      (dispatch machineState.state machineState.env
+        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.ok (), nextState) →
+        StrongInv nextState.state nextState.env)
+    (preserve_done : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+      (dispatch machineState.state machineState.env
+        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .done, nextState) →
+        PostInv nextState.env)
+    (preserve_fail : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
+      (dispatch machineState.state machineState.env
+        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .fail, nextState) →
+        PostInv nextState.env)
+    (machineState : StateMachineState St Err Env)
+    (invariantHolds : StrongInv machineState.state machineState.env) :
+    PostInv (runStateMachineInvLoop rank dispatch progressProof StrongInv weaken preserve_ok
+      machineState invariantHolds).env := by
+  unfold runStateMachineInvLoop
+  split
+  · rename_i nextState doneRun
+    exact preserve_done machineState invariantHolds nextState doneRun
+  · rename_i nextState failRun
+    exact preserve_fail machineState invariantHolds nextState failRun
+  · rename_i nextState okRun
+    split
+    · exact post nextState.state nextState.env
+        (preserve_ok machineState invariantHolds nextState okRun)
+    · rename_i notAtEnd
+      have measureDecreases : Prod.Lex (· < ·) (· < ·)
+          (rank nextState.state, (nextState.input.length - (nextState.pointer + 1)).toNat)
+          (rank machineState.state, (machineState.input.length - machineState.pointer).toNat) := by
+        have ⟨inputPreserved, stepOrder⟩ :=
+          progressProof machineState
+            (weaken machineState.state machineState.env invariantHolds) nextState okRun
+        rw [inputPreserved] at notAtEnd ⊢
+        rcases stepOrder with rankDrops | ⟨rankSame, pointerLe⟩
+        · exact Prod.Lex.left _ _ rankDrops
+        · rw [rankSame]
+          exact Prod.Lex.right _ (by omega)
+      exact runStateMachineInvLoop_post rank dispatch progressProof StrongInv weaken post
+        preserve_ok preserve_done preserve_fail
+        { nextState with pointer := nextState.pointer + 1 }
+        (preserve_ok machineState invariantHolds nextState okRun)
+termination_by (rank machineState.state, (machineState.input.length - machineState.pointer).toNat)
+decreasing_by exact measureDecreases
+
+/-- Every execution of `runStateMachineInv` satisfies `PostInv` on its resulting `env`. -/
+theorem runStateMachineInv_post {St Err Env : Type} (rank : St → Nat)
+    {InitPre StepInv : St → Env → Prop} {PostInv : Env → Prop}
+    {dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit}
+    (progressProof : StepProgressInv rank StepInv dispatch)
+    (witness : InvWitness InitPre StepInv PostInv dispatch)
+    (machineState : StateMachineState St Err Env)
+    (initProof : InitPre machineState.state machineState.env := by b2l_sm_init) :
+    PostInv (runStateMachineInv rank progressProof witness machineState initProof).env :=
+  runStateMachineInvLoop_post rank dispatch progressProof witness.StrongInv witness.weaken witness.post
+    witness.preserve_ok witness.preserve_done witness.preserve_fail machineState
+    (witness.init machineState.state machineState.env initProof)
+
+/-! ## `StepM` Operational Reduction Lemmas -/
+
+namespace StepM
+
+/-- Running `pure value` returns `.ok value` without modifying the machine state. -/
+theorem run_pure {St Err Env Result : Type} (value : Result)
+    (machineState : StateMachineState St Err Env) :
+    (pure value : StepM St Err Env Result).run.run machineState = (.ok value, machineState) := rfl
+
+/-- Running a dependent `if` pushes `.run.run` into both branches. -/
+theorem run_dite {St Err Env Result : Type} (cond : Prop) [Decidable cond]
+    (thenBranch : cond → StepM St Err Env Result)
+    (elseBranch : ¬cond → StepM St Err Env Result)
+    (machineState : StateMachineState St Err Env) :
+    (if condProof : cond then thenBranch condProof else elseBranch condProof).run.run machineState =
+      if condProof : cond then (thenBranch condProof).run.run machineState
+      else (elseBranch condProof).run.run machineState := by
+  split <;> rfl
+
+/-- Running an `if` pushes `.run.run` into both branches. -/
+theorem run_ite {St Err Env Result : Type} (cond : Prop) [Decidable cond]
+    (thenBranch elseBranch : StepM St Err Env Result)
+    (machineState : StateMachineState St Err Env) :
+    (if cond then thenBranch else elseBranch).run.run machineState =
+      if cond then thenBranch.run.run machineState else elseBranch.run.run machineState := by
+  split <;> rfl
+
+/-- Running a sequential bind runs `action`, then feeds `.ok value` into `cont` or propagates early exit. -/
+theorem run_bind {St Err Env Result Next : Type}
+    (action : StepM St Err Env Result) (cont : Result → StepM St Err Env Next)
+    (machineState : StateMachineState St Err Env) :
+    (action >>= cont).run.run machineState =
+      match action.run.run machineState with
+      | (.ok value, midState) => (cont value).run.run midState
+      | (.error exitTag, midState) => (.error exitTag, midState) := by
+  change (ExceptT.bind action cont).run.run machineState = _
+  simp only [ExceptT.bind, ExceptT.run, ExceptT.mk, StateT.run, bind, StateT.bind]
+  cases action machineState with
+  | mk outcome midState => cases outcome <;> rfl
+
+/-- Running `setState nextLabel` updates only `machineState.state`. -/
+theorem run_setState {St Err Env : Type} (nextLabel : St)
+    (machineState : StateMachineState St Err Env) :
+    (setState (Err := Err) (Env := Env) nextLabel).run.run machineState =
+      (.ok (), { machineState with state := nextLabel }) := rfl
+
+/-- Running `setEnv nextEnv` updates only `machineState.env`. -/
+theorem run_setEnv {St Err Env : Type} (nextEnv : Env)
+    (machineState : StateMachineState St Err Env) :
+    (setEnv (St := St) (Err := Err) nextEnv).run.run machineState =
+      (.ok (), { machineState with env := nextEnv }) := rfl
+
+/-- Running `modifyEnv update` applies `update` to `machineState.env`. -/
+theorem run_modifyEnv {St Err Env : Type} (update : Env → Env)
+    (machineState : StateMachineState St Err Env) :
+    (modifyEnv (St := St) (Err := Err) update).run.run machineState =
+      (.ok (), { machineState with env := update machineState.env }) := rfl
+
+/-- Running `getEnv` returns `machineState.env` unchanged. -/
+theorem run_getEnv {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (getEnv (St := St) (Err := Err) (Env := Env)).run.run machineState =
+      (.ok machineState.env, machineState) := rfl
+
+/-- Running `getState` returns `machineState.state` unchanged. -/
+theorem run_getState {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (getState (St := St) (Err := Err) (Env := Env)).run.run machineState =
+      (.ok machineState.state, machineState) := rfl
+
+/-- Running `getMachineState` returns `machineState` unchanged. -/
+theorem run_getMachineState {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (getMachineState (St := St) (Err := Err) (Env := Env)).run.run machineState =
+      (.ok machineState, machineState) := rfl
+
+/-- Running `finish` exits with `.error .done` (normal completion) without altering state. -/
+theorem run_finish {St Err Env Result : Type} (machineState : StateMachineState St Err Env) :
+    (finish (St := St) (Err := Err) (Env := Env) (Result := Result)).run.run machineState =
+      (.error .done, machineState) := rfl
+
+/-- Running `MonadParse.fail` exits with `.error .fail` without altering state. -/
+theorem run_fail {St Err Env Result : Type} (machineState : StateMachineState St Err Env) :
+    (MonadParse.fail (Err := Err) (m := StepM St Err Env) (Result := Result)).run.run machineState =
+      (.error .fail, machineState) := rfl
+
+/-- Running `MonadParse.recordError err` appends `err` to `machineState.errors`. -/
+theorem run_recordError {St Err Env : Type} (err : Err)
+    (machineState : StateMachineState St Err Env) :
+    (MonadParse.recordError (m := StepM St Err Env) err).run.run machineState =
+      (.ok (), { machineState with errors := machineState.errors ++ [err] }) := rfl
+
+/-- Running `recordErrors errors` appends `errors` to `machineState.errors`. -/
+theorem run_recordErrors {St Err Env : Type} (errors : List Err)
+    (machineState : StateMachineState St Err Env) :
+    (recordErrors (m := StepM St Err Env) errors).run.run machineState =
+      (.ok (), { machineState with errors := machineState.errors ++ errors }) := rfl
+
+/-- Running `MonadParse.getParseState` returns the pointer/input/errors projection of `machineState`. -/
+theorem run_getParseState {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (MonadParse.getParseState (Err := Err) (m := StepM St Err Env)).run.run machineState =
+      (.ok {
+        input := machineState.input,
+        pointer := machineState.pointer,
+        errors := machineState.errors,
+      }, machineState) := rfl
+
+/-- Running `currentChar` returns the character at `pointer`, or `none` if before start or at EOF. -/
+theorem run_currentChar {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (currentChar (Err := Err) (m := StepM St Err Env)).run.run machineState =
+      (.ok (if machineState.pointer < 0 then none else machineState.input[machineState.pointer.toNat]?),
+        machineState) := by
+  unfold currentChar
+  rw [run_bind, run_getParseState]
+  dsimp only
+  split <;> rfl
+
+/-- Running `remaining` returns all characters strictly after `pointer`. -/
+theorem run_remaining {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (remaining (Err := Err) (m := StepM St Err Env)).run.run machineState =
+      (.ok (if machineState.pointer < 0 then machineState.input
+        else machineState.input.drop (machineState.pointer.toNat + 1)),
+        machineState) := by
+  unfold remaining
+  rw [run_bind, run_getParseState]
+  dsimp only
+  split <;> rfl
+
+/-- Running `decreasePointer count` subtracts `count` from `machineState.pointer`. -/
+theorem run_decreasePointer {St Err Env : Type} (count : Nat)
+    (machineState : StateMachineState St Err Env) :
+    (decreasePointer (Err := Err) (m := StepM St Err Env) count).run.run machineState =
+      (.ok (), { machineState with pointer := machineState.pointer - (count : Int) }) := rfl
+
+/-- Running `increasePointer count` adds `count` to `machineState.pointer`. -/
+theorem run_increasePointer {St Err Env : Type} (count : Nat)
+    (machineState : StateMachineState St Err Env) :
+    (increasePointer (Err := Err) (m := StepM St Err Env) count).run.run machineState =
+      (.ok (), { machineState with pointer := machineState.pointer + (count : Int) }) := rfl
+
+/-- Running `startOver` sets `machineState.pointer` to `-1`. -/
+theorem run_startOver {St Err Env : Type} (machineState : StateMachineState St Err Env) :
+    (startOver (Err := Err) (m := StepM St Err Env)).run.run machineState =
+      (.ok (), { machineState with pointer := -1 }) := rfl
+
+end StepM
+
+end
+
 /-!
 ## Internal Proof-Automation Tactics (Proof Engineers Only)
 
@@ -834,25 +1183,6 @@ elab "step_use_jp_cache" : tactic => withMainContext do
     replaceMainGoal []
     return
   failure
-
-/-- Duplicate every `Prop` hypothesis in the local context as a fresh non-dependent hypothesis,
-    allowing `simp` / `simp_all` to simplify hypotheses that later `let`s or proofs depend on. -/
-elab "dup_prop_hyps" : tactic => do
-  let hyps ← withMainContext do
-    let mut arr : Array (Name × Expr × Expr) := #[]
-    let mut idx : Nat := 0
-    for ldecl in ← getLCtx do
-      if ldecl.isImplementationDetail || ldecl.isAuxDecl then continue
-      if ldecl.userName.toString.startsWith "_dup_" then continue
-      if ← isProp ldecl.type then
-        idx := idx + 1
-        arr := arr.push (Name.mkSimple s!"_dup_{idx}", ldecl.type, ldecl.toExpr)
-    return arr
-  for (nm, ty, val) in hyps do
-    let goal ← getMainGoal
-    let goal1 ← goal.assert nm ty val
-    let (_, goal2) ← goal1.intro1P
-    replaceMainGoal [goal2]
 
 /-- Split ONLY a head `match` / `casesOn` on the `StepM` argument via `cases` and reduce the head matcher in O(1). -/
 elab "step_cases_head" : tactic => withMainContext do
@@ -1052,354 +1382,6 @@ macro_rules
         | (focus step_unfold_jp)
         | (focus step_cases_head)
         | (with_reducible contradiction)))
-
-end
-
-/-! ## State-Indexed Invariant Progress & Driver (`InvWitness` / `runStateMachineInv`) -/
-
-@[expose] public section
-
-/-- State-indexed specialization of progress for a handler that assumes `StepInv state env`. -/
-def StateStepProgressInv {St Err Env : Type} (rank : St → Nat)
-    (StepInv : St → Env → Prop) (state : St)
-    (stepHandler : (env : Env) → StepInv state env → StepM St Err Env Unit) : Prop :=
-  ∀ machineState (stateValid : StepInv state machineState.env) nextState,
-    machineState.state = state →
-    (stepHandler machineState.env stateValid).run.run machineState = (.ok (), nextState) →
-      nextState.input = machineState.input ∧
-      (rank nextState.state < rank state ∨
-        (rank nextState.state = rank state ∧ machineState.pointer ≤ nextState.pointer))
-
-/-- Whole-machine progress for a state-indexed dispatcher that assumes `StepInv state env`. -/
-def StepProgressInv {St Err Env : Type} (rank : St → Nat)
-    (StepInv : St → Env → Prop)
-    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit) : Prop :=
-  ∀ machineState (stateValid : StepInv machineState.state machineState.env) nextState,
-    (dispatch machineState.state machineState.env stateValid).run.run machineState = (.ok (), nextState) →
-      nextState.input = machineState.input ∧
-      (rank nextState.state < rank machineState.state ∨
-        (rank nextState.state = rank machineState.state ∧ machineState.pointer ≤ nextState.pointer))
-
-/-- Derive `StateStepProgressInv` for `state` from `AdvancesAtMost` on every valid environment. -/
-theorem stateStepProgressInv_of_advancesAtMost {St Err Env : Type} (rank : St → Nat)
-    (StepInv : St → Env → Prop) (state : St)
-    (stepHandler : (env : Env) → StepInv state env → StepM St Err Env Unit)
-    (advancesProof : ∀ env (stateValid : StepInv state env),
-      AdvancesAtMost rank (rank state) (stepHandler env stateValid)) :
-    StateStepProgressInv rank StepInv state stepHandler := by
-  intro machineState stateValid nextState stateEq stepRun
-  have ⟨inputEq, stepOrder⟩ :=
-    advancesProof machineState.env stateValid machineState () nextState
-      (by rw [stateEq]; exact Nat.le_refl _) stepRun
-  refine ⟨inputEq, ?_⟩
-  rcases stepOrder with rankDrops | ⟨rankSame, _, ptrLe⟩
-  · exact Or.inl rankDrops
-  · exact Or.inr ⟨rankSame, ptrLe⟩
-
-/-- Combine per-state `StateStepProgressInv` proofs into a whole-machine `StepProgressInv` proof. -/
-theorem stepProgressInv_dispatch {St Err Env : Type} (rank : St → Nat)
-    (StepInv : St → Env → Prop)
-    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
-    (handlerProof : ∀ state, StateStepProgressInv rank StepInv state (dispatch state)) :
-    StepProgressInv rank StepInv dispatch := by
-  intro machineState stateValid nextState stepRun
-  exact handlerProof machineState.state machineState stateValid nextState rfl stepRun
-
-/-- Spec-agnostic preservation witness connecting an initial precondition `InitPre`,
-    an internal inductive invariant `StrongInv` (chosen by the manual proof), the spec-derived
-    step invariant `StepInv`, and a postcondition `PostInv` on final environments. -/
-structure InvWitness {St Err Env : Type}
-    (InitPre : St → Env → Prop)
-    (StepInv : St → Env → Prop)
-    (PostInv : Env → Prop)
-    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit) where
-  /-- Inductive invariant preserved across every step of the state machine. -/
-  StrongInv : St → Env → Prop
-  /-- Initial states satisfying `InitPre` also satisfy `StrongInv`. -/
-  init : ∀ state env, InitPre state env → StrongInv state env
-  /-- `StrongInv` implies the per-state `StepInv` required by each step handler. -/
-  weaken : ∀ state env, StrongInv state env → StepInv state env
-  /-- `StrongInv` implies the final postcondition `PostInv`. -/
-  post : ∀ state env, StrongInv state env → PostInv env
-  /-- Every non-exiting step preserves `StrongInv`. -/
-  preserve_ok : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
-    (dispatch machineState.state machineState.env
-      (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.ok (), nextState) →
-      StrongInv nextState.state nextState.env
-  /-- Every normal early exit (`.done`) satisfies `PostInv` on the final environment. -/
-  preserve_done : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
-    (dispatch machineState.state machineState.env
-      (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .done, nextState) →
-      PostInv nextState.env
-  /-- Every failure exit (`.fail`) satisfies `PostInv` on the final environment. -/
-  preserve_fail : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
-    (dispatch machineState.state machineState.env
-      (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .fail, nextState) →
-      PostInv nextState.env
-
-/-- Recursive well-founded driver carrying a proof of `StrongInv` across state-machine steps,
-    terminating by lexicographic decrease of `(rank state, remaining input length)`. -/
-def runStateMachineInvLoop {St Err Env : Type} (rank : St → Nat)
-    {StepInv : St → Env → Prop}
-    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
-    (progressProof : StepProgressInv rank StepInv dispatch)
-    (StrongInv : St → Env → Prop)
-    (weaken : ∀ state env, StrongInv state env → StepInv state env)
-    (preserve_ok : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
-      (dispatch machineState.state machineState.env
-        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.ok (), nextState) →
-        StrongInv nextState.state nextState.env)
-    (machineState : StateMachineState St Err Env)
-    (invariantHolds : StrongInv machineState.state machineState.env) :
-    StateMachineResult Err Env :=
-  match stepRun : (dispatch machineState.state machineState.env
-      (weaken machineState.state machineState.env invariantHolds)).run.run machineState with
-  | (.error .done, nextState) =>
-      { succeeded := true, env := nextState.env, errors := nextState.errors }
-  | (.error .fail, nextState) =>
-      { succeeded := false, env := nextState.env, errors := nextState.errors }
-  | (.ok (), nextState) =>
-      if atEnd : nextState.pointer ≥ (nextState.input.length : Int) then
-        { succeeded := true, env := nextState.env, errors := nextState.errors }
-      else
-        have measureDecreases : Prod.Lex (· < ·) (· < ·)
-            (rank nextState.state, (nextState.input.length - (nextState.pointer + 1)).toNat)
-            (rank machineState.state, (machineState.input.length - machineState.pointer).toNat) := by
-          have ⟨inputPreserved, stepOrder⟩ :=
-            progressProof machineState
-              (weaken machineState.state machineState.env invariantHolds) nextState stepRun
-          rw [inputPreserved] at atEnd ⊢
-          rcases stepOrder with rankDrops | ⟨rankSame, pointerLe⟩
-          · exact Prod.Lex.left _ _ rankDrops
-          · rw [rankSame]
-            exact Prod.Lex.right _ (by omega)
-        have nextInvariantHolds : StrongInv nextState.state nextState.env :=
-          preserve_ok machineState invariantHolds nextState stepRun
-        runStateMachineInvLoop rank dispatch progressProof StrongInv weaken preserve_ok
-          { nextState with pointer := nextState.pointer + 1 } nextInvariantHolds
-termination_by (rank machineState.state, (machineState.input.length - machineState.pointer).toNat)
-decreasing_by exact measureDecreases
-
-/-- Well-founded state-machine driver taking a manual `InvWitness` and initial precondition proof. -/
-def runStateMachineInv {St Err Env : Type} (rank : St → Nat)
-    {InitPre StepInv : St → Env → Prop} {PostInv : Env → Prop}
-    {dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit}
-    (progressProof : StepProgressInv rank StepInv dispatch)
-    (witness : InvWitness InitPre StepInv PostInv dispatch)
-    (machineState : StateMachineState St Err Env)
-    (initProof : InitPre machineState.state machineState.env) :
-    StateMachineResult Err Env :=
-  runStateMachineInvLoop rank dispatch progressProof witness.StrongInv witness.weaken
-    witness.preserve_ok machineState (witness.init machineState.state machineState.env initProof)
-
-private theorem runStateMachineInvLoop_post {St Err Env : Type} (rank : St → Nat)
-    {StepInv : St → Env → Prop} {PostInv : Env → Prop}
-    (dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit)
-    (progressProof : StepProgressInv rank StepInv dispatch)
-    (StrongInv : St → Env → Prop)
-    (weaken : ∀ state env, StrongInv state env → StepInv state env)
-    (post : ∀ state env, StrongInv state env → PostInv env)
-    (preserve_ok : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
-      (dispatch machineState.state machineState.env
-        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.ok (), nextState) →
-        StrongInv nextState.state nextState.env)
-    (preserve_done : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
-      (dispatch machineState.state machineState.env
-        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .done, nextState) →
-        PostInv nextState.env)
-    (preserve_fail : ∀ machineState (invariantHolds : StrongInv machineState.state machineState.env) nextState,
-      (dispatch machineState.state machineState.env
-        (weaken machineState.state machineState.env invariantHolds)).run.run machineState = (.error .fail, nextState) →
-        PostInv nextState.env)
-    (machineState : StateMachineState St Err Env)
-    (invariantHolds : StrongInv machineState.state machineState.env) :
-    PostInv (runStateMachineInvLoop rank dispatch progressProof StrongInv weaken preserve_ok
-      machineState invariantHolds).env := by
-  unfold runStateMachineInvLoop
-  split
-  · rename_i nextState doneRun
-    exact preserve_done machineState invariantHolds nextState doneRun
-  · rename_i nextState failRun
-    exact preserve_fail machineState invariantHolds nextState failRun
-  · rename_i nextState okRun
-    split
-    · exact post nextState.state nextState.env
-        (preserve_ok machineState invariantHolds nextState okRun)
-    · rename_i notAtEnd
-      have measureDecreases : Prod.Lex (· < ·) (· < ·)
-          (rank nextState.state, (nextState.input.length - (nextState.pointer + 1)).toNat)
-          (rank machineState.state, (machineState.input.length - machineState.pointer).toNat) := by
-        have ⟨inputPreserved, stepOrder⟩ :=
-          progressProof machineState
-            (weaken machineState.state machineState.env invariantHolds) nextState okRun
-        rw [inputPreserved] at notAtEnd ⊢
-        rcases stepOrder with rankDrops | ⟨rankSame, pointerLe⟩
-        · exact Prod.Lex.left _ _ rankDrops
-        · rw [rankSame]
-          exact Prod.Lex.right _ (by omega)
-      exact runStateMachineInvLoop_post rank dispatch progressProof StrongInv weaken post
-        preserve_ok preserve_done preserve_fail
-        { nextState with pointer := nextState.pointer + 1 }
-        (preserve_ok machineState invariantHolds nextState okRun)
-termination_by (rank machineState.state, (machineState.input.length - machineState.pointer).toNat)
-decreasing_by exact measureDecreases
-
-/-- Every execution of `runStateMachineInv` satisfies `PostInv` on its resulting `env`. -/
-theorem runStateMachineInv_post {St Err Env : Type} (rank : St → Nat)
-    {InitPre StepInv : St → Env → Prop} {PostInv : Env → Prop}
-    {dispatch : (state : St) → (env : Env) → StepInv state env → StepM St Err Env Unit}
-    (progressProof : StepProgressInv rank StepInv dispatch)
-    (witness : InvWitness InitPre StepInv PostInv dispatch)
-    (machineState : StateMachineState St Err Env)
-    (initProof : InitPre machineState.state machineState.env) :
-    PostInv (runStateMachineInv rank progressProof witness machineState initProof).env :=
-  runStateMachineInvLoop_post rank dispatch progressProof witness.StrongInv witness.weaken witness.post
-    witness.preserve_ok witness.preserve_done witness.preserve_fail machineState
-    (witness.init machineState.state machineState.env initProof)
-
-/-! ## `StepM` Operational Reduction Lemmas -/
-
-namespace StepM
-
-/-- Running `pure value` returns `.ok value` without modifying the machine state. -/
-theorem run_pure {St Err Env Result : Type} (value : Result)
-    (machineState : StateMachineState St Err Env) :
-    (pure value : StepM St Err Env Result).run.run machineState = (.ok value, machineState) := rfl
-
-/-- Running a dependent `if` pushes `.run.run` into both branches. -/
-theorem run_dite {St Err Env Result : Type} (cond : Prop) [Decidable cond]
-    (thenBranch : cond → StepM St Err Env Result)
-    (elseBranch : ¬cond → StepM St Err Env Result)
-    (machineState : StateMachineState St Err Env) :
-    (if condProof : cond then thenBranch condProof else elseBranch condProof).run.run machineState =
-      if condProof : cond then (thenBranch condProof).run.run machineState
-      else (elseBranch condProof).run.run machineState := by
-  split <;> rfl
-
-/-- Running an `if` pushes `.run.run` into both branches. -/
-theorem run_ite {St Err Env Result : Type} (cond : Prop) [Decidable cond]
-    (thenBranch elseBranch : StepM St Err Env Result)
-    (machineState : StateMachineState St Err Env) :
-    (if cond then thenBranch else elseBranch).run.run machineState =
-      if cond then thenBranch.run.run machineState else elseBranch.run.run machineState := by
-  split <;> rfl
-
-/-- Running a sequential bind runs `action`, then feeds `.ok value` into `cont` or propagates early exit. -/
-theorem run_bind {St Err Env Result Next : Type}
-    (action : StepM St Err Env Result) (cont : Result → StepM St Err Env Next)
-    (machineState : StateMachineState St Err Env) :
-    (action >>= cont).run.run machineState =
-      match action.run.run machineState with
-      | (.ok value, midState) => (cont value).run.run midState
-      | (.error exitTag, midState) => (.error exitTag, midState) := by
-  change (ExceptT.bind action cont).run.run machineState = _
-  simp only [ExceptT.bind, ExceptT.run, ExceptT.mk, StateT.run, bind, StateT.bind]
-  cases action machineState with
-  | mk outcome midState => cases outcome <;> rfl
-
-/-- Running `setState nextLabel` updates only `machineState.state`. -/
-theorem run_setState {St Err Env : Type} (nextLabel : St)
-    (machineState : StateMachineState St Err Env) :
-    (setState (Err := Err) (Env := Env) nextLabel).run.run machineState =
-      (.ok (), { machineState with state := nextLabel }) := rfl
-
-/-- Running `setEnv nextEnv` updates only `machineState.env`. -/
-theorem run_setEnv {St Err Env : Type} (nextEnv : Env)
-    (machineState : StateMachineState St Err Env) :
-    (setEnv (St := St) (Err := Err) nextEnv).run.run machineState =
-      (.ok (), { machineState with env := nextEnv }) := rfl
-
-/-- Running `modifyEnv update` applies `update` to `machineState.env`. -/
-theorem run_modifyEnv {St Err Env : Type} (update : Env → Env)
-    (machineState : StateMachineState St Err Env) :
-    (modifyEnv (St := St) (Err := Err) update).run.run machineState =
-      (.ok (), { machineState with env := update machineState.env }) := rfl
-
-/-- Running `getEnv` returns `machineState.env` unchanged. -/
-theorem run_getEnv {St Err Env : Type} (machineState : StateMachineState St Err Env) :
-    (getEnv (St := St) (Err := Err) (Env := Env)).run.run machineState =
-      (.ok machineState.env, machineState) := rfl
-
-/-- Running `getState` returns `machineState.state` unchanged. -/
-theorem run_getState {St Err Env : Type} (machineState : StateMachineState St Err Env) :
-    (getState (St := St) (Err := Err) (Env := Env)).run.run machineState =
-      (.ok machineState.state, machineState) := rfl
-
-/-- Running `getMachineState` returns `machineState` unchanged. -/
-theorem run_getMachineState {St Err Env : Type} (machineState : StateMachineState St Err Env) :
-    (getMachineState (St := St) (Err := Err) (Env := Env)).run.run machineState =
-      (.ok machineState, machineState) := rfl
-
-/-- Running `finish` exits with `.error .done` (normal completion) without altering state. -/
-theorem run_finish {St Err Env Result : Type} (machineState : StateMachineState St Err Env) :
-    (finish (St := St) (Err := Err) (Env := Env) (Result := Result)).run.run machineState =
-      (.error .done, machineState) := rfl
-
-/-- Running `MonadParse.fail` exits with `.error .fail` without altering state. -/
-theorem run_fail {St Err Env Result : Type} (machineState : StateMachineState St Err Env) :
-    (MonadParse.fail (Err := Err) (m := StepM St Err Env) (Result := Result)).run.run machineState =
-      (.error .fail, machineState) := rfl
-
-/-- Running `MonadParse.recordError err` appends `err` to `machineState.errors`. -/
-theorem run_recordError {St Err Env : Type} (err : Err)
-    (machineState : StateMachineState St Err Env) :
-    (MonadParse.recordError (m := StepM St Err Env) err).run.run machineState =
-      (.ok (), { machineState with errors := machineState.errors ++ [err] }) := rfl
-
-/-- Running `recordErrors errors` appends `errors` to `machineState.errors`. -/
-theorem run_recordErrors {St Err Env : Type} (errors : List Err)
-    (machineState : StateMachineState St Err Env) :
-    (recordErrors (m := StepM St Err Env) errors).run.run machineState =
-      (.ok (), { machineState with errors := machineState.errors ++ errors }) := rfl
-
-/-- Running `MonadParse.getParseState` returns the pointer/input/errors projection of `machineState`. -/
-theorem run_getParseState {St Err Env : Type} (machineState : StateMachineState St Err Env) :
-    (MonadParse.getParseState (Err := Err) (m := StepM St Err Env)).run.run machineState =
-      (.ok {
-        input := machineState.input,
-        pointer := machineState.pointer,
-        errors := machineState.errors,
-      }, machineState) := rfl
-
-/-- Running `currentChar` returns the character at `pointer`, or `none` if before start or at EOF. -/
-theorem run_currentChar {St Err Env : Type} (machineState : StateMachineState St Err Env) :
-    (currentChar (Err := Err) (m := StepM St Err Env)).run.run machineState =
-      (.ok (if machineState.pointer < 0 then none else machineState.input[machineState.pointer.toNat]?),
-        machineState) := by
-  unfold currentChar
-  rw [run_bind, run_getParseState]
-  dsimp only
-  split <;> rfl
-
-/-- Running `remaining` returns all characters strictly after `pointer`. -/
-theorem run_remaining {St Err Env : Type} (machineState : StateMachineState St Err Env) :
-    (remaining (Err := Err) (m := StepM St Err Env)).run.run machineState =
-      (.ok (if machineState.pointer < 0 then machineState.input
-        else machineState.input.drop (machineState.pointer.toNat + 1)),
-        machineState) := by
-  unfold remaining
-  rw [run_bind, run_getParseState]
-  dsimp only
-  split <;> rfl
-
-/-- Running `decreasePointer count` subtracts `count` from `machineState.pointer`. -/
-theorem run_decreasePointer {St Err Env : Type} (count : Nat)
-    (machineState : StateMachineState St Err Env) :
-    (decreasePointer (Err := Err) (m := StepM St Err Env) count).run.run machineState =
-      (.ok (), { machineState with pointer := machineState.pointer - (count : Int) }) := rfl
-
-/-- Running `increasePointer count` adds `count` to `machineState.pointer`. -/
-theorem run_increasePointer {St Err Env : Type} (count : Nat)
-    (machineState : StateMachineState St Err Env) :
-    (increasePointer (Err := Err) (m := StepM St Err Env) count).run.run machineState =
-      (.ok (), { machineState with pointer := machineState.pointer + (count : Int) }) := rfl
-
-/-- Running `startOver` sets `machineState.pointer` to `-1`. -/
-theorem run_startOver {St Err Env : Type} (machineState : StateMachineState St Err Env) :
-    (startOver (Err := Err) (m := StepM St Err Env)).run.run machineState =
-      (.ok (), { machineState with pointer := -1 }) := rfl
-
-end StepM
 
 end
 

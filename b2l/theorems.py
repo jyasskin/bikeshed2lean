@@ -395,36 +395,6 @@ def _parse_tree_type_name(grammar_sym: Symbol, registry: SymbolRegistry) -> str:
     return f"{prefix}{leaf}ParseTree"
 
 
-def _project_invariant_hyp(
-    registry: SymbolRegistry,
-    have_inv_name: str,
-    want_inv_name: str,
-    hyp_expr: str,
-) -> str | None:
-    """Walk `inv_clause_deps` to project a superset invariant hypothesis via `.1` / `.2` (`P19`)."""
-    have_leaf = have_inv_name.split(".")[-1]
-    want_leaf = want_inv_name.split(".")[-1]
-    if have_leaf == want_leaf:
-        return hyp_expr
-    sym = registry.find_by_type_name(have_inv_name) or registry.by_local_name.get(have_leaf)
-    if sym is None:
-        return None
-    meta = sym.unit_meta or {}
-    deps = meta.get("inv_clause_deps") or []
-    total = int(meta.get("inv_clause_count") or 0)
-    for clause_idx, dep_name in deps:
-        # Lean right-associative conjunction `C0 ∧ (C1 ∧ C2)`: clause `i` is `.2^i.1` (or `.2^i` if last)
-        proj = hyp_expr
-        for _ in range(int(clause_idx)):
-            proj = f"{proj}.2"
-        if total == 0 or int(clause_idx) < total - 1:
-            proj = f"{proj}.1"
-        sub = _project_invariant_hyp(registry, dep_name, want_inv_name, proj)
-        if sub is not None:
-            return sub
-    return None
-
-
 @dataclass
 class _BinderInfo:
     var_name: str
@@ -569,10 +539,8 @@ class PropCompiler:
         tokens: list[Tok],
         env: dict[str, str],
         line: int,
-        *,
-        hyp_env: dict[str, str] | None = None,
     ) -> str:
-        """Compile a value expression, synthesizing callee proof args from `hyp_env` / `witnesses`."""
+        """Compile a value expression, passing matching `_WitnessRecord` theorems for trailing proof args."""
         clean = _strip_outer_punctuation(tokens)
         plain = " ".join(t.val.lower() for t in clean if t.kind == "text").strip()
         # `the parse outcome of <var>` / `<var>'s parse outcome` (P19)
@@ -594,17 +562,9 @@ class PropCompiler:
             if sm_field:
                 return f"(Bikeshed2Lean.StateMachineResult.toParseOutcome (·.{sm_field}) {env.get(v_name, sanitize_ident(v_name))})"
 
-        call_env = dict(env)
-        if hyp_env:
-            for h_key, h_val in hyp_env.items():
-                if h_key.startswith("_prop_") or h_key.startswith("_inv_") or h_key.startswith("_opt_inv_"):
-                    call_env[h_key] = h_val
-        for w_idx, w in enumerate(self.witnesses):
-            call_env[f"_witness_{w_idx}"] = f"{w.theorem_name}|{w.arg_type}|{w.prop_template}"
-
         # Compiled state-machine call with `has_inv_witness=True` (P19):
-        # bind `(invariants : <driver>_Invariants)`, wrap in `StateMachineResult.toParseOutcome (·.<primary_env_field>)`,
-        # and synthesize precondition/invariant proof args via `_project_invariant_hyp`.
+        # bind `(invariants : <driver>_Invariants)` and wrap in `StateMachineResult.toParseOutcome (·.<primary_env_field>)`;
+        # precondition/invariant proof arguments are discharged by `autoParam` (`:= by b2l_assert`).
         sm_hit = next(
             (
                 (idx, sym)
@@ -618,13 +578,12 @@ class PropCompiler:
         )
         if sm_hit is not None:
             sm_idx, sm_sym = sm_hit
-            return self._compile_state_machine_call_expr(sm_sym, clean[sm_idx + 1 :], call_env, hyp_env or {}, line)
+            return self._compile_state_machine_call_expr(sm_sym, clean[sm_idx + 1 :], env, line)
 
-        compiled = self.expr.compile_expr(clean, call_env, line)
-        # If `compiled` called a function that requires a proof arg (e.g. via nested call where `compile_expr`
-        # did not invoke `synthesize_call_proof_arg`), thread `_WitnessRecord` or `inv_clause_deps` projection.
-        if hyp_env is not None or self.witnesses:
-            hyps_map = hyp_env or {}
+        compiled = self.expr.compile_expr(clean, env, line)
+        # If `compiled` calls a function whose trailing proof param matches an earlier `_WitnessRecord`
+        # theorem (e.g. `packTiny_returns_tinyBytes input`), pass that witness explicitly.
+        if self.witnesses:
             for token in clean:
                 if token.kind != "ref":
                     continue
@@ -635,7 +594,6 @@ class PropCompiler:
                 if not proof_params:
                     continue
                 for pp in proof_params:
-                    # 1. Try matching a `_WitnessRecord` (e.g. `packTiny_returns_tinyBytes input`)
                     matched_witness: str | None = None
                     if ".all " in pp.type:
                         for w in self.witnesses:
@@ -649,31 +607,14 @@ class PropCompiler:
                             if matched_witness:
                                 break
                     if matched_witness and matched_witness not in compiled:
-                        tactic_m = re.search(r"\(by\s+first\s*\|[^)]+\)", compiled)
-                        if tactic_m is not None:
-                            compiled = compiled[: tactic_m.start()] + matched_witness + compiled[tactic_m.end() :]
+                        if compiled.endswith(" (by b2l_assert))"):
+                            compiled = f"{compiled.removesuffix(' (by b2l_assert))')} {matched_witness})"
+                        elif compiled.endswith(" (by b2l_assert)"):
+                            compiled = f"{compiled.removesuffix(' (by b2l_assert)')} {matched_witness}"
                         elif compiled.startswith("(") and compiled.endswith(")"):
                             compiled = f"{compiled[:-1]} {matched_witness})"
                         else:
                             compiled = f"({compiled} {matched_witness})"
-                        continue
-                    # 2. Try matching an invariant hyp in `hyps_map` directly or via `inv_clause_deps`
-                    m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", pp.type.strip())
-                    if m_inv:
-                        want_inv = m_inv.group(1)
-                        for h_key, h_expr in hyps_map.items():
-                            if h_key.startswith("_inv_"):
-                                have_inv = h_key[len("_inv_") :].split(":", 1)[0]
-                                proj = _project_invariant_hyp(self.registry, have_inv, want_inv, h_expr)
-                                if proj is not None and proj not in compiled:
-                                    tactic_m = re.search(r"\(by\s+first\s*\|[^)]+\)", compiled)
-                                    if tactic_m is not None:
-                                        compiled = compiled[: tactic_m.start()] + proj + compiled[tactic_m.end() :]
-                                    elif compiled.startswith("(") and compiled.endswith(")"):
-                                        compiled = f"{compiled[:-1]} {proj})"
-                                    else:
-                                        compiled = f"({compiled} {proj})"
-                                    break
         return compiled
 
     def _compile_state_machine_call_expr(
@@ -681,7 +622,6 @@ class PropCompiler:
         sm_sym: Symbol,
         arg_tokens: list[Tok],
         env: dict[str, str],
-        hyps: dict[str, str],
         line: int,
     ) -> str:
         """Compile a `For any ...` call to a `has_inv_witness` state machine wrapped in `toParseOutcome`."""
@@ -694,8 +634,6 @@ class PropCompiler:
             for p in explicit_params(sm_sym.params)
             if not is_proof_param(p) and p.name not in context_names
         ]
-        proof_params = [p for p in explicit_params(sm_sym.params) if is_proof_param(p)]
-        inv_pre_params: list[ParamSpec] = list(meta.get("inv_pre_params") or [])
 
         # Identify explicitly omitted `<var>`s (e.g. `<var>x</var> not passed` or `no <var>x</var>`)
         omitted_names: set[str] = set()
@@ -717,8 +655,6 @@ class PropCompiler:
 
         args: list[str] = [env[p.name] for p in sm_sym.context_params if p.name in env]
         args.append(env.get("_inv_w_var", "invariants"))
-        param_map: dict[str, str] = {}
-        type_map: dict[str, str] = {}
         used_var_indices: set[int] = set()
 
         for param in value_params:
@@ -758,89 +694,31 @@ class PropCompiler:
                     else:
                         val_expr = "default"
             args.append(val_expr)
-            param_map[param.name] = val_expr
-            type_map[param.name] = param.type
-
-        for pp in proof_params + inv_pre_params:
-            args.append(self._synthesize_sm_proof_arg(pp, param_map, type_map, env, hyps))
 
         sm_call = f"({driver} {' '.join(args)})"
         return f"(Bikeshed2Lean.StateMachineResult.toParseOutcome (·.{primary_env_field}) {sm_call})"
-
-    def _synthesize_sm_proof_arg(
-        self,
-        pp: ParamSpec,
-        param_map: dict[str, str],
-        type_map: dict[str, str],
-        env: dict[str, str],
-        hyps: dict[str, str],
-    ) -> str:
-        """Synthesize a proof argument for a state-machine precondition/invariant parameter."""
-        goal = pp.type.strip()
-        for pname, pval in param_map.items():
-            goal = re.sub(rf"\b{re.escape(pname)}\b", pval, goal)
-        # 1. `Option.elim none True ...` is definitionally `True`
-        if goal.startswith("Option.elim none True"):
-            return "trivial"
-        # 2. Direct hypothesis match
-        norm_goal = re.sub(r"\s+", " ", goal).strip()
-        for h_key, h_prop in hyps.items():
-            if h_key.startswith("_prop_") and re.sub(r"\s+", " ", h_prop).strip() == norm_goal:
-                return h_key[len("_prop_") :]
-        # 3. `Option.elim <arg> True <WantInv>` via `_opt_inv_<HaveInv>:<arg>` projection
-        m_opt = re.match(r"^Option\.elim\s+([A-Za-z_][A-Za-z0-9_.']*)\s+True\s+([A-Za-z_][A-Za-z0-9_.']*)$", goal)
-        if m_opt:
-            arg_name, want_inv = m_opt.group(1), m_opt.group(2)
-            for h_key, h_expr in hyps.items():
-                if h_key.startswith("_opt_inv_"):
-                    have_inv, have_arg = h_key[len("_opt_inv_") :].split(":", 1)
-                    if have_arg != arg_name:
-                        continue
-                    if have_inv.split(".")[-1] == want_inv.split(".")[-1]:
-                        return h_expr
-                    proj = _project_invariant_hyp(self.registry, have_inv, want_inv, "hv")
-                    if proj is not None:
-                        return f"(match {arg_name}, {h_expr} with | none, _ => trivial | some _, hv => {proj})"
-        # 4. Direct `<WantInv> <arg>` via `_inv_<HaveInv>:<arg>` projection
-        m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", goal)
-        if m_inv:
-            want_inv, arg_name = m_inv.group(1), m_inv.group(2)
-            for h_key, h_expr in hyps.items():
-                if h_key.startswith("_inv_"):
-                    have_inv, have_arg = h_key[len("_inv_") :].split(":", 1)
-                    if have_arg != arg_name:
-                        continue
-                    proj = _project_invariant_hyp(self.registry, have_inv, want_inv, h_expr)
-                    if proj is not None:
-                        return proj
-        if pp.default == "by trivial":
-            return "trivial"
-        return self.expr.synthesize_call_proof_arg(pp.type, param_map, type_map, env)
 
     def compile_prop(
         self,
         tokens: list[Tok],
         env: dict[str, str],
         line: int,
-        *,
-        hyp_env: dict[str, str] | None = None,
     ) -> str:
         """Compile a first-order logic proposition from inline tokens into Lean `Prop`."""
         clean = _strip_outer_punctuation(tokens)
         if not clean:
             raise CompileError("Empty proposition.", source=self.source, line=line)
-        hyps = dict(hyp_env or {})
         plain = " ".join(t.val.lower() for t in clean if t.kind == "text").strip()
 
         # 1. `P15` Unique existence: `there exists a unique <var>t</var> (a parse tree of a <a>G</a> [with <arg>]) such that <prop>`
         if re.match(r"^there\s+exists\s+a\s+unique\b", plain):
-            return self._compile_exists_unique(clean, env, line, hyps)
+            return self._compile_exists_unique(clean, env, line)
 
         # 2. `P18` Local binding: `let <var>x</var> be <expr> [(updating <var>p</var> to <var>p'</var> ...)]; <prop>`
         if re.match(r"^let\b", plain):
             semi_parts = _split_top_level_regex(clean, re.compile(r";\s*"), maxsplit=1)
             if len(semi_parts) == 2 and semi_parts[0] and semi_parts[1]:
-                return self._compile_let_prop(semi_parts[0], semi_parts[1], env, line, hyps)
+                return self._compile_let_prop(semi_parts[0], semi_parts[1], env, line)
 
         # 2b. Bounded universal quantification: `for every <var>x</var> in <seq>, <prop>`
         if re.match(r"^for\s+(?:every|each|all)\b", plain):
@@ -851,7 +729,7 @@ class PropCompiler:
                     q_var = next((t for t in in_parts[0] if t.kind == "var"), None)
                     if q_var is not None:
                         seq_expr = _strip_outer_parens(
-                            self._compile_expr_with_witnesses(in_parts[1], env, line, hyp_env=hyps)
+                            self._compile_expr_with_witnesses(in_parts[1], env, line)
                         )
                         seq_ty = self.expr._infer_tokens_type(in_parts[1], env, line)
                         elem_ty = list_elem_type(seq_ty, self.registry) or ""
@@ -866,14 +744,14 @@ class PropCompiler:
                         if elem_ty:
                             inner_env[f"_ty_{q_var.val}"] = elem_ty
                             inner_env[f"_ty_{lean_q}"] = elem_ty
-                        body_prop = self.compile_prop(comma_parts[1], inner_env, line, hyp_env=hyps)
+                        body_prop = self.compile_prop(comma_parts[1], inner_env, line)
                         return f"∀ {lean_q} ∈ {seq_expr}, {body_prop}"
 
         # 3. Equivalence: `<A> if and only if <B>`
         iff_parts = _split_top_level_regex(clean, re.compile(r",?\s*\bif\s+and\s+only\s+if\b", re.I), maxsplit=1)
         if len(iff_parts) == 2 and iff_parts[0] and iff_parts[1]:
-            lhs = self.compile_prop(iff_parts[0], env, line, hyp_env=hyps)
-            rhs = self.compile_prop(iff_parts[1], env, line, hyp_env=hyps)
+            lhs = self.compile_prop(iff_parts[0], env, line)
+            rhs = self.compile_prop(iff_parts[1], env, line)
             return f"({lhs}) ↔ ({rhs})"
 
         # 4. Implication: `if <cond>, then <prop>` (with `P20` Design B' single-binder `Option.elim`!)
@@ -883,32 +761,32 @@ class PropCompiler:
                 cond_toks = _strip_outer_punctuation(
                     [Tok("text", re.sub(r"^if\b\s*", "", then_parts[0][0].val, flags=re.I))] + then_parts[0][1:]
                 )
-                opt_elim = self._try_compile_option_elim(cond_toks, then_parts[1], env, line, hyps)
+                opt_elim = self._try_compile_option_elim(cond_toks, then_parts[1], env, line)
                 if opt_elim is not None:
                     return opt_elim
-                cond_prop = self.compile_prop(cond_toks, env, line, hyp_env=hyps)
-                body_prop = self.compile_prop(then_parts[1], env, line, hyp_env=hyps)
+                cond_prop = self.compile_prop(cond_toks, env, line)
+                body_prop = self.compile_prop(then_parts[1], env, line)
                 return f"({cond_prop} → {body_prop})"
 
         # 5. `<A> only when <B>` / `<A> only if <B>`
         only_parts = _split_top_level_regex(clean, re.compile(r",?\s*\bonly\s+(?:when|if)\b", re.I), maxsplit=1)
         if len(only_parts) == 2 and only_parts[0] and only_parts[1]:
-            lhs = self.compile_prop(only_parts[0], env, line, hyp_env=hyps)
-            rhs = self.compile_prop(only_parts[1], env, line, hyp_env=hyps)
+            lhs = self.compile_prop(only_parts[0], env, line)
+            rhs = self.compile_prop(only_parts[1], env, line)
             return f"({lhs} → {rhs})"
 
         # 6. Top-level conjunction (`and`) / disjunction (`or`) when both sides are clauses
         and_parts = _split_top_level_regex(clean, re.compile(r",?\s*\band\b", re.I))
         if len(and_parts) >= 2 and all(self._looks_like_clause(p) for p in and_parts):
-            compiled_parts = [self.compile_prop(p, env, line, hyp_env=hyps) for p in and_parts]
+            compiled_parts = [self.compile_prop(p, env, line) for p in and_parts]
             return " ∧ ".join(f"({p})" for p in compiled_parts)
 
         or_parts = _split_top_level_regex(clean, re.compile(r",?\s*\bor\b(?!\s+equal\s+to\b)", re.I))
         if len(or_parts) >= 2 and all(self._looks_like_clause(p) for p in or_parts):
-            compiled_parts = [self.compile_prop(p, env, line, hyp_env=hyps) for p in or_parts]
+            compiled_parts = [self.compile_prop(p, env, line) for p in or_parts]
             return " ∨ ".join(f"({p})" for p in compiled_parts)
 
-        return self._compile_atomic_prop(clean, env, line, hyps)
+        return self._compile_atomic_prop(clean, env, line)
 
     def _looks_like_clause(self, tokens: list[Tok]) -> bool:
         text = " ".join(t.val.lower() for t in tokens if t.kind in ("text", "ref"))
@@ -924,7 +802,6 @@ class PropCompiler:
         tokens: list[Tok],
         env: dict[str, str],
         line: int,
-        hyps: dict[str, str],
     ) -> str:
         """P15: `there exists a unique <var>t</var> (a parse tree of a <a>G</a> [with <arg>]) such that <prop>`."""
         st_parts = _split_top_level_regex(tokens, re.compile(r"\bsuch\s+that\b", re.I), maxsplit=1)
@@ -973,7 +850,7 @@ class PropCompiler:
         inner_env[var_tok.val] = lean_v
         inner_env[f"_ty_{var_tok.val}"] = tree_ty
         inner_env[f"_ty_{lean_v}"] = tree_ty
-        body_prop = self.compile_prop(body_toks, inner_env, line, hyp_env=hyps)
+        body_prop = self.compile_prop(body_toks, inner_env, line)
         return f"∃! ({lean_v} : {tree_ty}), {body_prop}"
 
     def _compile_let_prop(
@@ -982,7 +859,6 @@ class PropCompiler:
         body_toks: list[Tok],
         env: dict[str, str],
         line: int,
-        hyps: dict[str, str],
     ) -> str:
         """P18: `let <var>x</var> be <expr> [(updating <var>p</var> to <var>p'</var> ...)]; <prop>`."""
         be_parts = _split_top_level_regex(let_toks, re.compile(r"\bbe\b", re.I), maxsplit=1)
@@ -1025,7 +901,7 @@ class PropCompiler:
                     if src_v and dst_v:
                         updating_pairs.append((src_v, dst_v))
 
-        rhs_expr = self._compile_expr_with_witnesses(rhs_toks, env, line, hyp_env=hyps)
+        rhs_expr = self._compile_expr_with_witnesses(rhs_toks, env, line)
         rhs_ty = self.expr._infer_tokens_type(rhs_toks, env, line)
         lean_x = sanitize_ident(lhs_var.val)
         inner_env = dict(env)
@@ -1054,10 +930,10 @@ class PropCompiler:
                 if src_ty:
                     inner_env[f"_ty_{dst_v}"] = src_ty
                     inner_env[f"_ty_{lean_dst}"] = src_ty
-            body_prop = self.compile_prop(body_toks, inner_env, line, hyp_env=hyps)
+            body_prop = self.compile_prop(body_toks, inner_env, line)
             return f"let ({', '.join(binders)}) := {rhs_expr}; {body_prop}"
 
-        body_prop = self.compile_prop(body_toks, inner_env, line, hyp_env=hyps)
+        body_prop = self.compile_prop(body_toks, inner_env, line)
         return f"let {lean_x} := {rhs_expr}; {body_prop}"
 
     def _try_compile_option_elim(
@@ -1066,7 +942,6 @@ class PropCompiler:
         body_toks: list[Tok],
         env: dict[str, str],
         line: int,
-        hyps: dict[str, str],
     ) -> str | None:
         """P20 Design B': `if <var>x</var>'s <field> is non-null, then ...` -> `Option.elim x.field True (fun val => ...)`."""
         cond_plain = " ".join(t.val.lower() for t in cond_toks if t.kind == "text").strip()
@@ -1093,7 +968,7 @@ class PropCompiler:
         inner_env[f"_ty_{binder}"] = inner_ty
         # Rewrite repeated `<var>x</var>'s <field>` in `body_toks` to `Tok("var", binder)` if identical to `subj_toks`
         rewritten = self._replace_token_subseq(body_toks, subj_toks, Tok("var", binder))
-        body_prop = self.compile_prop(rewritten, inner_env, line, hyp_env=hyps)
+        body_prop = self.compile_prop(rewritten, inner_env, line)
         subj_arg = f"({subj_expr})" if " " in subj_expr else subj_expr
         eta_m = re.fullmatch(rf"([A-Za-z_][A-Za-z0-9_.']*)\s+{re.escape(binder)}", body_prop.strip())
         if eta_m is not None:
@@ -1124,7 +999,6 @@ class PropCompiler:
         tokens: list[Tok],
         env: dict[str, str],
         line: int,
-        hyps: dict[str, str],
     ) -> str:
         plain = " ".join(t.val.lower() for t in tokens if t.kind == "text").strip()
 
@@ -1132,22 +1006,22 @@ class PropCompiler:
         if re.search(r"\brenders\s+to\b", plain):
             parts = _split_top_level_regex(tokens, re.compile(r"\brenders\s+to\b", re.I), maxsplit=1)
             if len(parts) == 2 and parts[0] and parts[1]:
-                lhs = self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps)
-                rhs = self._compile_expr_with_witnesses(parts[1], env, line, hyp_env=hyps)
+                lhs = self._compile_expr_with_witnesses(parts[0], env, line)
+                rhs = self._compile_expr_with_witnesses(parts[1], env, line)
                 return f"{lhs}.render = {rhs}"
 
         # 1b. Parser outcome: `<call> succeeds with no <error-ref>` -> `(∃ parsed, <call> = ⟨some parsed, []⟩)`
         if re.search(r"\bsucceeds?\s+with\s+no\b", plain):
             parts = _split_top_level_regex(tokens, re.compile(r"\bsucceeds?\s+with\s+no\b", re.I), maxsplit=1)
             if len(parts) == 2 and parts[0]:
-                call_expr = _strip_outer_parens(self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps))
+                call_expr = _strip_outer_parens(self._compile_expr_with_witnesses(parts[0], env, line))
                 return f"(∃ parsed, {call_expr} = ⟨some parsed, []⟩)"
 
         # 1c. Parser outcome: `<call> returns <var>x</var> (with or without <error-ref>)` -> `(∃ errors, <call> = ⟨some x, errors⟩)`
         if re.search(r"\breturns?\b", plain) and re.search(r"\(\s*with\s+or\s+without\b", plain):
             parts = _split_top_level_regex(tokens, re.compile(r"\breturns?\b", re.I), maxsplit=1)
             if len(parts) == 2 and parts[0] and parts[1]:
-                call_expr = _strip_outer_parens(self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps))
+                call_expr = _strip_outer_parens(self._compile_expr_with_witnesses(parts[0], env, line))
                 ret_var = next((t for t in parts[1] if t.kind == "var"), None)
                 if ret_var is not None:
                     lean_ret = env.get(ret_var.val, sanitize_ident(ret_var.val))
@@ -1158,7 +1032,7 @@ class PropCompiler:
             parts = _split_top_level_regex(tokens, re.compile(r"\b(?:does\s+not\s+satisfy|satisfies|satisfy)\b", re.I), maxsplit=1)
             if len(parts) == 2 and parts[0] and parts[1]:
                 neg = bool(re.search(r"\bdoes\s+not\s+satisfy\b", plain))
-                lhs = self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps)
+                lhs = self._compile_expr_with_witnesses(parts[0], env, line)
                 inv_ref = next((t for t in parts[1] if t.kind == "ref"), None)
                 if inv_ref is not None:
                     inv_sym = self.registry.resolve_token(inv_ref, line, required=True)
@@ -1181,7 +1055,7 @@ class PropCompiler:
         if re.search(r"\bdoes\s+not\s+contain\s+any\b", plain):
             parts = _split_top_level_regex(tokens, re.compile(r"\bdoes\s+not\s+contain\s+any\b", re.I), maxsplit=1)
             if len(parts) == 2 and parts[0] and parts[1]:
-                lhs = self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps)
+                lhs = self._compile_expr_with_witnesses(parts[0], env, line)
                 lhs_ty = self.expr._infer_tokens_type(parts[0], env, line)
                 set_ref = next((t for t in parts[1] if t.kind == "ref"), None)
                 if set_ref is not None:
@@ -1218,7 +1092,7 @@ class PropCompiler:
             if len(in_parts) == 2 and in_parts[1]:
                 are_parts = _split_top_level_regex(in_parts[1], re.compile(r"\bare\b", re.I), maxsplit=1)
                 if len(are_parts) == 2 and are_parts[0] and are_parts[1]:
-                    seq_e = _strip_outer_parens(self._compile_expr_with_witnesses(are_parts[0], env, line, hyp_env=hyps))
+                    seq_e = _strip_outer_parens(self._compile_expr_with_witnesses(are_parts[0], env, line))
                     seq_ty = self.expr._infer_tokens_type(are_parts[0], env, line)
                     if seq_like_elem_type(seq_ty, self.registry) is not None:
                         seq_arg = f"({seq_e})" if " " in seq_e else seq_e
@@ -1234,7 +1108,7 @@ class PropCompiler:
         if has_num_m:
             parts = _split_top_level_regex(tokens, re.compile(r"\bhas\s+\d+\b", re.I), maxsplit=1)
             if len(parts) == 2 and parts[0]:
-                lhs = self._compile_expr_with_witnesses(parts[0], env, line, hyp_env=hyps)
+                lhs = self._compile_expr_with_witnesses(parts[0], env, line)
                 n_val = has_num_m.group(1)
                 return f"({lhs}).length = {n_val}"
 
@@ -1242,8 +1116,8 @@ class PropCompiler:
         eq_parts = _split_top_level_regex(tokens, re.compile(r"\s*(≠|=)\s*"), maxsplit=1)
         if len(eq_parts) == 2 and eq_parts[0] and eq_parts[1]:
             is_neq = any(t.kind == "text" and "≠" in t.val for t in tokens)
-            lhs = _strip_outer_parens(self._compile_expr_with_witnesses(eq_parts[0], env, line, hyp_env=hyps))
-            rhs = _strip_outer_parens(self._compile_expr_with_witnesses(eq_parts[1], env, line, hyp_env=hyps))
+            lhs = _strip_outer_parens(self._compile_expr_with_witnesses(eq_parts[0], env, line))
+            rhs = _strip_outer_parens(self._compile_expr_with_witnesses(eq_parts[1], env, line))
             return f"{lhs} ≠ {rhs}" if is_neq else f"{lhs} = {rhs}"
 
         # 6. Copula / equality (`<lhs> is [not] ...` / `<lhs> [does not] equal[s] <rhs>`)
@@ -1256,7 +1130,7 @@ class PropCompiler:
             neg = bool(re.search(r"\b(?:is\s+not|does\s+not\s+equal)\b", plain))
             lhs_toks = _strip_outer_punctuation(cop_parts[0])
             rhs_toks = _strip_outer_punctuation(cop_parts[1])
-            lhs_expr = self._compile_expr_with_witnesses(lhs_toks, env, line, hyp_env=hyps)
+            lhs_expr = self._compile_expr_with_witnesses(lhs_toks, env, line)
             lhs_ty = self.expr._infer_tokens_type(lhs_toks, env, line)
             rhs_plain = " ".join(t.val.lower() for t in rhs_toks if t.kind == "text").strip()
             rhs_refs = [t for t in rhs_toks if t.kind == "ref"]
@@ -1333,7 +1207,7 @@ class PropCompiler:
                     val_e = f"{lhs_expr}.val" if (self.registry.find_refined_type(lhs_ty) or self.registry.find_wrapper_type(lhs_ty)) else lhs_expr
                     return f"{self.registry.ref_for_lean(s1)} {val_e} ∧ {self.registry.ref_for_lean(s0)} {val_e} = {val_e}"
 
-            rhs_expr = _strip_outer_parens(self._compile_expr_with_witnesses(rhs_toks, env, line, hyp_env=hyps))
+            rhs_expr = _strip_outer_parens(self._compile_expr_with_witnesses(rhs_toks, env, line))
             lhs_cmp = _strip_outer_parens(lhs_expr)
             if (self.registry.find_refined_type(lhs_ty) or self.registry.find_wrapper_type(lhs_ty)) and rhs_expr.startswith('"'):
                 lhs_cmp = f"{lhs_cmp}.val"
@@ -1363,7 +1237,7 @@ class PropCompiler:
                             else:
                                 lhs_toks_pred.pop()
                     if lhs_toks_pred:
-                        lhs_e = _strip_outer_parens(self._compile_expr_with_witnesses(lhs_toks_pred, env, line, hyp_env=hyps))
+                        lhs_e = _strip_outer_parens(self._compile_expr_with_witnesses(lhs_toks_pred, env, line))
                         non_empty_lhs = [t for t in lhs_toks_pred if t.kind != "text" or t.val.strip()]
                         if (
                             len(non_empty_lhs) == 1
@@ -1604,7 +1478,6 @@ class PropCompiler:
                         callees_in_body.append(sym)
 
         env: dict[str, str] = {}
-        hyps: dict[str, str] = {}
         type_binders: list[str] = []
         proof_binders: list[str] = []
 
@@ -1642,8 +1515,6 @@ class PropCompiler:
                 hyp_name = f"{binfo.lean_var}Valid"
                 hyp_prop = f"{pred_fn} {binfo.lean_var} = true"
                 proof_binders.append(f"({hyp_name} : {hyp_prop})")
-                hyps[f"_pred_{pred_fn}:{binfo.lean_var}"] = hyp_name
-                hyps[f"_prop_{hyp_name}"] = hyp_prop
             elif binfo.pred_sym is not None and binfo.refined_sym is None:
                 carrier = _pred_carrier_type(binfo.pred_sym)
                 pred_fn = self.registry.ref_for_lean(binfo.pred_sym)
@@ -1654,8 +1525,6 @@ class PropCompiler:
                 hyp_name = f"{binfo.lean_var}Valid"
                 hyp_prop = f"{pred_fn} {binfo.lean_var} = true"
                 proof_binders.append(f"({hyp_name} : {hyp_prop})")
-                hyps[f"_pred_{pred_fn}:{binfo.lean_var}"] = hyp_name
-                hyps[f"_prop_{hyp_name}"] = hyp_prop
             elif binfo.grammar_sym is not None:
                 g_fn = self.registry.ref_for_lean(binfo.grammar_sym)
                 env[binfo.var_name] = binfo.lean_var
@@ -1670,8 +1539,6 @@ class PropCompiler:
                 else:
                     hyp_prop = f"{g_fn} {binfo.lean_var}"
                 proof_binders.append(f"({hyp_name} : {hyp_prop})")
-                hyps[f"_gram_{g_fn}:{binfo.lean_var}"] = hyp_name
-                hyps[f"_prop_{hyp_name}"] = hyp_prop
             else:
                 env[binfo.var_name] = binfo.lean_var
                 env[f"_ty_{binfo.var_name}"] = binfo.lean_type
@@ -1679,21 +1546,13 @@ class PropCompiler:
                 type_binders.append(f"({binfo.lean_var} : {binfo.lean_type})")
 
         for h_idx, h_chunk in enumerate(hyp_chunks):
-            h_prop = self.compile_prop(h_chunk, env, line, hyp_env=hyps)
+            h_prop = self.compile_prop(h_chunk, env, line)
             h_name = f"h{h_idx + 1}" if len(hyp_chunks) > 1 else "precondition"
             proof_binders.append(f"({h_name} : {h_prop})")
-            hyps[f"_prop_{h_name}"] = h_prop
-            # Record invariant hypotheses for `inv_clause_deps` projection (`P19`)
-            m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", h_prop.strip())
-            if m_inv:
-                hyps[f"_inv_{m_inv.group(1)}:{m_inv.group(2)}"] = h_name
-            m_opt_inv = re.match(r"^Option\.elim\s+([A-Za-z_][A-Za-z0-9_.']*)\s+True\s+([A-Za-z_][A-Za-z0-9_.']*)$", h_prop.strip())
-            if m_opt_inv:
-                hyps[f"_opt_inv_{m_opt_inv.group(2)}:{m_opt_inv.group(1)}"] = h_name
 
         sig_binders = type_binders + proof_binders
         if bullet_token_lists:
-            compiled_bullets = [self.compile_prop(bt, env, line, hyp_env=hyps) for bt in bullet_token_lists]
+            compiled_bullets = [self.compile_prop(bt, env, line) for bt in bullet_token_lists]
             consequent = (
                 compiled_bullets[0]
                 if len(compiled_bullets) == 1
@@ -1707,7 +1566,7 @@ class PropCompiler:
                     cond_toks[0] = Tok("text", re.sub(r"^if\b\s*", "", cond_toks[0].val, flags=re.I))
                     if cond_toks[-1].kind == "text":
                         cond_toks[-1] = Tok("text", re.sub(r",?\s*\bthen\s*$", "", cond_toks[-1].val, flags=re.I))
-                    cond_prop = self.compile_prop(_strip_outer_punctuation(cond_toks), env, line, hyp_env=hyps)
+                    cond_prop = self.compile_prop(_strip_outer_punctuation(cond_toks), env, line)
                     body_prop = f"({cond_prop} → {consequent})"
                 else:
                     raise CompileError(
@@ -1718,7 +1577,7 @@ class PropCompiler:
             else:
                 body_prop = consequent
         else:
-            body_prop = self.compile_prop(body_toks, env, line, hyp_env=hyps)
+            body_prop = self.compile_prop(body_toks, env, line)
         signature = _unqualify_same_spec_manual(f"{' '.join(sig_binders)} : {body_prop}", self.registry, namespace)
 
         # Record `_WitnessRecord` if this theorem proves `.all <pred> = true` for a single arg
@@ -1794,17 +1653,11 @@ class PropCompiler:
             fn_name = self.registry.ref_for_lean(algo_ref)
         binders, arg_names = _binders_without_defaults(full_params)
         env: dict[str, str] = {}
-        hyps: dict[str, str] = {}
         for param, clean_name in zip([p for p in full_params if not p.implicit and not p.instance], arg_names):
             env[param.name] = clean_name
             env[clean_name] = clean_name
             env[f"_ty_{param.name}"] = param.type
             env[f"_ty_{clean_name}"] = param.type
-            if is_proof_param(param):
-                hyps[f"_prop_{clean_name}"] = param.type
-                m_inv = re.match(r"^([A-Za-z_][A-Za-z0-9_.']*)\s+([A-Za-z_][A-Za-z0-9_.']*)$", param.type.strip())
-                if m_inv:
-                    hyps[f"_inv_{m_inv.group(1)}:{m_inv.group(2)}"] = clean_name
 
         # If `tail_toks` starts with `let <var>result</var> be ...; <prop>`, bind `result` to the full call with `arg_names`
         semi_parts = _split_top_level_regex(tail_toks, re.compile(r";\s*"), maxsplit=1)
@@ -1821,7 +1674,7 @@ class PropCompiler:
                     env[f"_sm_env_field_{res_var.val}"] = str(meta["primary_env_field"])
                     if meta.get("primary_env_type"):
                         env[f"_sm_env_type_{res_var.val}"] = str(meta["primary_env_type"])
-                body_prop = self.compile_prop(semi_parts[1], env, line, hyp_env=hyps)
+                body_prop = self.compile_prop(semi_parts[1], env, line)
                 signature = _unqualify_same_spec_manual(
                     f"{' '.join(binders)} : let {lean_res} := {fn_call}; {body_prop}",
                     self.registry,
@@ -1838,14 +1691,14 @@ class PropCompiler:
                 )
 
         if bullet_token_lists:
-            compiled_bullets = [self.compile_prop(bt, env, line, hyp_env=hyps) for bt in bullet_token_lists]
+            compiled_bullets = [self.compile_prop(bt, env, line) for bt in bullet_token_lists]
             body_prop = (
                 compiled_bullets[0]
                 if len(compiled_bullets) == 1
                 else " ∧ ".join(f"({p})" for p in compiled_bullets)
             )
         else:
-            body_prop = self.compile_prop(tail_toks, env, line, hyp_env=hyps)
+            body_prop = self.compile_prop(tail_toks, env, line)
         raw_sig = f"{' '.join(binders)} : {body_prop}" if binders else f": {body_prop}"
         signature = _unqualify_same_spec_manual(raw_sig, self.registry, namespace)
         return CompiledTheorem(

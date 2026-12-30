@@ -27,7 +27,7 @@ structure ScanOut where
   deriving Repr, Inhabited
 
 /-- Compiled from `state-machine001.bs`:L30 (`#alpha-cp`). -/
-def isAlphaCp (char : Char) : Bool :=
+@[b2l_pred] def isAlphaCp (char : Char) : Bool :=
   (0x0061 ≤ char.toNat && char.toNat ≤ 0x007A)
 
 /-- State enum for `runScanner` (`state-machine001.bs`:L33). -/

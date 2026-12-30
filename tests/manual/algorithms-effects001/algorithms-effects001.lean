@@ -21,7 +21,7 @@ inductive EffErr where
 instance : Bikeshed2Lean.ValueIdentity EffErr where
 
 /-- Compiled from `algorithms-effects001.bs`:L23 (`#alpha-cp`). -/
-def isAlphaCp (char : Char) : Bool :=
+@[b2l_pred] def isAlphaCp (char : Char) : Bool :=
   (0x0061 ≤ char.toNat && char.toNat ≤ 0x007A)
 
 /-- Compiled from `algorithms-effects001.bs`:L24. -/
@@ -81,7 +81,7 @@ def drainQueue (queue : List Char) (consumer : Bikeshed2Lean.QueueConsumer Char 
     else
       return Bikeshed2Lean.LoopOutcome.completed (output, queue)
   termination_by queue.length
-  decreasing_by all_goals (try simp_all +zetaDelta [Option.isSome_iff_ne_none]; try (split <;> simp_all); try omega)
+  decreasing_by b2l_decreases
   match loop output queue with
   | .earlyReturn value => return value
   | .completed (output, _) => return output

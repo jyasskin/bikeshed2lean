@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import re
 from typing import Any
@@ -93,38 +95,30 @@ class AssertInfo:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
-def _refinement_simp_items(registry: SymbolRegistry, root_names: list[str], *, include_char_only: bool = False) -> tuple[list[str], list[str]]:
-    """Return `(outer_simp_items, full_simp_items)` for proving refinement predicates over `String`."""
-    outer: list[str] = []
-    uses_sl_outer = False
-    for root_name in root_names:
-        if root_name and root_name not in outer:
-            outer.append(root_name)
-        symbol = registry.by_lean_name.get(root_name) or registry.by_local_name.get(root_name)
-        if symbol is not None:
-            string_like_type, _ = extract_text_typeclasses(symbol.params)
-            if string_like_type:
-                uses_sl_outer = True
-    if uses_sl_outer and "Bikeshed2Lean.StringLike.toChars_string" not in outer:
-        outer.append("Bikeshed2Lean.StringLike.toChars_string")
-
-    all_preds = registry.collect_transitive_pred_deps(root_names)
-    uses_sl = False
-    uses_char_like = False
-    for pred_name in all_preds:
-        pred_symbol = registry.by_lean_name.get(pred_name) or registry.by_local_name.get(pred_name)
-        if pred_symbol is not None:
-            string_like_type, text_tc_map = extract_text_typeclasses(pred_symbol.params)
-            if string_like_type:
-                uses_sl = True
-            if text_tc_map:
-                uses_char_like = True
-    full: list[str] = [pred for pred in all_preds if not (include_char_only and pred in root_names)]
-    if not include_char_only and uses_sl and "Bikeshed2Lean.StringLike.toChars_string" not in full:
-        full.append("Bikeshed2Lean.StringLike.toChars_string")
-    if uses_char_like and "Bikeshed2Lean.CharLike.toNat_char" not in full:
-        full.append("Bikeshed2Lean.CharLike.toNat_char")
-    return outer, full
+def body_uses_ambient_tactics(text: str, registry: SymbolRegistry, *, include_refine: bool = True) -> bool:
+    """Return True iff `text` runs a tactic or calls a function with `autoParam` proof parameters."""
+    if include_refine:
+        tactic_pat = (
+            r"\b(?:b2l_assert|b2l_impossible|b2l_refine|b2l_decreases|b2l_bound|b2l_preserves|b2l_sm_init"
+            r"|simp_all|omega|False\.elim|b2l_dup_prop_hyps)\b|:= by\b|\bby\s+"
+        )
+    else:
+        tactic_pat = (
+            r"\b(?:b2l_assert|b2l_impossible|b2l_decreases|b2l_bound|b2l_preserves|b2l_sm_init"
+            r"|simp_all|omega|False\.elim|b2l_dup_prop_hyps)\b"
+        )
+    if re.search(tactic_pat, text):
+        return True
+    for sym in registry.by_lean_name.values():
+        if sym.kind not in ("algorithm", "state-machine"):
+            continue
+        has_auto_proof = any(is_proof_param(p) and p.default is not None for p in sym.params) or bool((sym.unit_meta or {}).get("has_inv_witness"))
+        if not has_auto_proof:
+            continue
+        fn_name = str((sym.unit_meta or {}).get("inv_driver_name") or registry.ref_for_lean(sym))
+        if re.search(rf"\b{re.escape(fn_name)}\b", text):
+            return True
+    return False
 
 
 def _strip_assert_tokens(tokens: list[Tok]) -> list[Tok]:
@@ -711,60 +705,48 @@ def _split_top_level_append(expr: str) -> list[str]:
 
 def _build_refined_string_expr(
     parts: list[str],
-    target_refined: Symbol,
     env: dict[str, str],
-    registry: SymbolRegistry,
+    expr_compiler: ExprCompiler,
 ) -> str | None:
     """Build a warning-free refined-string `⟨concat, proof⟩` from string literals, `.val` projections, refined hyps, and literal ternaries."""
     if not parts:
         return None
     lit_ternary_re = re.compile(r"^\(?\s*if\s+.+\s+then\s+\"(?:[^\"\\]|\\.)*\"\s+else\s+\"(?:[^\"\\]|\\.)*\"\s*\)?$")
     str_lit_re = re.compile(r'^"(?:[^"\\]|\\.)*"$')
-    hyps: list[tuple[str, str]] = []
-    leaf_proofs: list[str] = []
+    hyps: list[str] = []
+    consumed_hyps: list[str] = []
     for part in parts:
         p = part.strip()
         if str_lit_re.match(p):
-            leaf_proofs.append("by decide")
+            pass
         elif p.endswith(".val") and len(p) > 4:
             base = p[:-4].strip()
-            h_name = f"partValid{len(hyps)}"
-            hyps.append((h_name, f"({base}).valid" if " " in base and not (base.startswith("(") and base.endswith(")")) else f"{base}.valid"))
-            leaf_proofs.append(h_name)
+            hyps.append(f"({base}).valid" if " " in base and not (base.startswith("(") and base.endswith(")")) else f"{base}.valid")
         elif f"_refined_hyp_{p}" in env:
-            h_name = f"partValid{len(hyps)}"
-            hyps.append((h_name, env[f"_refined_hyp_{p}"]))
-            leaf_proofs.append(h_name)
+            h_expr = env[f"_refined_hyp_{p}"]
+            hyps.append(h_expr)
+            if len(parts) > 1:
+                consumed_hyps.append(h_expr)
         elif env.get(f"_lit_ternary_{p}") == "1":
-            leaf_proofs.append(f"by dsimp only [{p}]; split <;> decide")
+            pass
         elif lit_ternary_re.match(p):
-            leaf_proofs.append("by split <;> decide")
+            pass
         else:
             return None
+
+    for ch in consumed_hyps:
+        expr_compiler._record_consumed_branch_hyps(ch)
 
     if len(parts) == 1:
         p0 = parts[0].strip()
         if str_lit_re.match(p0):
             return f"⟨{p0}, rfl⟩"
         if hyps:
-            return f"⟨{p0}, {hyps[0][1]}⟩"
-        return f"⟨{p0}, {leaf_proofs[0]}⟩"
+            return f"⟨{p0}, {hyps[0]}⟩"
+        return f"⟨{p0}, by b2l_refine⟩"
 
-    outer_simps, _ = _refinement_simp_items(registry, [registry.ref_for_lean(target_refined)])
-    outer_simps_str = ", ".join(outer_simps)
     concat_expr = " ++ ".join(parts)
-    have_prefix = "".join(f"have {h_name} := {h_expr}; " for h_name, h_expr in hyps)
-    at_clause = f" at {' '.join(h_name for h_name, _ in hyps)} ⊢" if hyps else ""
-    # Lean 4 `++` is left-associative (`(a ++ b) ++ c`), so nest `And.intro` pairs left-to-right.
-    pair_term = leaf_proofs[0]
-    for lp in leaf_proofs[1:]:
-        pair_term = f"⟨{pair_term}, {lp}⟩"
-    return (
-        f"⟨{concat_expr}, by "
-        f"{have_prefix}"
-        f"simp only [{outer_simps_str}, String.toList_append, List.all_append, Bool.and_eq_true]{at_clause}; "
-        f"exact {pair_term}⟩"
-    )
+    return f"⟨{concat_expr}, by b2l_refine⟩"
 
 
 def _unwrap_const_if_type(lean_type: str) -> str:
@@ -839,7 +821,7 @@ def _coerce_rhs_to_type(
             src_ref = expr_compiler.registry.find_refined_type(src_type)
             if src_ref is not None:
                 return expr_compiler._maybe_widen_refinement(rhs_expr, src_type, target_type)
-            built = _build_refined_string_expr(_split_top_level_append(rhs_expr), dst_ref, env, expr_compiler.registry)
+            built = _build_refined_string_expr(_split_top_level_append(rhs_expr), env, expr_compiler)
             if built is not None:
                 return built
             return rhs_expr
@@ -860,7 +842,13 @@ def _coerce_rhs_to_type(
             nonempty_hyp = env.get(f"_nonempty_hyp_{rhs_expr}")
             if nonempty_hyp:
                 return f"({wname}.mk {rhs_expr} {nonempty_hyp})"
-            return f"({wname}.mk {rhs_expr} (by simp_all))"
+            raw_ne_hyp = env.get(f"_nonempty_raw_hyp_{rhs_expr}")
+            if raw_ne_hyp:
+                expr_compiler._record_consumed_branch_hyps(raw_ne_hyp)
+            refined_hyp = env.get(f"_refined_hyp_{rhs_expr}")
+            if refined_hyp:
+                expr_compiler._record_consumed_branch_hyps(refined_hyp)
+            return f"({wname}.mk {rhs_expr} (by b2l_refine))"
 
     if target_type.startswith("Option "):
         inner = target_type[len("Option ") :].strip()
@@ -1075,23 +1063,6 @@ def _stmts_mention_var(stmts: list[Stmt], var_name: str) -> bool:
             if isinstance(v, tuple):
                 if _cond_mentions_var(v, var_name):
                     return True
-    return False
-
-
-def _stmts_call_mut_pos(stmts: list[Stmt], registry: SymbolRegistry) -> bool:
-    for stmt in stmts:
-        if stmt.kind == "call_stmt" and stmt.data["sym"].effect == "mut-pos":
-            return True
-        if stmt.kind == "let":
-            for token in stmt.data.get("expr", []):
-                if token.kind == "ref":
-                    resolved_symbol = registry.resolve_token(token, 0, required=False)
-                    if resolved_symbol is not None and resolved_symbol.effect == "mut-pos":
-                        return True
-        if stmt.kind == "if" and (_stmts_call_mut_pos(stmt.data["then"], registry) or _stmts_call_mut_pos(stmt.data["else"], registry)):
-            return True
-        if stmt.kind in ("while", "foreach", "foreach_map") and _stmts_call_mut_pos(stmt.data["body"], registry):
-            return True
     return False
 
 
@@ -1392,13 +1363,35 @@ class ImperativeCompiler:
             idx += 1
         return f"branchCondition{idx}"
 
-    @staticmethod
-    def _branches_need_cond_proof(branch_hyp: str, lines: list[str]) -> bool:
-        """Return True iff branch lines reference `branch_hyp` or run a tactic that inspects ambient hypotheses."""
+    @contextmanager
+    def _scoped_branch_hyp(self, branch_hyp: str) -> Iterator[set[str]]:
+        if not branch_hyp:
+            yield set()
+            return
+        had_hyp = branch_hyp in self.expr._consumed_branch_hyps
+        self.expr._consumed_branch_hyps.discard(branch_hyp)
+        try:
+            yield self.expr._consumed_branch_hyps
+        finally:
+            if had_hyp:
+                self.expr._consumed_branch_hyps.add(branch_hyp)
+            else:
+                self.expr._consumed_branch_hyps.discard(branch_hyp)
+
+    def _branches_need_cond_proof(
+        self,
+        branch_hyp: str,
+        lines: list[str],
+        *,
+        consumed_hyps: set[str] | None = None,
+    ) -> bool:
+        """Return True iff branch lines reference `branch_hyp`, run an ambient tactic, or call an `autoParam` proof callee."""
+        if consumed_hyps is not None and branch_hyp in consumed_hyps:
+            return True
         joined = "\n".join(lines)
         if re.search(rf"\b{re.escape(branch_hyp)}\b", joined):
             return True
-        return bool(re.search(r"\b(?:simp_all|omega|False\.elim|dup_prop_hyps)\b", joined))
+        return body_uses_ambient_tactics(joined, self.registry, include_refine=False)
 
     @property
     def mut_self_returns_pair(self) -> bool:
@@ -1921,13 +1914,12 @@ class ImperativeCompiler:
         return replace(do_ctx, active_muts=frozenset(new_active))
 
     def _invalidate_mutated_env(self, env: dict[str, str], mutated_vars: set[str]) -> dict[str, str]:
-        """Invalidate tracked struct-field values and direct invariant hyps for vars mutated in a branch/loop."""
+        """Invalidate tracked struct-field values for vars mutated in a branch/loop."""
         if not mutated_vars:
             return dict(env)
         next_env = dict(env)
         for v in mutated_vars:
             sanitized_var = sanitize_ident(v)
-            next_env[f"_inv_stale_{sanitized_var}"] = "1"
             prefix = f"_field_val_{sanitized_var}_"
             for k in [key for key in next_env if key.startswith(prefix)]:
                 next_env.pop(k, None)
@@ -2199,23 +2191,8 @@ class ImperativeCompiler:
         next_env = dict(env)
         if info.kind == "set_family_excl":
             var_expr: str = info.meta["var_expr"]
-            fam_symbol: Symbol = info.meta["fam_sym"]
-            pred_symbol: Symbol = info.meta["pred_sym"]
-            fam_name = self.registry.ref_for_lean(fam_symbol)
-            roots: list[str] = [self.registry.ref_for_lean(pred_symbol)]
-            for ctor in fam_symbol.ctors or []:
-                if ctor.pred:
-                    matched_symbol = self.registry.by_lean_name.get(ctor.pred) or self.registry.by_local_name.get(ctor.pred)
-                    roots.append(self.registry.ref_for_lean(matched_symbol) if matched_symbol is not None else ctor.pred)
-            _, full_preds = _refinement_simp_items(self.registry, roots)
-            simp_list = [f"{fam_name}.contains"] + full_preds
-            lines = [
-                f"have {hyp_name} : {info.prop} := by",
-                "  intro char charMem",
-                f"  cases {var_expr} <;> simp [{', '.join(simp_list)}] at charMem ⊢ <;> omega",
-            ]
+            lines = [f"have {hyp_name} : {info.prop} := by b2l_assert"]
             next_env[f"_set_excludes_non_pred_{var_expr}"] = hyp_name
-            next_env[f"_set_excludes_pred_fn_{var_expr}"] = self.registry.ref_for_lean(pred_symbol)
             return lines, next_env
         if info.kind == "refined":
             ref_symbol: Symbol = info.meta["ref_sym"]
@@ -2224,25 +2201,10 @@ class ImperativeCompiler:
             next_env[f"_refined_ty_{expr_s}"] = ref_symbol.refined_type or ""
         elif info.kind == "nonempty":
             next_env[f"_nonempty_hyp_{info.meta['expr']}"] = f"(by simpa using {hyp_name})"
-        # General mid-algorithm assertion: fail-closed in Lean if unprovable (`S.is<Ctor>` are `@[simp]`)
-        simp_defs: list[str] = []
-        invariant_defs: list[str] = []
-        for symbol in self.registry.local_symbols.values():
-            if symbol.kind == "struct" and symbol.invariant_fn:
-                if symbol.invariant_fn in info.prop:
-                    simp_defs.append(symbol.invariant_fn)
-                elif symbol.invariant_fn not in invariant_defs:
-                    invariant_defs.append(symbol.invariant_fn)
-            elif symbol.kind in ("predicate", "alias") and symbol.local_name in info.prop:
-                simp_defs.append(symbol.local_name)
-        extra = f" [{', '.join(simp_defs)}]" if simp_defs else ""
+        # General mid-algorithm assertion: fail-closed in Lean if unprovable.
         need_named = info.kind in ("refined", "nonempty")
         binder = f" {hyp_name}" if need_named else ""
-        if invariant_defs:
-            extra_inv = f" [{', '.join(simp_defs + invariant_defs)}]"
-            lines = [f"have{binder} : {info.prop} := by first | (simp_all +zetaDelta{extra}; done) | (simp_all +zetaDelta{extra_inv}; done)"]
-        else:
-            lines = [f"have{binder} : {info.prop} := by simp_all +zetaDelta{extra}"]
+        lines = [f"have{binder} : {info.prop} := by b2l_assert"]
         return lines, next_env
 
     def _apply_dite_branches(
@@ -2277,11 +2239,9 @@ class ImperativeCompiler:
             ne_env[f"_nonempty_raw_hyp_{lhs_expr}"] = hyp_name
         elif dite_kind == "set_excl":
             item_expr = info["item_e"]
-            set_expr = info["set_e"]
             # Non-membership branch guarantees `!(set.contains item)` -> satisfies excluded pred!
             non_mem_env = then_env if info.get("neg") else else_env
             non_mem_env[f"_char_excl_hyp_{item_expr}"] = hyp_name
-            non_mem_env[f"_char_excl_set_{item_expr}"] = set_expr
 
     def _compile_refined_append(
         self,
@@ -2295,10 +2255,6 @@ class ImperativeCompiler:
         is_prepend: bool,
     ) -> str:
         """Construct a proof-carrying append/prepend on a refinement struct `R` over `String`."""
-        outer_simps, full_simps = _refinement_simp_items(self.registry, [self.registry.ref_for_lean(target_refined)])
-        char_only_simps = [simp_item for simp_item in full_simps if simp_item != self.registry.ref_for_lean(target_refined) and simp_item != "Bikeshed2Lean.StringLike.toChars_string"]
-        outer_simps_str = ", ".join(outer_simps)
-        char_simps_str = ", ".join(char_only_simps + ["Bool.and_eq_true", "decide_eq_true_eq"])
         val_type = self.expr._infer_tokens_type(expr_tokens, env, line) or self._infer_expr_type(expr_tokens, env)
         val_refined = self.registry.find_refined_type(val_type)
 
@@ -2308,110 +2264,34 @@ class ImperativeCompiler:
         if len(val_parts) >= 2:
             target_part = f"({target_expr}).val" if " " in target_expr and not (target_expr.startswith("(") and target_expr.endswith(")")) else f"{target_expr}.val"
             combined_parts = (val_parts + [target_part]) if is_prepend else ([target_part] + val_parts)
-            built = _build_refined_string_expr(combined_parts, target_refined, env, self.registry)
+            built = _build_refined_string_expr(combined_parts, env, self.expr)
             if built is not None:
                 return built
 
         # Case 1: Appending another value of the same refinement type `R`
         if val_refined is not None and val_refined.refined_type == target_refined.refined_type:
             concat_expr = f"({val_expr}).val ++ ({target_expr}).val" if is_prepend else f"({target_expr}).val ++ ({val_expr}).val"
-            pair = "⟨valValid, targetValid⟩" if is_prepend else "⟨targetValid, valValid⟩"
-            return (
-                f"⟨{concat_expr}, by "
-                f"have targetValid := ({target_expr}).valid; have valValid := ({val_expr}).valid; "
-                f"simp only [{outer_simps_str}, String.toList_append, List.all_append, Bool.and_eq_true] at targetValid valValid ⊢; "
-                f"exact {pair}⟩"
-            )
+            return f"⟨{concat_expr}, by b2l_refine⟩"
 
-        # Case 2: Appending a `String` variable with an in-scope refinement proof
-        if f"_refined_hyp_{val_expr}" in env:
-            val_hyp = env[f"_refined_hyp_{val_expr}"]
-            concat_expr = f"({val_expr}) ++ ({target_expr}).val" if is_prepend else f"({target_expr}).val ++ ({val_expr})"
-            pair = "⟨valValid, targetValid⟩" if is_prepend else "⟨targetValid, valValid⟩"
-            return (
-                f"⟨{concat_expr}, by "
-                f"have targetValid := ({target_expr}).valid; have valValid := {val_hyp}; "
-                f"simp only [{outer_simps_str}, String.toList_append, List.all_append, Bool.and_eq_true] at targetValid valValid ⊢; "
-                f"exact {pair}⟩"
-            )
-
-        # Case 3: Appending a constant `String` literal (`"..."`)
-        if val_expr.startswith('"') and val_expr.endswith('"'):
-            concat_expr = f"{val_expr} ++ ({target_expr}).val" if is_prepend else f"({target_expr}).val ++ {val_expr}"
-            pair = "⟨by decide, targetValid⟩" if is_prepend else "⟨targetValid, by decide⟩"
-            return (
-                f"⟨{concat_expr}, by "
-                f"have targetValid := ({target_expr}).valid; "
-                f"simp only [{outer_simps_str}, String.toList_append, List.all_append, Bool.and_eq_true] at targetValid ⊢; "
-                f"exact {pair}⟩"
-            )
-
-        # Case 4: Appending a `Char` (literal or excluded-set variable)
+        # Case 2: Appending a `Char` (literal or excluded-set variable)
         val_is_char = val_type == "Char" or (len(expr_tokens) == 1 and expr_tokens[0].kind == "cp")
         if val_is_char:
             concat_expr = f"(String.singleton ({val_expr}) ++ ({target_expr}).val)" if is_prepend else f"({target_expr}).val.push ({val_expr})"
-            list_rewrite = "String.toList_append, String.toList_singleton" if is_prepend else "String.toList_push"
             if f"_char_excl_hyp_{val_expr}" in env:
-                set_expr = env[f"_char_excl_set_{val_expr}"]
-                assert_hyp = env[f"_set_excludes_non_pred_{set_expr}"]
-                char_proof = f"exact Decidable.byContradiction fun notValid => by have inSet := {assert_hyp} ({val_expr}) (by simp [notValid]); simp_all"
-            else:
-                char_proof = "decide"
-            if is_prepend:
-                return (
-                    f"⟨{concat_expr}, by "
-                    f"have targetValid := ({target_expr}).valid; "
-                    f"simp only [{outer_simps_str}, {list_rewrite}, List.all_append, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at targetValid ⊢; "
-                    f"refine ⟨?_, targetValid⟩; {char_proof}⟩"
-                )
-            return (
-                f"⟨{concat_expr}, by "
-                f"have targetValid := ({target_expr}).valid; "
-                f"simp only [{outer_simps_str}, {list_rewrite}, List.all_append, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at targetValid ⊢; "
-                f"refine ⟨targetValid, ?_⟩; {char_proof}⟩"
-            )
+                self.expr._record_consumed_branch_hyps(env[f"_char_excl_hyp_{val_expr}"])
+            return f"⟨{concat_expr}, by b2l_refine⟩"
 
-        # Case 5: Concatenation involving `Bikeshed2Lean.natToDecList` and/or string literals
-        if "Bikeshed2Lean.natToDecList" in val_expr:
-            concat_expr = f"({val_expr}) ++ ({target_expr}).val" if is_prepend else f"({target_expr}).val ++ ({val_expr})"
-            return (
-                f"⟨{concat_expr}, by "
-                f"have targetValid := ({target_expr}).valid; "
-                f"simp only [{outer_simps_str}, String.toList_append, String.toList_ofList, List.all_append, Bool.and_eq_true] at targetValid ⊢; "
-                f"repeat (first | exact targetValid | decide | (apply And.intro) | "
-                f"(rw [List.all_eq_true]; intro char charMem; have charBound := Bikeshed2Lean.natToDecList_toNat_le _ char charMem; simp only [{char_simps_str}]; omega))⟩"
-            )
-
-        # Case 5b: General `++` chains and literal ternaries (`"[" ++ x.val ++ "]"`, `":" ++ y.val`, `if c then "a" else "b"`)
-        val_parts = _split_top_level_append(val_expr)
-        if val_parts:
-            target_part = f"({target_expr}).val" if " " in target_expr and not (target_expr.startswith("(") and target_expr.endswith(")")) else f"{target_expr}.val"
-            combined_parts = (val_parts + [target_part]) if is_prepend else ([target_part] + val_parts)
-            built = _build_refined_string_expr(combined_parts, target_refined, env, self.registry)
-            if built is not None:
-                return built
-
-        # Case 6: Fallback (e.g. `val_e` is a `String` expression whose chars satisfy the refinement via `simp_all`)
-        concat_expr = f"({val_expr}) ++ ({target_expr}).val" if is_prepend else f"({target_expr}).val ++ ({val_expr})"
-        pair = "⟨by simp_all, targetValid⟩" if is_prepend else "⟨targetValid, by simp_all⟩"
-        return (
-            f"⟨{concat_expr}, by "
-            f"have targetValid := ({target_expr}).valid; "
-            f"simp only [{outer_simps_str}, String.toList_append, List.all_append, Bool.and_eq_true] at targetValid ⊢; "
-            f"exact {pair}⟩"
-        )
+        # Case 3: Plain `String` expression (literal, `_refined_hyp_`, `natToDecList`, or general)
+        if f"_refined_hyp_{val_expr}" in env:
+            self.expr._record_consumed_branch_hyps(env[f"_refined_hyp_{val_expr}"])
+        val_atom = val_expr if (val_expr.startswith('"') and val_expr.endswith('"')) else f"({val_expr})"
+        concat_expr = f"{val_atom} ++ ({target_expr}).val" if is_prepend else f"({target_expr}).val ++ {val_atom}"
+        return f"⟨{concat_expr}, by b2l_refine⟩"
 
     def _compile_refined_drop(self, var_expr: str, n: int, ref_symbol: Symbol) -> str:
         """Construct a proof-carrying `.drop n` on a refinement struct `R` over `String`."""
-        outer_simps, _ = _refinement_simp_items(self.registry, [self.registry.ref_for_lean(ref_symbol)])
-        outer_simps_str = ", ".join(outer_simps)
         ref_type = self.registry.ref_for_lean_refined(ref_symbol)
-        return (
-            f"(⟨String.ofList ({var_expr}.val.toList.drop {n}), by "
-            f"have valueValid := ({var_expr}).valid; "
-            f"simp only [{outer_simps_str}, String.toList_ofList] at valueValid ⊢; "
-            f"exact Bikeshed2Lean.all_drop _ _ {n} valueValid⟩ : {ref_type})"
-        )
+        return f"(⟨String.ofList ({var_expr}.val.toList.drop {n}), by b2l_refine⟩ : {ref_type})"
 
     def _enter_match_arm_ctx(
         self,
@@ -2444,8 +2324,6 @@ class ImperativeCompiler:
         loop_fn, mvars, _, _ = self._while_rec
         args_s = " ".join(env.get(v, sanitize_ident(v)) for v in mvars)
         if self.effect == "parse":
-            if self._while_bound_invariant is not None:
-                args_s += " (by (try simp_all +zetaDelta); try omega)"
             return f"{loop_fn} {args_s}"
         if self._while_skip_invariant is not None:
             skip_pred, skip_seq, skip_pos, _ = self._while_skip_invariant
@@ -2480,7 +2358,7 @@ class ImperativeCompiler:
             if do_ctx.end_return_vars is not None:
                 tuple_expr = self._state_tuple(do_ctx.end_return_vars, env)
                 if do_ctx.end_subtype_proof:
-                    return [f"pure ⟨{tuple_expr}, by (try simp_all +zetaDelta); try omega⟩"]
+                    return [f"pure ⟨{tuple_expr}, by b2l_bound⟩"]
                 return [f"pure {tuple_expr}"]
             if do_ctx.is_subblock or do_ctx.in_for_loop:
                 return []
@@ -2943,7 +2821,7 @@ class ImperativeCompiler:
                                 lean_v = f"narrowed{lean_v[0].upper()}{lean_v[1:]}"
                             match_hyp = "caseProof"
                             other_pat = f".{other_ctor.ctor} _" if other_ctor.payload_type else f".{other_ctor.ctor}"
-                            impossible_proof = self.expr.impossible_sum_branch_proof(sum_symbol, f"{obj_expr}.{field_symbol.field_name}", env)
+                            impossible_proof = "False.elim (by b2l_impossible)"
                             next_env[var0] = lean_v
                             next_env[f"_alias_{var0}"] = f"{obj_v}:{field_symbol.field_name}:.{list_ctor.ctor}"
                             if list_ctor.payload_type:
@@ -3078,9 +2956,6 @@ class ImperativeCompiler:
         do_ctx: _DoContext,
     ) -> _DoContext:
         """If `var_name` aliases a struct field (`_alias_v = obj:fld[:.ctor]`) or another var (`_var_alias_v = orig`), write back."""
-        # Shadowing `var_name` invalidates any direct parameter invariant hypothesis on its initial value;
-        # keep `_inv_hyp_<v>` in `env2` so `_inv_proof()` can still derive the updated invariant from it.
-        next_env[f"_inv_stale_{sanitize_ident(var_name)}"] = "1"
         field_alias = next_env.get(f"_alias_{var_name}")
         if field_alias and ":" in field_alias:
             parts = field_alias.split(":")
@@ -3091,7 +2966,6 @@ class ImperativeCompiler:
             val_expr = f"{ctor_wrap} {new_val_expr}" if ctor_wrap else new_val_expr
             do_ctx = self._emit_assign(obj_var, new_obj, f"{{ {obj_expr} with {field_name} := {val_expr} }}", do_ctx, lines)
             next_env[obj_var] = new_obj
-            next_env[f"_inv_stale_{sanitize_ident(obj_var)}"] = "1"
         var_alias = next_env.get(f"_var_alias_{var_name}")
         if var_alias:
             alias_lean_var = sanitize_ident(var_alias)
@@ -3100,7 +2974,6 @@ class ImperativeCompiler:
                 next_env[var_alias] = alias_lean_var
             else:
                 next_env[var_alias] = new_val_expr
-            next_env[f"_inv_stale_{alias_lean_var}"] = "1"
         return do_ctx
 
     def _find_call_with_effect(self, tokens: list[Tok], effect: str, line: int) -> Symbol | None:
@@ -4107,125 +3980,6 @@ class ImperativeCompiler:
                 type_map[param.name] = param.type
                 opt_param_vals[param.name] = "default"
                 args.append(f"({param.name} := default)" if use_named_opt else "default")
-        if has_invariant:
-            pre_params: list[ParamSpec] = list(unit_meta.get("inv_pre_params") or [])
-            state_assert_simp_defs: list[str] = list(unit_meta.get("inv_sa_simp_defs") or [])
-            inv_state_assert_fn: str = str(unit_meta.get("inv_sa_fn") or (state_assert_simp_defs[0] if state_assert_simp_defs else ""))
-            inv_state_assert_states: set[str] = set(unit_meta.get("inv_sa_states") or [])
-            inv_state_assert_props: dict[str, str] = dict(unit_meta.get("inv_sa_state_props") or {})
-            invariant_opt_state_param: str = str(unit_meta.get("inv_opt_state_param") or "")
-            invariant_struct_preds: list[str] = list(unit_meta.get("inv_struct_preds") or [])
-            invariant_struct_fn: str = str(unit_meta.get("inv_struct_fn") or "")
-            invariant_direct_preds: list[str] = list(unit_meta.get("inv_direct_preds") or [])
-            invariant_struct_deps: list[str] = list(unit_meta.get("inv_struct_deps") or [])
-            invariant_hyps: list[str] = [v for k, v in env.items() if k.startswith("_inv_hyp_")]
-            use_named_proofs = use_named_opt or any(proof_param.default is not None for proof_param in pre_params)
-
-            def _emit_proof(proof_param: ParamSpec, proof_expr: str) -> None:
-                if use_named_proofs:
-                    cleaned = proof_expr[1:-1] if (proof_expr.startswith("(by ") and proof_expr.endswith(")")) else proof_expr
-                    args.append(f"({proof_param.name} := {cleaned})")
-                else:
-                    args.append(proof_expr)
-
-            def _extract_state_ctor(val: str) -> str | None:
-                s = val.strip()
-                while s.startswith("(") and s.endswith(")"):
-                    s = s[1:-1].strip()
-                ctor_match = re.match(r"^some\s+\(?(?:[A-Za-z_][A-Za-z0-9_']*\.)?\.?([A-Za-z_][A-Za-z0-9_']*)\)?$", s)
-                return ctor_match.group(1) if ctor_match else None
-
-            def _is_concrete_simp_arg(val: str) -> bool:
-                s = val.strip()
-                while s.startswith("(") and s.endswith(")"):
-                    s = s[1:-1].strip()
-                return s == "none" or s.startswith("some ") or s in ("true", "false")
-
-            def _entry_auto_trivial() -> bool:
-                if not invariant_opt_state_param:
-                    return False
-                state_val = opt_param_vals.get(invariant_opt_state_param, "")
-                if state_val.strip() == "none":
-                    return True
-                ctor = _extract_state_ctor(state_val)
-                if ctor is None:
-                    return False
-                if ctor not in inv_state_assert_states:
-                    return True
-                state_assert_prop = inv_state_assert_props.get(ctor, "")
-                equiv_match = re.match(
-                    r"^([A-Za-z_][A-Za-z0-9_.']*)\s+env\.([A-Za-z_][A-Za-z0-9_']*)\s*=\s*(true|false)$",
-                    state_assert_prop.strip(),
-                )
-                if equiv_match:
-                    param_name, env_field, _ = equiv_match.groups()
-                    pred_symbol = self.registry.by_local_name.get(param_name) or self.registry.by_lean_name.get(param_name)
-                    single_field = (pred_symbol.unit_meta or {}).get("single_field_pred") if pred_symbol is not None else None
-                    if single_field:
-                        passed_val = opt_param_vals.get(env_field, "")
-                        var_match = re.match(r"^some\s+\(?([A-Za-z_][A-Za-z0-9_']*)\)?$", passed_val.strip())
-                        var_name_str = (
-                            var_match.group(1)
-                            if var_match
-                            else (passed_val.strip() if re.match(r"^[A-Za-z_][A-Za-z0-9_']*$", passed_val.strip()) else "")
-                        )
-                        if var_name_str and env.get(f"_field_val_{var_name_str}_{single_field}", "").startswith("."):
-                            return True
-                return False
-
-            def _entry_proof() -> str:
-                entry_arms: list[str] = []
-                if inv_state_assert_fn:
-                    entry_arms.append(f"(simp_all +zetaDelta [{inv_state_assert_fn}]; done)")
-                    if invariant_struct_preds:
-                        entry_arms.append(f"(simp_all +zetaDelta [{inv_state_assert_fn}, {', '.join(invariant_struct_preds)}]; done)")
-                if state_assert_simp_defs and state_assert_simp_defs != [inv_state_assert_fn]:
-                    entry_arms.append(f"(simp_all +zetaDelta [{', '.join(state_assert_simp_defs)}]; done)")
-                entry_arms.append("decide")
-                return f"(by first | {' | '.join(entry_arms)})"
-
-            def _inv_proof() -> str:
-                anchor = "".join(f"have := {h}; " for h in invariant_hyps)
-                inv_arms: list[str] = ["(simp_all +zetaDelta; done)"]
-                if invariant_struct_fn:
-                    inv_arms.append(f"(simp_all +zetaDelta [{invariant_struct_fn}]; done)")
-                    if invariant_direct_preds:
-                        direct_list = [invariant_struct_fn] + [pred_def for pred_def in invariant_direct_preds if pred_def != invariant_struct_fn]
-                        inv_arms.append(f"(simp_all +zetaDelta [{', '.join(direct_list)}]; done)")
-                if invariant_struct_deps and invariant_struct_deps != [invariant_struct_fn]:
-                    inv_arms.append(f"(simp_all +zetaDelta [{', '.join(invariant_struct_deps)}]; done)")
-                return f"(by {anchor}first | {' | '.join(inv_arms)})"
-
-            for proof_param in pre_params:
-                goal = proof_param.type
-                for param_name, aexpr in param_map.items():
-                    goal = re.sub(rf"\b{re.escape(param_name)}\b", aexpr, goal)
-                if goal.startswith("Option.elim none "):
-                    if proof_param.default != "by trivial":
-                        _emit_proof(proof_param, "trivial")
-                    continue
-                if proof_param.default == "by simp":
-                    referenced = [param_name for param_name in opt_param_vals if re.search(rf"\b{re.escape(param_name)}\b", proof_param.type)]
-                    if referenced and all(_is_concrete_simp_arg(opt_param_vals[param_name]) for param_name in referenced):
-                        continue
-                if proof_param.name == "entryStateValid":
-                    if proof_param.default == "by trivial" and _entry_auto_trivial():
-                        continue
-                    if inv_state_assert_fn or state_assert_simp_defs:
-                        _emit_proof(proof_param, _entry_proof())
-                        continue
-                if goal.startswith("Option.elim (some ("):
-                    some_var_match = re.match(r"^Option\.elim\s+\(some\s+\(([A-Za-z_][A-Za-z0-9_']*)\)\)", goal)
-                    if some_var_match and f"_inv_hyp_{some_var_match.group(1)}" in env and f"_inv_stale_{some_var_match.group(1)}" not in env:
-                        _emit_proof(proof_param, env[f"_inv_hyp_{some_var_match.group(1)}"])
-                    elif invariant_struct_fn and invariant_struct_fn in proof_param.type:
-                        _emit_proof(proof_param, _inv_proof())
-                    else:
-                        _emit_proof(proof_param, self.expr.synthesize_call_proof_arg(proof_param.type, param_map, type_map, env))
-                elif invariant_struct_fn and invariant_struct_fn in proof_param.type:
-                    _emit_proof(proof_param, _inv_proof())
-                else:
-                    _emit_proof(proof_param, self.expr.synthesize_call_proof_arg(proof_param.type, param_map, type_map, env))
         return f"({fn} {' '.join(args)})", target_var
 
     def _try_compile_option_none_if(
@@ -4376,7 +4130,7 @@ class ImperativeCompiler:
             conj_parts.append("".join(cur_part).strip())
         is_compound_opt = len(conj_parts) > 1
         for conj_raw in conj_parts:
-            conj = self.expr._strip_outer_parens(conj_raw).strip()
+            conj = self._strip_balanced_parens(conj_raw).strip()
             field_m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_']*)\.([A-Za-z_][A-Za-z0-9_']*)\.isSome", conj)
             if field_m:
                 obj_name, fld_name = field_m.group(1), field_m.group(2)
@@ -4416,191 +4170,196 @@ class ImperativeCompiler:
             prefix: list[str] = []
             for opt_e, unwrapped, is_comp in opt_narrowings:
                 if re.search(rf"\b{re.escape(unwrapped)}\b", body_text):
-                    proof = f"(by simp only [Bool.and_eq_true] at {branch_hyp}; simp_all)" if is_comp else branch_hyp
+                    proof = "(by b2l_assert)" if is_comp else branch_hyp
                     prefix.append(f"let {unwrapped} := {opt_e}.get {proof}")
             return prefix + lines
 
-        def make_header(lean_lines: list[str], *, force_dite: bool = False) -> str:
-            if branch_hyp and (force_dite or parse_force_dite or self._branches_need_cond_proof(branch_hyp, lean_lines)):
-                return f"if {branch_hyp} : ({cond_expr}) then"
-            return f"if {cond_expr} then"
+        with self._scoped_branch_hyp(branch_hyp) as consumed_hyps:
+            def make_header(lean_lines: list[str], *, force_dite: bool = False) -> str:
+                if branch_hyp and (
+                    force_dite
+                    or parse_force_dite
+                    or self._branches_need_cond_proof(branch_hyp, lean_lines, consumed_hyps=consumed_hyps)
+                ):
+                    return f"if {branch_hyp} : ({cond_expr}) then"
+                return f"if {cond_expr} then"
 
-        def sub_ctx_for(
-            sub_stmts: list[Stmt],
-            sub_env: dict[str, str],
-            is_subblock_flag: bool,
-            *,
-            clear_end: bool | None = None,
-        ) -> _DoContext:
-            exclude_vars = do_ctx.term_vars
-            if self.effect == "parse":
-                exclude_vars = exclude_vars | frozenset(sanitize_ident(v) for v in self._find_bound_var_in_stmts(sub_stmts))
-            local_muts = self._find_do_mut_vars(
-                sub_stmts,
-                sub_env,
-                exclude_vars=exclude_vars,
-                falls_through_end=is_subblock_flag or do_ctx.in_for_loop or self.effect in ("mut-self", "mut-pos"),
-            )
-            drop_end = is_subblock_flag if clear_end is None else clear_end
-            return replace(
-                do_ctx,
-                is_subblock=is_subblock_flag,
-                end_return_vars=None if drop_end else do_ctx.end_return_vars,
-                end_subtype_proof=False if drop_end else do_ctx.end_subtype_proof,
-                scope_muts=do_ctx.scope_muts | frozenset(local_muts),
-            )
-
-        # Inside a `while` `let rec loop`, keep CPS branching whenever a branch mutates a `termination_by` var
-        # so `decreasing_by` retains exact branch equations rather than an opaque `let mut` join point.
-        if self._while_rec is not None and (branch_muts & do_ctx.term_vars):
-            then_stmts = then_body if (not rest or self._always_exits(then_body)) else (then_body + rest)
-            else_stmts = else_body if not rest else (else_body + rest)
-            then_lines = wrap_then_lines(self._compile_seq(then_stmts, then_env, do_ctx=sub_ctx_for(then_stmts, then_env, do_ctx.is_subblock)))
-            else_lines = self._compile_seq(else_stmts, else_env, do_ctx=sub_ctx_for(else_stmts, else_env, do_ctx.is_subblock))
-            is_else_if = not rest and len(else_body) == 1 and else_body[0].kind == "if"
-            return self._emit_if_else_lines(make_header(then_lines + else_lines), then_lines, else_lines, is_else_if_stmt=is_else_if)
-
-        # Inside `ParseM` `while` loops or subtype-proof joins, keep exiting `if` guards in `else` with
-        # `branchCondition :` so `decreasing_by` and `boundProof` retain negated branch hypotheses.
-        if parse_force_dite and rest and self._always_exits(then_body) and not self._always_exits(else_body) and branch_hyp:
-            then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, False, clear_end=True)))
-            else_stmts = else_body + rest
-            else_lines = self._compile_seq(else_stmts, else_env, do_ctx=sub_ctx_for(else_stmts, else_env, do_ctx.is_subblock))
-            return self._emit_if_else_lines(f"if {branch_hyp} : ({cond_expr}) then", then_lines, else_lines)
-
-        # In `ParseM`, preserve subtype bound witnesses (`boundProof`) and non-mutable value joins
-        # (e.g. dead-`none` dropped vars or `termination_by N - v` bound vars excluded from `let mut`).
-        if (
-            self.effect == "parse"
-            and rest
-            and not self._has_loop_ctrl_or_return(then_body)
-            and not self._has_loop_ctrl_or_return(else_body)
-        ):
-            if_muts = sorted(v for v in raw_branch_muts if v in env)
-            live_non_mut_vars = [
-                v
-                for v in if_muts
-                if sanitize_ident(v) not in do_ctx.active_muts
-                and (
-                    _stmts_mention_var(rest, v)
-                    or (do_ctx.loop_state_vars is not None and v in do_ctx.loop_state_vars)
-                    or (do_ctx.end_return_vars is not None and v in do_ctx.end_return_vars)
+            def sub_ctx_for(
+                sub_stmts: list[Stmt],
+                sub_env: dict[str, str],
+                is_subblock_flag: bool,
+                *,
+                clear_end: bool | None = None,
+            ) -> _DoContext:
+                exclude_vars = do_ctx.term_vars
+                if self.effect == "parse":
+                    exclude_vars = exclude_vars | frozenset(sanitize_ident(v) for v in self._find_bound_var_in_stmts(sub_stmts))
+                local_muts = self._find_do_mut_vars(
+                    sub_stmts,
+                    sub_env,
+                    exclude_vars=exclude_vars,
+                    falls_through_end=is_subblock_flag or do_ctx.in_for_loop or self.effect in ("mut-self", "mut-pos"),
                 )
-            ]
-            sub_prop: str | None = None
-            future_bounds = self._find_bound_var_in_stmts(rest)
-            for mut_idx, mut_var in enumerate(live_non_mut_vars):
-                if mut_var in future_bounds:
-                    num_muts = len(live_non_mut_vars)
-                    projection = "nextState" if num_muts == 1 else "nextState" + (".2" * mut_idx) + (".1" if mut_idx < num_muts - 1 else "")
-                    sub_prop = f"{projection} ≤ {future_bounds[mut_var]}"
-                    break
-            if sub_prop is None and self._while_bound_invariant is not None:
-                bound_var, bound_val, _ = self._while_bound_invariant
-                if self._stmt_checks_var_with_fail(stmt, bound_var):
-                    bound_var_expr = env.get(bound_var, sanitize_ident(bound_var))
-                    sub_prop = f"{bound_var_expr} < {bound_val}"
-            need_subtype = sub_prop is not None
-            if need_subtype or live_non_mut_vars:
-                join_exclude = do_ctx.term_vars | frozenset(sanitize_ident(v) for v in live_non_mut_vars)
-                def compile_join_arm(arm_body: list[Stmt], arm_env: dict[str, str]) -> list[str]:
-                    arm_muts = self._find_do_mut_vars(arm_body, arm_env, exclude_vars=join_exclude, falls_through_end=True)
-                    arm_ctx = replace(
-                        do_ctx,
-                        is_subblock=False,
-                        in_for_loop=False,
-                        end_return_vars=live_non_mut_vars,
-                        end_subtype_proof=need_subtype,
-                        scope_muts=(do_ctx.scope_muts - join_exclude) | frozenset(arm_muts),
-                    )
-                    return self._compile_seq(arm_body, arm_env, do_ctx=arm_ctx)
-                then_lines = wrap_then_lines(compile_join_arm(then_body, then_env))
-                else_lines = compile_join_arm(else_body, else_env)
-                next_env = self._invalidate_mutated_env(env, branch_muts)
-                new_names = [sanitize_ident(v) for v in live_non_mut_vars]
-                for v, next_var in zip(live_non_mut_vars, new_names):
-                    next_env[v] = next_var
-                    if v == "pointer":
-                        self._refresh_local_ptr(next_env, next_var)
-                if_header = make_header(then_lines + else_lines, force_dite=need_subtype)
-                pat = "()" if not live_non_mut_vars else (new_names[0] if len(new_names) == 1 else "(" + ", ".join(new_names) + ")")
-                if need_subtype:
-                    if not live_non_mut_vars:
-                        subtype_str = f"{{ _nextState : Unit // {sub_prop} }}"
-                    else:
-                        mut_types = [env.get(f"_ty_{v}", "") for v in live_non_mut_vars]
-                        if all(mut_type and not is_bare_type_ctor(mut_type, self.registry) for mut_type in mut_types):
-                            tuple_type = " × ".join(f"({mut_type})" if " " in mut_type else mut_type for mut_type in mut_types)
-                            subtype_str = f"{{ nextState : {tuple_type} // {sub_prop} }}"
-                        else:
-                            subtype_str = f"{{ nextState // {sub_prop} }}"
-                    header_binding = f"let ⟨{pat}, boundProof⟩ : {subtype_str} ← {if_header}"
-                else:
-                    header_binding = f"let {pat} ← {if_header}"
-                out = self._emit_if_else_lines(header_binding, then_lines, else_lines)
-                next_active = set(do_ctx.active_muts)
-                for next_var in new_names:
-                    if next_var in do_ctx.scope_muts and next_var not in next_active:
-                        out.append(f"let mut {next_var} := {next_var}")
-                        next_active.add(next_var)
-                out.extend(self._compile_seq(rest, next_env, do_ctx=replace(do_ctx, active_muts=frozenset(next_active))))
-                return out
-
-        # Dependent `if` guard whose `branchCondition` proof is referenced by `rest`:
-        # Lean 4 `do` only binds `h : ¬c` inside an explicit `else`, not after a one-armed `if`.
-        if rest and not else_body and self._always_exits(then_body) and branch_hyp:
-            else_lines_check = self._compile_seq(rest, else_env, do_ctx=sub_ctx_for(rest, else_env, do_ctx.is_subblock))
-            if self._branches_need_cond_proof(branch_hyp, else_lines_check):
-                then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, False, clear_end=True)))
-                return self._emit_if_else_lines(f"if {branch_hyp} : ({cond_expr}) then", then_lines, else_lines_check)
-
-        # Non-tail `if` in `do`: emit branches inline (updating `let mut` vars) and continue to `rest` once,
-        # keeping CPS whenever a branch mutates a live non-`let mut` outer var or tail-continues a `ParseM` `while`.
-        if rest:
-            if self._always_exits(then_body) and self._always_exits(else_body):
-                then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, False, clear_end=True)))
-                else_lines = self._compile_seq(else_body, else_env, do_ctx=sub_ctx_for(else_body, else_env, False, clear_end=True))
-                return self._emit_if_else_lines(
-                    make_header(then_lines + else_lines), then_lines, else_lines, is_else_if_stmt=(len(else_body) == 1 and else_body[0].kind == "if")
+                drop_end = is_subblock_flag if clear_end is None else clear_end
+                return replace(
+                    do_ctx,
+                    is_subblock=is_subblock_flag,
+                    end_return_vars=None if drop_end else do_ctx.end_return_vars,
+                    end_subtype_proof=False if drop_end else do_ctx.end_subtype_proof,
+                    scope_muts=do_ctx.scope_muts | frozenset(local_muts),
                 )
-            if self._has_non_mut_outer_mutation(then_body + else_body, env, do_ctx, live_rest=rest) or (
-                self.effect == "parse" and self._while_rec is not None and self._stmts_have_direct_continue(then_body + else_body)
-            ):
-                then_stmts = then_body if self._always_exits(then_body) else (then_body + rest)
-                else_stmts = else_body if self._always_exits(else_body) else (else_body + rest)
+
+            # Inside a `while` `let rec loop`, keep CPS branching whenever a branch mutates a `termination_by` var
+            # so `decreasing_by` retains exact branch equations rather than an opaque `let mut` join point.
+            if self._while_rec is not None and (branch_muts & do_ctx.term_vars):
+                then_stmts = then_body if (not rest or self._always_exits(then_body)) else (then_body + rest)
+                else_stmts = else_body if not rest else (else_body + rest)
                 then_lines = wrap_then_lines(self._compile_seq(then_stmts, then_env, do_ctx=sub_ctx_for(then_stmts, then_env, do_ctx.is_subblock)))
                 else_lines = self._compile_seq(else_stmts, else_env, do_ctx=sub_ctx_for(else_stmts, else_env, do_ctx.is_subblock))
-                return self._emit_if_else_lines(make_header(then_lines + else_lines), then_lines, else_lines)
-            then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, True)))
-            else_lines_opt: list[str] | None = (
-                self._compile_seq(else_body, else_env, do_ctx=sub_ctx_for(else_body, else_env, True)) if else_body else None
-            )
-            is_else_if = bool(else_body) and len(else_body) == 1 and else_body[0].kind == "if"
-            out = self._emit_if_else_lines(make_header(then_lines + (else_lines_opt or [])), then_lines, else_lines_opt, is_else_if_stmt=is_else_if)
-            rest_env = self._invalidate_mutated_env(env, branch_muts)
-            if not else_body and self._always_exits(then_body):
-                for env_key, env_val in else_env.items():
-                    if env_key.startswith("_narrowed_vt_"):
-                        rest_env[env_key] = env_val
-            out.extend(self._compile_seq(rest, rest_env, do_ctx=do_ctx))
-            return out
+                is_else_if = not rest and len(else_body) == 1 and else_body[0].kind == "if"
+                return self._emit_if_else_lines(make_header(then_lines + else_lines), then_lines, else_lines, is_else_if_stmt=is_else_if)
 
-        # Tail `if` in `do`:
-        if (
-            not else_body
-            and (do_ctx.is_subblock or do_ctx.in_for_loop or not self._always_exits(then_body))
-            and not self._has_non_mut_outer_mutation(then_body, env, do_ctx, live_rest=[])
-        ):
-            then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, True)))
-            out = self._emit_if_else_lines(make_header(then_lines), then_lines, None)
-            if not (do_ctx.is_subblock or do_ctx.in_for_loop) or do_ctx.end_return_vars is not None:
-                out.extend(self._compile_seq([], self._invalidate_mutated_env(env, branch_muts), do_ctx=do_ctx))
-            return out
-        then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, do_ctx.is_subblock)))
-        else_lines = self._compile_seq(else_body, else_env, do_ctx=sub_ctx_for(else_body, else_env, do_ctx.is_subblock))
-        return self._emit_if_else_lines(
-            make_header(then_lines + else_lines), then_lines, else_lines, is_else_if_stmt=(len(else_body) == 1 and else_body[0].kind == "if")
-        )
+            # Inside `ParseM` `while` loops or subtype-proof joins, keep exiting `if` guards in `else` with
+            # `branchCondition :` so `decreasing_by` and `boundProof` retain negated branch hypotheses.
+            if parse_force_dite and rest and self._always_exits(then_body) and not self._always_exits(else_body) and branch_hyp:
+                then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, False, clear_end=True)))
+                else_stmts = else_body + rest
+                else_lines = self._compile_seq(else_stmts, else_env, do_ctx=sub_ctx_for(else_stmts, else_env, do_ctx.is_subblock))
+                return self._emit_if_else_lines(f"if {branch_hyp} : ({cond_expr}) then", then_lines, else_lines)
+
+            # In `ParseM`, preserve subtype bound witnesses (`boundProof`) and non-mutable value joins
+            # (e.g. dead-`none` dropped vars or `termination_by N - v` bound vars excluded from `let mut`).
+            if (
+                self.effect == "parse"
+                and rest
+                and not self._has_loop_ctrl_or_return(then_body)
+                and not self._has_loop_ctrl_or_return(else_body)
+            ):
+                if_muts = sorted(v for v in raw_branch_muts if v in env)
+                live_non_mut_vars = [
+                    v
+                    for v in if_muts
+                    if sanitize_ident(v) not in do_ctx.active_muts
+                    and (
+                        _stmts_mention_var(rest, v)
+                        or (do_ctx.loop_state_vars is not None and v in do_ctx.loop_state_vars)
+                        or (do_ctx.end_return_vars is not None and v in do_ctx.end_return_vars)
+                    )
+                ]
+                sub_prop: str | None = None
+                future_bounds = self._find_bound_var_in_stmts(rest)
+                for mut_idx, mut_var in enumerate(live_non_mut_vars):
+                    if mut_var in future_bounds:
+                        num_muts = len(live_non_mut_vars)
+                        projection = "nextState" if num_muts == 1 else "nextState" + (".2" * mut_idx) + (".1" if mut_idx < num_muts - 1 else "")
+                        sub_prop = f"{projection} ≤ {future_bounds[mut_var]}"
+                        break
+                if sub_prop is None and self._while_bound_invariant is not None:
+                    bound_var, bound_val, _ = self._while_bound_invariant
+                    if self._stmt_checks_var_with_fail(stmt, bound_var):
+                        bound_var_expr = env.get(bound_var, sanitize_ident(bound_var))
+                        sub_prop = f"{bound_var_expr} < {bound_val}"
+                need_subtype = sub_prop is not None
+                if need_subtype or live_non_mut_vars:
+                    join_exclude = do_ctx.term_vars | frozenset(sanitize_ident(v) for v in live_non_mut_vars)
+                    def compile_join_arm(arm_body: list[Stmt], arm_env: dict[str, str]) -> list[str]:
+                        arm_muts = self._find_do_mut_vars(arm_body, arm_env, exclude_vars=join_exclude, falls_through_end=True)
+                        arm_ctx = replace(
+                            do_ctx,
+                            is_subblock=False,
+                            in_for_loop=False,
+                            end_return_vars=live_non_mut_vars,
+                            end_subtype_proof=need_subtype,
+                            scope_muts=(do_ctx.scope_muts - join_exclude) | frozenset(arm_muts),
+                        )
+                        return self._compile_seq(arm_body, arm_env, do_ctx=arm_ctx)
+                    then_lines = wrap_then_lines(compile_join_arm(then_body, then_env))
+                    else_lines = compile_join_arm(else_body, else_env)
+                    next_env = self._invalidate_mutated_env(env, branch_muts)
+                    new_names = [sanitize_ident(v) for v in live_non_mut_vars]
+                    for v, next_var in zip(live_non_mut_vars, new_names):
+                        next_env[v] = next_var
+                        if v == "pointer":
+                            self._refresh_local_ptr(next_env, next_var)
+                    if_header = make_header(then_lines + else_lines, force_dite=need_subtype)
+                    pat = "()" if not live_non_mut_vars else (new_names[0] if len(new_names) == 1 else "(" + ", ".join(new_names) + ")")
+                    if need_subtype:
+                        if not live_non_mut_vars:
+                            subtype_str = f"{{ _nextState : Unit // {sub_prop} }}"
+                        else:
+                            mut_types = [env.get(f"_ty_{v}", "") for v in live_non_mut_vars]
+                            if all(mut_type and not is_bare_type_ctor(mut_type, self.registry) for mut_type in mut_types):
+                                tuple_type = " × ".join(f"({mut_type})" if " " in mut_type else mut_type for mut_type in mut_types)
+                                subtype_str = f"{{ nextState : {tuple_type} // {sub_prop} }}"
+                            else:
+                                subtype_str = f"{{ nextState // {sub_prop} }}"
+                        header_binding = f"let ⟨{pat}, boundProof⟩ : {subtype_str} ← {if_header}"
+                    else:
+                        header_binding = f"let {pat} ← {if_header}"
+                    out = self._emit_if_else_lines(header_binding, then_lines, else_lines)
+                    next_active = set(do_ctx.active_muts)
+                    for next_var in new_names:
+                        if next_var in do_ctx.scope_muts and next_var not in next_active:
+                            out.append(f"let mut {next_var} := {next_var}")
+                            next_active.add(next_var)
+                    out.extend(self._compile_seq(rest, next_env, do_ctx=replace(do_ctx, active_muts=frozenset(next_active))))
+                    return out
+
+            # Dependent `if` guard whose `branchCondition` proof is referenced by `rest`:
+            # Lean 4 `do` only binds `h : ¬c` inside an explicit `else`, not after a one-armed `if`.
+            if rest and not else_body and self._always_exits(then_body) and branch_hyp:
+                else_lines_check = self._compile_seq(rest, else_env, do_ctx=sub_ctx_for(rest, else_env, do_ctx.is_subblock))
+                if self._branches_need_cond_proof(branch_hyp, else_lines_check, consumed_hyps=consumed_hyps):
+                    then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, False, clear_end=True)))
+                    return self._emit_if_else_lines(f"if {branch_hyp} : ({cond_expr}) then", then_lines, else_lines_check)
+
+            # Non-tail `if` in `do`: emit branches inline (updating `let mut` vars) and continue to `rest` once,
+            # keeping CPS whenever a branch mutates a live non-`let mut` outer var or tail-continues a `ParseM` `while`.
+            if rest:
+                if self._always_exits(then_body) and self._always_exits(else_body):
+                    then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, False, clear_end=True)))
+                    else_lines = self._compile_seq(else_body, else_env, do_ctx=sub_ctx_for(else_body, else_env, False, clear_end=True))
+                    return self._emit_if_else_lines(
+                        make_header(then_lines + else_lines), then_lines, else_lines, is_else_if_stmt=(len(else_body) == 1 and else_body[0].kind == "if")
+                    )
+                if self._has_non_mut_outer_mutation(then_body + else_body, env, do_ctx, live_rest=rest) or (
+                    self.effect == "parse" and self._while_rec is not None and self._stmts_have_direct_continue(then_body + else_body)
+                ):
+                    then_stmts = then_body if self._always_exits(then_body) else (then_body + rest)
+                    else_stmts = else_body if self._always_exits(else_body) else (else_body + rest)
+                    then_lines = wrap_then_lines(self._compile_seq(then_stmts, then_env, do_ctx=sub_ctx_for(then_stmts, then_env, do_ctx.is_subblock)))
+                    else_lines = self._compile_seq(else_stmts, else_env, do_ctx=sub_ctx_for(else_stmts, else_env, do_ctx.is_subblock))
+                    return self._emit_if_else_lines(make_header(then_lines + else_lines), then_lines, else_lines)
+                then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, True)))
+                else_lines_opt: list[str] | None = (
+                    self._compile_seq(else_body, else_env, do_ctx=sub_ctx_for(else_body, else_env, True)) if else_body else None
+                )
+                is_else_if = bool(else_body) and len(else_body) == 1 and else_body[0].kind == "if"
+                out = self._emit_if_else_lines(make_header(then_lines + (else_lines_opt or [])), then_lines, else_lines_opt, is_else_if_stmt=is_else_if)
+                rest_env = self._invalidate_mutated_env(env, branch_muts)
+                if not else_body and self._always_exits(then_body):
+                    for env_key, env_val in else_env.items():
+                        if env_key.startswith("_narrowed_vt_"):
+                            rest_env[env_key] = env_val
+                out.extend(self._compile_seq(rest, rest_env, do_ctx=do_ctx))
+                return out
+
+            # Tail `if` in `do`:
+            if (
+                not else_body
+                and (do_ctx.is_subblock or do_ctx.in_for_loop or not self._always_exits(then_body))
+                and not self._has_non_mut_outer_mutation(then_body, env, do_ctx, live_rest=[])
+            ):
+                then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, True)))
+                out = self._emit_if_else_lines(make_header(then_lines), then_lines, None)
+                if not (do_ctx.is_subblock or do_ctx.in_for_loop) or do_ctx.end_return_vars is not None:
+                    out.extend(self._compile_seq([], self._invalidate_mutated_env(env, branch_muts), do_ctx=do_ctx))
+                return out
+            then_lines = wrap_then_lines(self._compile_seq(then_body, then_env, do_ctx=sub_ctx_for(then_body, then_env, do_ctx.is_subblock)))
+            else_lines = self._compile_seq(else_body, else_env, do_ctx=sub_ctx_for(else_body, else_env, do_ctx.is_subblock))
+            return self._emit_if_else_lines(
+                make_header(then_lines + else_lines), then_lines, else_lines, is_else_if_stmt=(len(else_body) == 1 and else_body[0].kind == "if")
+            )
 
     def _compile_switch_dt_cond(
         self,
@@ -5419,7 +5178,7 @@ class ImperativeCompiler:
                 bound_val = int(term["bound"])
                 if f"{bound_var_name} < {bound_val}" not in cond_expr:
                     hyp_name = "boundProof"
-                    param_binders.append(f"({hyp_name} : {bound_var_name} ≤ {bound_val})")
+                    param_binders.append(f"({hyp_name} : {bound_var_name} ≤ {bound_val} := by b2l_bound)")
                     bound_invariant = (term["var"], bound_val, hyp_name)
             if term["kind"] == "remaining_cps" and "_local_ptr_cs" in body_env and "pointer" in body_env:
                 chars_len_target = body_env.get("_local_ptr_cs_expr") or body_env["_local_ptr_cs"]
@@ -5427,8 +5186,7 @@ class ImperativeCompiler:
                 term_expr = f"((List.length {chars_len_target} : Int) - {pointer_lean}).toNat"
                 local_ptr_guard = f"0 ≤ {pointer_lean} ∧ {pointer_lean} < (List.length {chars_len_target} : Int)"
             else:
-                term_expr, _ = self._format_termination(term, body_env, line)
-            decreasing_tactic = "all_goals ((try simp_all +zetaDelta); try omega)"
+                term_expr = self._format_termination(term, body_env, line)
         else:
             # Check if this `While` loop is preceded AND ended by the same `collect_while_skip` call (invariant threading)
             last_skip = _last_mut_pos_skip_in_stmts(body)
@@ -5444,12 +5202,7 @@ class ImperativeCompiler:
                     )
                     skip_invariant = (last_pred, seq_list_expr, last_pos, invariant_name)
                     init_skip_proof = f"(fun inBounds => Bikeshed2Lean.collectWhile_stop ({last_pred}) {seq_list_expr} {pre_pos_expr} inBounds)"
-            term_expr, decreasing_tactic = self._format_termination(
-                term,
-                body_env,
-                line,
-                uses_mut_pos=_stmts_call_mut_pos(body, self.registry),
-            )
+            term_expr = self._format_termination(term, body_env, line)
 
         term_var_set: set[str] = {
             sanitize_ident(v) for v in mut_vars if re.search(rf"\b{re.escape(sanitize_ident(v))}\b", term_expr)
@@ -5525,12 +5278,10 @@ class ImperativeCompiler:
                 cond_block = [f"if _pointerProof : ({local_ptr_guard}) then", *("  " + lean_line for lean_line in cond_block), "else", f"  {base_ret}"]
             out.extend("  " + lean_line for lean_line in cond_block)
         out.append(f"termination_by {term_expr}")
-        out.append(f"decreasing_by {decreasing_tactic}")
+        out.append("decreasing_by b2l_decreases")
 
         init_args = " ".join(env.get(v, sanitize_ident(v)) for v in mut_vars)
-        if is_parse and bound_invariant is not None:
-            init_args += " (by (try simp_all +zetaDelta); try omega)"
-        elif init_skip_proof is not None:
+        if not is_parse and init_skip_proof is not None:
             init_args += " " + init_skip_proof
         if is_parse and not use_outcome:
             ok_pat, post_assigns, next_env = self._build_loop_ok_pat(mut_vars, rest, env, do_ctx=do_ctx, refresh_ptr=True)
@@ -5556,16 +5307,13 @@ class ImperativeCompiler:
         term: dict[str, Any],
         env: dict[str, str],
         line: int,
-        *,
-        uses_mut_pos: bool = False,
-    ) -> tuple[str, str]:
+    ) -> str:
         term_kind = term["kind"]
-        tactic = "all_goals (try simp_all; try omega)"
         if term_kind in ("remaining_bytes", "remaining_items"):
             seq = env.get(term["seq"], sanitize_ident(term["seq"]))
             # Find index variable in env (`i`, `position`, `idx`, `pointer`)
             idx_v = next((env[k] for k in ("position", "i", "idx", "pointer") if k in env), "i")
-            return f"{seq}.length - {idx_v}", tactic
+            return f"{seq}.length - {idx_v}"
         if term_kind == "remaining_cps":
             seq = env.get(term["seq"], sanitize_ident(term["seq"]))
             seq_type = env.get(f"_ty_{term['seq']}", "")
@@ -5575,17 +5323,16 @@ class ImperativeCompiler:
                 else f"{seq}.length"
             )
             idx_v = next((env[k] for k in ("position", "i", "idx", "pointer") if k in env), "position")
-            collect_while_tactic = "all_goals (try dsimp +zetaDelta at *; try omega)" if uses_mut_pos else tactic
-            return f"{len_expr} - {idx_v}", collect_while_tactic
+            return f"{len_expr} - {idx_v}"
         if term_kind == "remaining_cus":
             seq = env.get(term["seq"], sanitize_ident(term["seq"]))
             seq_type = env.get(f"_ty_{term['seq']}", "")
             len_expr = f"(Bikeshed2Lean.utf16CodeUnits {seq}).length" if seq_type == "String" else f"{seq}.length"
             idx_v = next((env[k] for k in ("i", "position", "idx") if k in env), "i")
-            return f"{len_expr} - {idx_v}", tactic
+            return f"{len_expr} - {idx_v}"
         if term_kind == "sub":
             v = env.get(term["var"], sanitize_ident(term["var"]))
-            return f"{term['bound']} - {v}", tactic
+            return f"{term['bound']} - {v}"
         if term_kind == "len_sub":
             seq = env.get(term["seq"], sanitize_ident(term["seq"]))
             seq_type = env.get(f"_ty_{term['seq']}", "")
@@ -5596,32 +5343,25 @@ class ImperativeCompiler:
                 len_symbol = self.registry.resolve_token(len_ref, line, required=False)
                 if len_symbol is not None and len_symbol.kind in ("algorithm", "alias", "lookup-table"):
                     fn_name = self.expr._function_name_for(len_symbol)
-                    return f"({fn_name} {seq}{extra}) - {v}", tactic
+                    return f"({fn_name} {seq}{extra}) - {v}"
             len_expr = f"(Bikeshed2Lean.utf16CodeUnits {seq}).length" if seq_type == "String" else f"{seq}.length"
-            return f"{len_expr}{extra} - {v}", tactic
+            return f"{len_expr}{extra} - {v}"
         if term_kind == "consumer":
             queue_expr = env.get(term["queue"], sanitize_ident(term["queue"]))
             opt = env.get(term["opt"], sanitize_ident(term["opt"])) if term.get("opt") and term["opt"] in env else None
-            measure = f"{queue_expr}.length + (if {opt}.isSome then 1 else 0)" if opt else f"{queue_expr}.length"
-            return (
-                measure,
-                "all_goals (try simp_all +zetaDelta [Option.isSome_iff_ne_none]; try (split <;> simp_all); try omega)",
-            )
+            return f"{queue_expr}.length + (if {opt}.isSome then 1 else 0)" if opt else f"{queue_expr}.length"
         if term_kind == "linked_measure":
             ref_tok: Tok = term["ref"]
             ref_sym = self.registry.resolve_token(ref_tok, line, required=True)
             assert ref_sym is not None
             fn_name = self.expr._function_name_for(ref_sym)
             arg_exprs = [env.get(arg_v, sanitize_ident(arg_v)) for arg_v in term.get("args", [])]
-            return (
-                f"{fn_name} {' '.join(arg_exprs)}".strip(),
-                "all_goals (try simp_all +zetaDelta; try omega)",
-            )
+            return f"{fn_name} {' '.join(arg_exprs)}".strip()
         if term_kind == "var":
             v = env.get(term["var"], sanitize_ident(term["var"]))
             if env.get(f"_ty_{term['var']}") == "Int" or env.get(f"_ty_{v}") == "Int":
-                return f"{v}.toNat", tactic
-            return v, tactic
+                return f"{v}.toNat"
+            return v
         raise CompileError(f"Unsupported termination measure kind {term_kind!r}", source=self.source, line=line)
 
     # --- Shared Control-Flow & ParseM Helpers ---
@@ -5942,31 +5682,22 @@ class ImperativeCompiler:
             if ckind == "eq":
                 proofs.append("rfl")
             elif ckind == "refined":
-                proofs.append(env.get(f"_refined_hyp_{cur_env_expr}.{case_field}", "(by simp_all +zetaDelta)"))
+                proofs.append(env.get(f"_refined_hyp_{cur_env_expr}.{case_field}", "(by b2l_assert)"))
             elif ckind == "guard_set":
                 if is_then_branch:
                     proofs.append("Or.inl rfl")
                 elif dite_hyp:
                     proofs.append(f"Or.inr {dite_hyp}")
                 else:
-                    proofs.append("(by simp_all +zetaDelta)")
+                    proofs.append("(by b2l_assert)")
             elif ckind == "sum_pred":
                 hyp = env.get(f"_sum_pred_hyp_{cur_env_expr}.{case_field}")
                 if hyp:
                     proofs.append(hyp)
                 else:
-                    pred_fn_str = cmeta[0] if isinstance(cmeta, tuple) and cmeta else ""
-                    if pred_fn_str:
-                        proofs.append(
-                            f"(by first | (simp_all +zetaDelta; done) "
-                            f"| (simp_all +zetaDelta [{pred_fn_str}]; done) "
-                            f"| (dsimp only [{cur_env_expr}, {pred_fn_str}]; (try clear {cur_env_expr}); "
-                            f"split <;> (first | (simp_all; done) | (exfalso; simp_all; done) | (exfalso; simp_all [{pred_fn_str}]; done) | (simp_all [{pred_fn_str}]; done) | (simp_all +zetaDelta [{pred_fn_str}]; done))))"
-                        )
-                    else:
-                        proofs.append("(by simp_all +zetaDelta)")
+                    proofs.append("(by b2l_assert)")
             else:
-                proofs.append("(by simp_all +zetaDelta)")
+                proofs.append("(by b2l_assert)")
         if len(proofs) == 1:
             return f"pure ⟨{cur_env_expr}, {proofs[0]}⟩"
         return f"pure ⟨{cur_env_expr}, ⟨{', '.join(proofs)}⟩⟩"
@@ -6284,7 +6015,7 @@ class ImperativeCompiler:
                     if not active_var:
                         active_var = other_ctor.ctor if val_type == "Char" else list_ctor.ctor
                     h_s = "caseProof"
-                    impossible_proof = self.expr.impossible_sum_branch_proof(sum_symbol, cur_field, env)
+                    impossible_proof = "False.elim (by b2l_impossible)"
                     if active_var == list_ctor.ctor:
                         list_pay = list_ctor.payload_type or ""
                         elem_type = list_pay[5:].strip() if list_pay.startswith("List ") else ""
@@ -6387,21 +6118,12 @@ class ImperativeCompiler:
                 return_type = env.get(f"_refined_ty_{cur_env_expr}.{env_field_name}", "")
                 ref_symbol = self.registry.find_refined_type(return_type) if return_type else None
                 if old_h and ref_symbol is not None and field_type == "String":
-                    outer_simps, _ = _refinement_simp_items(self.registry, [self.registry.ref_for_lean(ref_symbol)])
+                    self.expr._record_consumed_branch_hyps(old_h)
+                    if f"_char_excl_hyp_{val_expr}" in env:
+                        self.expr._record_consumed_branch_hyps(env[f"_char_excl_hyp_{val_expr}"])
                     h_new = f"{env_field_name}Valid"
                     pred_fn = self.registry.ref_for_lean(ref_symbol)
-                    lines.extend(
-                        [
-                            f"have {h_new} : {pred_fn} {new_env_expr}.{env_field_name} = true := by",
-                            f"  have prevValid := {old_h}",
-                            f"  dsimp only [{new_env_expr}]",
-                            f"  simp only [{', '.join(outer_simps)}, String.toList_ofList, List.all_eq_true] at prevValid ⊢",
-                            "  intro char charMem",
-                            "  rcases Bikeshed2Lean.mem_replaceAt _ _ _ charMem with inOrig | rfl",
-                            "  · exact prevValid char inOrig",
-                            "  · decide",
-                        ]
-                    )
+                    lines.append(f"have {h_new} : {pred_fn} {new_env_expr}.{env_field_name} = true := by b2l_refine")
                     updated_env[f"_refined_hyp_{new_env_expr}.{env_field_name}"] = h_new
                     updated_env[f"_refined_ty_{new_env_expr}.{env_field_name}"] = return_type
             else:
@@ -6424,9 +6146,7 @@ class ImperativeCompiler:
                         for param in symbol.params
                         if not param.implicit and not param.instance and not is_proof_param(param) and param.name not in context_names_c
                     ]
-                    proof_params = [param for param in symbol.params if not param.implicit and not param.instance and is_proof_param(param)]
                     direct_mut_args: list[str] | None = None
-                    pre_proof_lines: list[str] = []
                     if (
                         ssa
                         and len(value_params) == 1
@@ -6434,21 +6154,10 @@ class ImperativeCompiler:
                         and struct_field_type.split(".")[-1] == value_params[0].type.split(".")[-1]
                     ):
                         # Pass the struct receiver `{cur_e}.{fld}` directly (prose like `Shorten u's path` still targets `u`).
-                        # Bind proof arguments BEFORE `let {new_e}` so `preserves_lemma` reuses them without duplicating proofs.
                         recv = f"{cur_env_expr}.{env_field_name}"
                         direct_mut_args = [env[context_param.name] for context_param in symbol.context_params if context_param.name in env]
                         direct_mut_args.append(recv)
-                        for idx_pp, proof_param in enumerate(proof_params):
-                            prf_expr = self.expr.synthesize_call_proof_arg(
-                                proof_param.type,
-                                {value_params[0].name: recv},
-                                {value_params[0].name: struct_field_type},
-                                env,
-                            )
-                            pp_goal = re.sub(rf"\b{re.escape(value_params[0].name)}\b", recv, proof_param.type)
-                            h_arg = "argProof" if len(proof_params) == 1 else f"argProof{idx_pp + 1}"
-                            pre_proof_lines.append(f"have {h_arg} : {pp_goal} := {prf_expr}")
-                            direct_mut_args.append(h_arg)
+                        direct_mut_args.extend(self.expr._explicit_proof_args(symbol))
                         call_expr = f"({self.expr._function_name_for(symbol)} {' '.join(direct_mut_args)})"
                     else:
                         call_expr = self.expr.compile_expr(tokens, env, line)
@@ -6467,7 +6176,7 @@ class ImperativeCompiler:
                             if direct_mut_args is not None:
                                 prf_rhs = f"{lem_name} {' '.join(direct_mut_args)}"
                             else:
-                                prf_rhs = f"{lem_name} {cur_env_expr}.{env_field_name} (by first | (simp_all +zetaDelta; done) | (simp_all +zetaDelta [{pred_fn}]; done))"
+                                prf_rhs = f"{lem_name} {cur_env_expr}.{env_field_name}"
                             pres_stmt = f"have {h_pres} : {pred_fn} {call_expr} = {want_val} := {prf_rhs}"
                             pres_anon = f"have : {pred_fn} {call_expr} = {want_val} := {prf_rhs}"
                             updated_env[f"_sum_pred_hyp_{new_env_expr}.{env_field_name}"] = h_pres
@@ -6478,12 +6187,12 @@ class ImperativeCompiler:
                                 updated_env[f"_sum_variant_{new_env_expr}.{tail}"] = hyp_val
                         tail_lines = finish_tail(updated_env, cur_dirty)
                         tail_text = "\n".join(tail_lines)
-                        lines = list(pre_proof_lines)
+                        lines = []
                         # Emit preservation proof BEFORE shadowing `env`, only if the tail uses it (explicitly or via a tactic).
                         if pres_stmt is not None and h_pres is not None:
                             if re.search(rf"\b{re.escape(h_pres)}\b", tail_text):
                                 lines.append(pres_stmt)
-                            elif pres_anon is not None and re.search(r"\b(?:by|simp_all|omega|decide|False\.elim)\b", tail_text):
+                            elif pres_anon is not None and body_uses_ambient_tactics(tail_text, self.registry):
                                 lines.append(pres_anon)
                         lines.append(f"let {new_env_expr} := {{ {cur_env_expr} with {env_field_name} := {call_expr} }}")
                         lines.append(f"Bikeshed2Lean.setEnv {new_env_expr}")
@@ -6625,16 +6334,13 @@ class ImperativeCompiler:
                     join_have_lines: list[str] = []
                     join_hyp = "joinProof" if clauses else ""
                     if clauses:
-                        join_props_acc: list[str] = [updated_env.get("_active_join_props", "")] if updated_env.get("_active_join_props") else []
-                        for index_clause, (cprop, ckind, case_field, cmeta) in enumerate(clauses):
+                        for index_clause, (_, ckind, case_field, cmeta) in enumerate(clauses):
                             if len(clauses) == 1:
                                 projection = join_hyp
                             elif index_clause == len(clauses) - 1:
                                 projection = join_hyp + (".2" * index_clause)
                             else:
                                 projection = join_hyp + (".2" * index_clause) + ".1"
-                            inst_prop = re.sub(r"\bnextEnv\b", new_env_expr, cprop)
-                            join_props_acc.append(inst_prop)
                             # Omit explicit type annotations on unpacked join proofs so Lean infers `new_env.f = old_env.f` under shadowing.
                             if ckind == "refined":
                                 case_hyp = f"{case_field}Valid"
@@ -6648,15 +6354,19 @@ class ImperativeCompiler:
                                 updated_env[f"_sum_pred_fn_{new_env_expr}.{case_field}"] = f"{cmeta[0]}={cmeta[1]}"
                             else:
                                 join_have_lines.append(f"have := {projection}")
-                        updated_env["_active_join_props"] = " ; ".join(join_props_acc)
                     tail_lines = finish_tail(updated_env, False)
                     tail_text = "\n".join(tail_lines)
                     tail_uses_new_expr = bool(re.search(rf"\b{re.escape(new_env_expr)}\b", tail_text))
                     if not tail_uses_new_expr and not end_return_env:
                         # Tail does not reference `env`: emit a plain `Unit`-returning `if` (no unused `env` binding or join subtype).
-                        t_lines_u = self._compile_step_seq(then_body, then_env, env_dirty=False)
-                        e_lines_u = self._compile_step_seq(else_body, else_env, env_dirty=False)
-                        if_hdr_u = f"if {branch_hyp} : ({cond_expr}) then do" if self._branches_need_cond_proof(branch_hyp, t_lines_u + e_lines_u) else f"if ({cond_expr}) then do"
+                        with self._scoped_branch_hyp(branch_hyp) as consumed_hyps:
+                            t_lines_u = self._compile_step_seq(then_body, then_env, env_dirty=False)
+                            e_lines_u = self._compile_step_seq(else_body, else_env, env_dirty=False)
+                            if_hdr_u = (
+                                f"if {branch_hyp} : ({cond_expr}) then do"
+                                if self._branches_need_cond_proof(branch_hyp, t_lines_u + e_lines_u, consumed_hyps=consumed_hyps)
+                                else f"if ({cond_expr}) then do"
+                            )
                         lines.append(if_hdr_u)
                         lines.extend("  " + lean_line for lean_line in t_lines_u)
                         lines.append("else do")
@@ -6665,7 +6375,7 @@ class ImperativeCompiler:
                         return lines
                     # Prune or anonymize unpacked join proofs unused by `tail_lines` so `linter.unusedVariables` never fires.
                     if join_have_lines:
-                        tail_has_tactics = any(token in tail_text for token in ("False.elim", "simp_all", "by ", ":= by"))
+                        tail_has_tactics = body_uses_ambient_tactics(tail_text, self.registry)
                         pruned_join: list[str] = []
                         for jln in join_have_lines:
                             jh_match = re.match(r"^have\s+([A-Za-z_][A-Za-z0-9_']*)\s*:=\s*(.+)$", jln)
@@ -6681,25 +6391,30 @@ class ImperativeCompiler:
                         if not join_have_lines:
                             clauses = []
                             join_hyp = ""
-                    then_lines = self._compile_step_seq(
-                        then_body,
-                        then_env,
-                        env_dirty=False,
-                        end_return_env=True,
-                        end_env_clauses=clauses,
-                        branch_is_then=True,
-                        branch_dite_hyp=branch_hyp,
-                    )
-                    else_lines = self._compile_step_seq(
-                        else_body,
-                        else_env,
-                        env_dirty=False,
-                        end_return_env=True,
-                        end_env_clauses=clauses,
-                        branch_is_then=False,
-                        branch_dite_hyp=branch_hyp,
-                    )
-                    join_if_header = f"if {branch_hyp} : ({cond_expr}) then do" if self._branches_need_cond_proof(branch_hyp, then_lines + else_lines) else f"if ({cond_expr}) then do"
+                    with self._scoped_branch_hyp(branch_hyp) as consumed_hyps:
+                        then_lines = self._compile_step_seq(
+                            then_body,
+                            then_env,
+                            env_dirty=False,
+                            end_return_env=True,
+                            end_env_clauses=clauses,
+                            branch_is_then=True,
+                            branch_dite_hyp=branch_hyp,
+                        )
+                        else_lines = self._compile_step_seq(
+                            else_body,
+                            else_env,
+                            env_dirty=False,
+                            end_return_env=True,
+                            end_env_clauses=clauses,
+                            branch_is_then=False,
+                            branch_dite_hyp=branch_hyp,
+                        )
+                        join_if_header = (
+                            f"if {branch_hyp} : ({cond_expr}) then do"
+                            if self._branches_need_cond_proof(branch_hyp, then_lines + else_lines, consumed_hyps=consumed_hyps)
+                            else f"if ({cond_expr}) then do"
+                        )
                     if clauses:
                         prop_str = " ∧ ".join(clause[0] for clause in clauses)
                         env_type_suffix = f" : {self.env_type_name}" if self.env_type_name else ""
@@ -6724,37 +6439,46 @@ class ImperativeCompiler:
             if dite_info:
                 self._apply_dite_branches(dite_info, branch_hyp, then_env, else_env)
 
-            if rest and not self._in_step_foreach:
-                then_lines = self._compile_step_seq(then_body, then_env, env_dirty=cur_dirty)
-                else_lines = self._compile_step_seq(else_body, else_env, env_dirty=cur_dirty)
-                if_header = f"if {branch_hyp} : ({cond_expr}) then do" if (branch_hyp and self._branches_need_cond_proof(branch_hyp, then_lines + else_lines)) else (f"if ({cond_expr}) then do" if ssa else f"if {cond_expr} then do")
-                lines.append(if_header)
-                lines.extend("  " + lean_line for lean_line in then_lines)
-                lines.append("else do")
-                lines.extend("  " + lean_line for lean_line in else_lines)
-                after_dirty = cur_dirty or self._stmts_mutate_env(then_body) or self._stmts_mutate_env(else_body)
-                lines.extend(finish_tail(env, after_dirty))
-                return lines
+            with self._scoped_branch_hyp(branch_hyp) as consumed_hyps:
+                if rest and not self._in_step_foreach:
+                    then_lines = self._compile_step_seq(then_body, then_env, env_dirty=cur_dirty)
+                    else_lines = self._compile_step_seq(else_body, else_env, env_dirty=cur_dirty)
+                    if_header = (
+                        f"if {branch_hyp} : ({cond_expr}) then do"
+                        if (branch_hyp and self._branches_need_cond_proof(branch_hyp, then_lines + else_lines, consumed_hyps=consumed_hyps))
+                        else (f"if ({cond_expr}) then do" if ssa else f"if {cond_expr} then do")
+                    )
+                    lines.append(if_header)
+                    lines.extend("  " + lean_line for lean_line in then_lines)
+                    lines.append("else do")
+                    lines.extend("  " + lean_line for lean_line in else_lines)
+                    after_dirty = cur_dirty or self._stmts_mutate_env(then_body) or self._stmts_mutate_env(else_body)
+                    lines.extend(finish_tail(env, after_dirty))
+                    return lines
 
-            then_lines = self._compile_step_seq(
-                then_body,
-                then_env,
-                env_dirty=cur_dirty,
-                end_return_env=end_return_env,
-                end_env_clauses=end_env_clauses,
-                branch_is_then=branch_is_then,
-                branch_dite_hyp=branch_dite_hyp,
-            )
-            else_lines = self._compile_step_seq(
-                else_body,
-                else_env,
-                env_dirty=cur_dirty,
-                end_return_env=end_return_env,
-                end_env_clauses=end_env_clauses,
-                branch_is_then=branch_is_then,
-                branch_dite_hyp=branch_dite_hyp,
-            )
-            if_header = f"if {branch_hyp} : ({cond_expr}) then do" if (branch_hyp and self._branches_need_cond_proof(branch_hyp, then_lines + else_lines)) else (f"if ({cond_expr}) then do" if ssa else f"if {cond_expr} then do")
+                then_lines = self._compile_step_seq(
+                    then_body,
+                    then_env,
+                    env_dirty=cur_dirty,
+                    end_return_env=end_return_env,
+                    end_env_clauses=end_env_clauses,
+                    branch_is_then=branch_is_then,
+                    branch_dite_hyp=branch_dite_hyp,
+                )
+                else_lines = self._compile_step_seq(
+                    else_body,
+                    else_env,
+                    env_dirty=cur_dirty,
+                    end_return_env=end_return_env,
+                    end_env_clauses=end_env_clauses,
+                    branch_is_then=branch_is_then,
+                    branch_dite_hyp=branch_dite_hyp,
+                )
+                if_header = (
+                    f"if {branch_hyp} : ({cond_expr}) then do"
+                    if (branch_hyp and self._branches_need_cond_proof(branch_hyp, then_lines + else_lines, consumed_hyps=consumed_hyps))
+                    else (f"if ({cond_expr}) then do" if ssa else f"if {cond_expr} then do")
+                )
             lines.append(if_header)
             lines.extend("  " + lean_line for lean_line in then_lines)
             lines.append("else do")
@@ -6790,7 +6514,7 @@ def _compile_driver_pre_stmts(
         if v == "_pre_errors":
             return "initErrors"
         sanitized = sanitize_ident(v)
-        # Keep `Option` input params unshadowed so `h_init` (`cases <param>`) and invariant bundles still see the `Option`.
+        # Keep `Option` input params unshadowed so `b2l_sm_init` (`cases <param>`) and invariant bundles still see the `Option`.
         if v in opt_init_params:
             return f"resolved{sanitized[0].upper()}{sanitized[1:]}"
         return sanitized
@@ -6876,7 +6600,7 @@ def _compile_driver_pre_stmts(
                     lines.append(f"    {else_env[tracked[0]]}")
                     cur_env[tracked[0]] = new_names[0]
                 else:
-                    # Bind the tuple to a single `let` and project each field with `.1`/`.2` so every binding stays zeta-reducible for `h_init`.
+                    # Bind the tuple to a single `let` and project each field with `.1`/`.2` so every binding stays zeta-reducible for `b2l_sm_init`.
                     tuple_name = "preResult"
                     then_result = "(" + ", ".join(then_env[v] for v in tracked) + ")"
                     else_result = "(" + ", ".join(else_env[v] for v in tracked) + ")"
@@ -7218,22 +6942,18 @@ def compile_state_machine_algorithm(
 
         # 1. Emit `<driver>_stateAssert` (if any state carries leading `Assert:`)
         sa_fn = f"{driver_base}_stateAssert"
-        sa_states: list[str] = []
-        sa_state_props: dict[str, str] = {}
         if has_state_asserts:
             sa_ro = [param for param in invariant_ro if re.search(rf"\b{re.escape(param.name)}\b", all_sa_text)]
             sa_ro_binders = "".join(f" ({param.name} : {param.type})" for param in sa_ro)
             sa_ro_args = "".join(f" {param.name}" for param in sa_ro)
             lines.append(f"/-- Per-state preconditions compiled from leading `Assert:` steps in `{driver_base}`. -/")
-            lines.append(f"def {sa_fn}{sa_ro_binders} : {state_type} → {env_type} → Prop")
+            lines.append(f"@[b2l_pred] def {sa_fn}{sa_ro_binders} : {state_type} → {env_type} → Prop")
             non_trivial_states = 0
             for ctor, _, _, case_idx in all_states:
                 assert_infos = case_assert_infos.get(case_idx, [])
                 if assert_infos:
                     non_trivial_states += 1
-                    sa_states.append(ctor)
                     prop_str = " ∧ ".join(f"({assert_info.prop})" if "→" in assert_info.prop or "∨" in assert_info.prop else assert_info.prop for assert_info in assert_infos)
-                    sa_state_props[ctor] = prop_str
                     env_pat = "env" if re.search(r"\benv\b", prop_str) else "_"
                     lines.append(f"  | .{ctor}, {env_pat} => {prop_str}")
             if non_trivial_states < len(all_states):
@@ -7255,7 +6975,7 @@ def compile_state_machine_algorithm(
         invariant_state_binder = f"(state : {state_type})" if re.search(r"\bstate\b", invariant_body) else f"(_state : {state_type})"
         invariant_env_binder = f"(env : {env_type})" if re.search(r"\benv\b", invariant_body) else f"(_env : {env_type})"
         lines.append(f"/-- Step invariant maintained across every transition of `{driver_base}`. -/")
-        lines.append(f"def {invariant_fn}{invariant_ro_binders} {invariant_state_binder} {invariant_env_binder} : Prop :=")
+        lines.append(f"@[b2l_pred] def {invariant_fn}{invariant_ro_binders} {invariant_state_binder} {invariant_env_binder} : Prop :=")
         lines.append(f"  {invariant_body}")
         lines.append("")
 
@@ -7291,7 +7011,7 @@ def compile_state_machine_algorithm(
         init_ro_args = "".join(f" {param.name}" for param in init_ro)
         init_fn = f"{driver_base}_initPre"
         lines.append(f"/-- Initial precondition established before `{driver_base}` enters its state-machine loop. -/")
-        lines.append(f"def {init_fn}{init_ro_binders} (state : {state_type}) (env : {env_type}) : Prop :=")
+        lines.append(f"@[b2l_pred] def {init_fn}{init_ro_binders} (state : {state_type}) (env : {env_type}) : Prop :=")
         lines.append(f"  {init_body_text}")
         lines.append("")
 
@@ -7358,14 +7078,8 @@ def compile_state_machine_algorithm(
                 projection = and_proj("stateValid", index_clause, n_conj)
                 if ckind == "primary_struct":
                     unpack_lines.append(f"have structValid : {primary_invariant_fn} env.{primary_env_field} := {projection}")
-                    if primary_invariant_fn:
-                        ctor_env["_h_struct_inv"] = primary_invariant_fn
                 elif ckind == "opt_struct":
                     unpack_lines.append(f"have {cmeta}Valid : Option.elim {cmeta} True {primary_invariant_fn} := {projection}")
-                    prev_ro = ctor_env.get("_opt_struct_ro", "")
-                    ctor_env["_opt_struct_ro"] = f"{prev_ro},{cmeta}" if prev_ro else str(cmeta)
-                    if primary_invariant_fn:
-                        ctor_env["_h_struct_inv"] = primary_invariant_fn
                 elif ckind == "state_assert" and assert_infos:
                     n_a = len(assert_infos)
                     used_sa_names: set[str] = set()
@@ -7414,8 +7128,6 @@ def compile_state_machine_algorithm(
                             expected_bool_str = "true" if pos_arg else "false"
                             ctor_env[f"_sum_pred_hyp_{expr_a}"] = state_assert_hyp
                             ctor_env[f"_sum_pred_fn_{expr_a}"] = f"{assert_pred_fn}={expected_bool_str}"
-                            prev_kp = ctor_env.get("_known_sum_preds", "")
-                            ctor_env["_known_sum_preds"] = f"{prev_kp} {assert_pred_fn}".strip()
                             # If primary struct has a 2-variant sum field, record which variant is active!
                             if primary_struct_symbol is not None:
                                 for fspec in primary_struct_symbol.fields or []:
@@ -7429,7 +7141,7 @@ def compile_state_machine_algorithm(
             body_lines = step_compiler.compile_body(case_exec_bodies[case_idx], ctor_env, dict(step_types))
             body_text = "\n".join(body_lines)
             # Emit named `have` when explicitly referenced by `body_text`, or anonymous `have :` when used only by tactics.
-            uses_tactic_proof = any(token in body_text for token in ("False.elim", "simp_all", "by ", ":= by"))
+            uses_tactic_proof = body_uses_ambient_tactics(body_text, registry)
             emitted_unpack: list[str] = []
             for ul in unpack_lines:
                 hn_match = re.match(r"^have\s+([A-Za-z0-9_']+)\s*:(.*)$", ul)
@@ -7611,7 +7323,7 @@ def compile_state_machine_algorithm(
         invariant_pre_params: list[ParamSpec] = []
         for idx_ta, top_assert in enumerate(top_assert_infos):
             pred_name = "precondition" if len(top_assert_infos) == 1 else f"precondition{idx_ta + 1}"
-            invariant_pre_params.append(ParamSpec(name=pred_name, type=top_assert.prop, default="by simp"))
+            invariant_pre_params.append(ParamSpec(name=pred_name, type=top_assert.prop, default="by b2l_assert"))
         # Invariant preconditions on any `Option <PrimaryStruct>` / `<PrimaryStruct>` params
         if primary_invariant_fn and primary_struct_symbol is not None:
             for param in params:
@@ -7619,10 +7331,12 @@ def compile_state_machine_algorithm(
                     continue
                 if param.type.startswith("Option ") and param.type[len("Option ") :].strip().split(".")[-1] == primary_struct_symbol.local_name:
                     invariant_pre_params.append(
-                        ParamSpec(name=f"{param.name}Valid", type=f"Option.elim {param.name} True {primary_invariant_fn}", default="by trivial")
+                        ParamSpec(name=f"{param.name}Valid", type=f"Option.elim {param.name} True {primary_invariant_fn}", default="by b2l_assert")
                     )
                 elif param.type.split(".")[-1] == primary_struct_symbol.local_name:
-                    invariant_pre_params.append(ParamSpec(name=f"{param.name}Valid", type=f"{primary_invariant_fn} {param.name}"))
+                    invariant_pre_params.append(
+                        ParamSpec(name=f"{param.name}Valid", type=f"{primary_invariant_fn} {param.name}", default="by b2l_assert")
+                    )
         # Override-state entry assertion (if `stateAssert` exists and an `Option <State>` override param exists)
         opt_state_param = next(
             (
@@ -7640,7 +7354,7 @@ def compile_state_machine_algorithm(
                 ParamSpec(
                     name="entryStateValid",
                     type=f"Option.elim {opt_state_param.name} True (fun overrideState => {sa_fn}{sa_ro_args} overrideState ({entry_env_expr} : {env_type}))",
-                    default="by trivial",
+                    default="by b2l_assert",
                 )
             )
 
@@ -7657,61 +7371,6 @@ def compile_state_machine_algorithm(
             driver_binders_list.append(proof_param.to_lean_binder())
         driver_binders_str = " ".join(driver_binders_list)
 
-        # Build `h_init` proof discharging `<driver>_initPre ... final_state init_env` (`S.is<Ctor>` are `@[simp]`)
-        # Use a tiered `first | ...` so unused refinement/invariant defs never trigger `linter.unusedSimpArgs`.
-        h_init_base_defs: list[str] = [init_fn, invariant_fn]
-        state_assert_simp_defs: list[str] = []
-        if has_state_asserts:
-            h_init_base_defs.append(sa_fn)
-            state_assert_simp_defs.append(sa_fn)
-        h_init_sa_extra_defs: list[str] = []
-        # Include any refinement predicate referenced in `stateAssert` (outer defs only: `""` closes via `List.all_nil`)
-        for ref_symbol in registry.refined_types.values():
-            ref_fn = registry.ref_for_lean(ref_symbol)
-            if ref_fn in all_sa_text:
-                r_outer, _ = _refinement_simp_items(registry, [ref_fn])
-                for refined_def in r_outer:
-                    if refined_def not in h_init_base_defs and refined_def not in h_init_sa_extra_defs:
-                        h_init_sa_extra_defs.append(refined_def)
-                    if refined_def not in state_assert_simp_defs:
-                        state_assert_simp_defs.append(refined_def)
-        invariant_struct_deps: list[str] = registry.collect_transitive_pred_deps([primary_invariant_fn]) if primary_invariant_fn else []
-        invariant_direct_preds: list[str] = [
-            identity_prop
-            for identity_prop in invariant_struct_deps
-            if identity_prop != primary_invariant_fn
-            and (dep_symbol := registry.by_local_name.get(identity_prop) or registry.by_lean_name.get(identity_prop)) is not None
-            and dep_symbol.kind in ("predicate", "alias")
-        ]
-        init_invariant_extra_defs: list[str] = [
-            identity_prop
-            for identity_prop in invariant_struct_deps
-            if identity_prop not in h_init_base_defs and identity_prop not in h_init_sa_extra_defs
-        ]
-
-        init_close_arms: list[str] = [f"(simp_all +zetaDelta [{', '.join(h_init_base_defs)}]; done)"]
-        if h_init_sa_extra_defs:
-            sa_full_defs = h_init_base_defs + h_init_sa_extra_defs
-            init_close_arms.append(f"(simp_all +zetaDelta [{', '.join(sa_full_defs)}]; done)")
-        if init_invariant_extra_defs:
-            full_defs = h_init_base_defs + h_init_sa_extra_defs + init_invariant_extra_defs
-            init_close_arms.append(f"(simp_all +zetaDelta [{', '.join(full_defs)}]; done)")
-        init_close_arms.append("decide")
-        init_close = f"(first | {' | '.join(init_close_arms)})"
-
-        other_cases_vars = [opt_init_param for opt_init_param in opt_init_params if opt_state_param is None or opt_init_param != opt_state_param.name]
-        other_cases_prefix = (" <;> ".join(f"cases {case_var}" for case_var in other_cases_vars) + " <;> ") if other_cases_vars else ""
-        if opt_state_param is not None:
-            h_init_proof = (
-                f"by cases {opt_state_param.name} with "
-                f"| none => {other_cases_prefix}{init_close} "
-                f"| some overrideState => cases overrideState <;> {other_cases_prefix}{init_close}"
-            )
-        elif other_cases_vars:
-            h_init_proof = f"by {other_cases_prefix}{init_close}"
-        else:
-            h_init_proof = f"by {init_close}"
-
         witness_app = f"(invariants{bundle_inner_args})" if bundle_inner_ro else "invariants"
         lines.append(
             f"/-- State-indexed invariant-carrying driver compiled from `{source}`:L{line} (`#{symbol.id}`), taking `{bundle_name}` in `invariants`. -/"
@@ -7725,15 +7384,7 @@ def compile_state_machine_algorithm(
         lines.append(
             f"    {{ state := {final_state_expr}, env := {init_env_expr}, input := {input_expr}, pointer := 0, errors := {err_init_expr} }}"
         )
-        lines.append(f"    ({h_init_proof})")
         lines.append("")
-
-        # Collect local predicates on `primary_struct_sym` referenced in `stateAssert` (for zero-warning `h_entry` proofs)
-        invariant_struct_preds: list[str] = []
-        if primary_struct_symbol is not None:
-            for pred_symbol in registry.local_symbols.values():
-                if pred_symbol.kind in ("predicate", "alias") and pred_symbol.local_name in all_sa_text and pred_symbol.local_name not in invariant_struct_preds:
-                    invariant_struct_preds.append(pred_symbol.local_name)
 
         # Record invariant witness metadata on `sym.unit_meta` for in-spec callers (e.g. setter wrappers)
         symbol.unit_meta = dict(symbol.unit_meta or {})
@@ -7743,15 +7394,7 @@ def compile_state_machine_algorithm(
         symbol.unit_meta["inv_bundle_outer_ro"] = bundle_outer_ro
         symbol.unit_meta["inv_struct_name"] = primary_struct_symbol.local_name if primary_struct_symbol is not None else None
         symbol.unit_meta["inv_struct_fn"] = primary_invariant_fn
-        symbol.unit_meta["inv_direct_preds"] = invariant_direct_preds
-        symbol.unit_meta["inv_struct_deps"] = invariant_struct_deps
-        symbol.unit_meta["inv_struct_preds"] = invariant_struct_preds
         symbol.unit_meta["inv_pre_params"] = invariant_pre_params
-        symbol.unit_meta["inv_sa_fn"] = sa_fn if has_state_asserts else ""
-        symbol.unit_meta["inv_sa_states"] = sa_states
-        symbol.unit_meta["inv_sa_state_props"] = sa_state_props
-        symbol.unit_meta["inv_opt_state_param"] = opt_state_param.name if opt_state_param is not None else ""
-        symbol.unit_meta["inv_sa_simp_defs"] = state_assert_simp_defs
         return lines
 
     step_compiler = ImperativeCompiler(
@@ -7982,9 +7625,10 @@ def compile_declarative_definition(
             if symbol.refined_type:
                 symbol.refined_base = base_type
             binders = format_params_signature(params)
+            attr = "@[b2l_refine] " if symbol.refined_type else "@[b2l_pred] "
             return [
                 f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-                f"def {symbol.local_name} {binders} : Bool :=",
+                f"{attr}def {symbol.local_name} {binders} : Bool :=",
                 f'  {val_expr} != ""',
             ]
 
@@ -8006,9 +7650,10 @@ def compile_declarative_definition(
         symbol.return_type = "Bool"
         symbol.type = format_function_type(params, "Bool")
         binders = format_params_signature(params)
+        attr = "@[b2l_refine] " if symbol.refined_type else "@[b2l_pred] "
         return [
             f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-            f"def {symbol.local_name} {binders} : Bool :=",
+            f"{attr}def {symbol.local_name} {binders} : Bool :=",
             f"  {seq_expr}.all (fun char => {pred_body})",
         ]
 
@@ -8237,18 +7882,11 @@ def compile_declarative_definition(
         symbol.params = params
         symbol.return_type = "Bool"
         symbol.type = format_function_type(params, "Bool")
-        if len(explicit_params(params)) == 1:
-            sf_match = re.match(
-                rf"^\(?[A-Za-z_][A-Za-z0-9_.']*\s+{re.escape(p_var)}\.([A-Za-z_][A-Za-z0-9_']*)\)?$",
-                cond_expr.strip(),
-            )
-            if sf_match:
-                symbol.unit_meta = dict(symbol.unit_meta or {})
-                symbol.unit_meta["single_field_pred"] = sf_match.group(1)
         binders = " ".join(param.to_lean_binder() for param in params)
+        attr = "@[b2l_refine] " if symbol.refined_type else "@[b2l_pred] "
         return [
             f"/-- Compiled from `{source}`:L{line} (`#{symbol.id}`). -/",
-            f"def {symbol.local_name} {binders} : Bool :=",
+            f"{attr}def {symbol.local_name} {binders} : Bool :=",
             f"  {cond_expr}",
         ]
 

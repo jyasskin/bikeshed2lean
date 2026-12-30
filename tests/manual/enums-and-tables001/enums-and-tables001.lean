@@ -42,18 +42,18 @@ inductive Flag where
 instance : Bikeshed2Lean.ValueIdentity Flag where
 
 /-- Compiled from `enums-and-tables001.bs`:L39 (`#tag-weight`). -/
-def tagWeight (key : String) : Option Nat :=
+@[b2l_pred] def tagWeight (key : String) : Option Nat :=
   match key with
   | "alpha" => some 10
   | "beta" => none
   | _ => none
 
 /-- Compiled from `enums-and-tables001.bs`:L39 (`#reserved-tag`). -/
-def reservedTag (key : String) : Bool :=
+@[b2l_pred] def reservedTag (key : String) : Bool :=
   key == "alpha" || key == "beta"
 
 /-- Compiled from `enums-and-tables001.bs`:L48 (`#lean-lookup-modelimit`). -/
-def modeLimit (key : String) : Nat :=
+@[b2l_pred] def modeLimit (key : String) : Nat :=
   match key with
   | "fast" => 1
   | "slow" => 4

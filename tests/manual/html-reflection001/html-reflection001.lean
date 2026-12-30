@@ -14,11 +14,11 @@ namespace SynthHtml
 open Bikeshed2Lean
 
 /-- Compiled from `html-reflection001.bs`:L17 (`#alpha-rune`). -/
-def isAlphaRune (char : Char) : Bool :=
+@[b2l_pred] def isAlphaRune (char : Char) : Bool :=
   char == 'a'
 
 /-- Compiled from `html-reflection001.bs`:L22 (`#direct-rune`). -/
-def isDirectRune (char : Char) : Bool :=
+@[b2l_pred] def isDirectRune (char : Char) : Bool :=
   char == 'b'
 
 /-- Compiled from `html-reflection001.bs`:L23 (`#para-num`). -/
@@ -50,7 +50,7 @@ def countdown (n : Nat) : Nat := Id.run do
     else
       return Bikeshed2Lean.LoopOutcome.completed n
   termination_by n
-  decreasing_by all_goals (try simp_all; try omega)
+  decreasing_by b2l_decreases
   match loop n with
   | .earlyReturn value => return value
   | .completed n => return n
